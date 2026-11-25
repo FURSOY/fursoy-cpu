@@ -1,7 +1,7 @@
 # Fursoy Slice-3 — Whole-Core 500 MHz Physical Closure, Synchronous SRAM & RV64GC Server Platform Specification
 
 - **Document ID:** `docs/architecture/slice3-v1.md`
-- **Status:** `v1.0-DRAFT / PENDING REVIEWER AI AUDIT` *(NOT FROZEN — Zero RTL Edits)*
+- **Status:** `v1.0-FROZEN` *(Approved `READY TO FREEZE` by `REVIEWER AI` Pass 2 on `04d7380`, `0 P0/P1/P2/P3`)*
 - **Baseline Anchor:** `origin/main` @ `fcd97da0089a5fcbe3005b3eabd069f7c4f8b8a2` (Frozen Slice-2.5 Hardening, Compliance & Physical Characterization)
 - **Canonical Baseline RTL SHA-256:** `3da97dcef426ef3d3bfebd6c21399df21ba24ea9fce2ce4fd5503e1b408da7dc` (`44` `CORE_RTL` + `4` `PLATFORM_RTL` manifest files; `71` total `.sv` files under `rtl/` hashed by `compute_rtl_sha256()`)
 - **Target Core / SoC:** Hardened 2-wide `fursoy_s1_core` + `fursoy_s2_soc` (`NUM_HARTS = 2, 4`, `RV64IMAFDC_Zba_Zbb_Zicsr_Zifencei_Zicboz_Sstc_Sv39_PMP16`, `misa = 64'h8000_0000_0014_112D` with `misa.V = 0`)
