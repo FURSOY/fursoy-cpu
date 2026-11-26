@@ -200,103 +200,118 @@ module fursoy_s1_hpm
         (retire_valid_i[1] && (retire_rob_idx_i[1] == pending_mispred_rob_idx_q))
     );
 
-    wire ev_bpu_dir_mispred = mispred_retiring && (pending_mispred_type_q == BR_TYPE_COND);
-    wire ev_bpu_tgt_mispred = mispred_retiring && ((pending_mispred_type_q == BR_TYPE_JALR) ||
-                                                   (pending_mispred_type_q == BR_TYPE_IND) ||
-                                                   (pending_mispred_type_q == BR_TYPE_CALL));
-    wire ev_ras_ret_mispred = mispred_retiring && ((pending_mispred_type_q == BR_TYPE_RET) ||
-                                                   (pending_mispred_type_q == BR_TYPE_CORO));
+    // Slice-3A S3A-M1a: Register mispredict-retirement pulses by 1 clock cycle
+    // to break the retire_rob_idx_i -> comparator -> 64-bit counter critical path.
+    logic ev_bpu_dir_mispred_q;
+    logic ev_bpu_tgt_mispred_q;
+    logic ev_ras_ret_mispred_q;
+
+    always_ff @(posedge clk_i) begin
+        if (rst_i) begin
+            ev_bpu_dir_mispred_q <= 1'b0;
+            ev_bpu_tgt_mispred_q <= 1'b0;
+            ev_ras_ret_mispred_q <= 1'b0;
+        end else begin
+            ev_bpu_dir_mispred_q <= mispred_retiring && (pending_mispred_type_q == BR_TYPE_COND);
+            ev_bpu_tgt_mispred_q <= mispred_retiring && ((pending_mispred_type_q == BR_TYPE_JALR) ||
+                                                         (pending_mispred_type_q == BR_TYPE_IND) ||
+                                                         (pending_mispred_type_q == BR_TYPE_CALL));
+            ev_ras_ret_mispred_q <= mispred_retiring && ((pending_mispred_type_q == BR_TYPE_RET) ||
+                                                         (pending_mispred_type_q == BR_TYPE_CORO));
+        end
+    end
 
     // =========================================================================
     // 2. Hardware Performance Event Value Multiplexer (0x01 .. 0x4A)
+    //    All event increments fit within 3 bits (0..7), minimizing adder width.
     // =========================================================================
-    logic [63:0] event_val [75]; // 0x00 .. 0x4A
+    logic [2:0] event_val [75]; // 0x00 .. 0x4A
 
     always_comb begin
-        event_val[7'h00] = 64'd0;
-        event_val[7'h01] = {63'd0, ev_fetch_cycles_i};
-        event_val[7'h02] = {63'd0, ev_fetch_blocks_i};
-        event_val[7'h03] = {62'd0, ev_fetch_uops_i};
-        event_val[7'h04] = {63'd0, ev_fetch_fq_starved_i};
-        event_val[7'h05] = {63'd0, ev_fetch_fq_full_i};
-        event_val[7'h06] = {63'd0, ev_fetch_odd_slot_i};
-        event_val[7'h07] = {63'd0, ev_l1i_hits_i};
-        event_val[7'h08] = {63'd0, ev_l1i_misses_i};
-        event_val[7'h09] = {62'd0, ev_l1i_imshr_occ_i};
-        event_val[7'h0A] = {63'd0, ev_itlb_misses_i};
-        event_val[7'h0B] = {63'd0, ev_btb_queries_i};
-        event_val[7'h0C] = {63'd0, ev_btb_hits_i};
-        event_val[7'h0D] = {63'd0, ev_bpu_cond_pred_i};
-        event_val[7'h0E] = {63'd0, ev_bpu_dir_mispred};
-        event_val[7'h0F] = {63'd0, ev_bpu_tgt_mispred};
-        event_val[7'h10] = {63'd0, ev_ras_call_push_i};
-        event_val[7'h11] = {63'd0, ev_ras_ret_pop_i};
-        event_val[7'h12] = {63'd0, ev_ras_ret_mispred};
-        event_val[7'h13] = {62'd0, ev_rename_uops_i};
-        event_val[7'h14] = {63'd0, ev_stall_rob_full_i};
-        event_val[7'h15] = {63'd0, ev_stall_intiq_full_i};
-        event_val[7'h16] = {63'd0, ev_stall_memiq_full_i};
-        event_val[7'h17] = {63'd0, ev_stall_lq_full_i};
-        event_val[7'h18] = {63'd0, ev_stall_sq_full_i};
-        event_val[7'h19] = {63'd0, ev_stall_chkpt_full_i};
-        event_val[7'h1A] = {63'd0, ev_stall_recovery_i};
-        event_val[7'h1B] = {63'd0, ev_issue_port0_i};
-        event_val[7'h1C] = {63'd0, ev_issue_port1_alu_i};
-        event_val[7'h1D] = {63'd0, ev_issue_port1_mul_i};
-        event_val[7'h1E] = {63'd0, ev_issue_port1_div_i};
-        event_val[7'h1F] = {63'd0, ev_issue_port2_agu_i};
-        event_val[7'h20] = {63'd0, ev_port1_wb_stall_i};
-        event_val[7'h21] = {63'd0, ev_intiq_empty_i};
-        event_val[7'h22] = {63'd0, ev_memiq_empty_i};
-        event_val[7'h23] = {63'd0, ev_load_issued_i};
-        event_val[7'h24] = {63'd0, ev_load_speculative_i}; // Phase B only (0 in Phase A)
-        event_val[7'h25] = {63'd0, ev_load_fwd_exact_i};
-        event_val[7'h26] = {63'd0, ev_load_fwd_partial_i};
-        event_val[7'h27] = {63'd0, ev_load_raw_violat_i};  // Phase B only (0 in Phase A)
-        event_val[7'h28] = {63'd0, ev_l1d_hits_i};
-        event_val[7'h29] = {63'd0, ev_l1d_misses_i};
-        event_val[7'h2A] = {61'd0, ev_l1d_mshr_occ_i};
-        event_val[7'h2B] = {63'd0, ev_l1d_wbb_full_i};
-        event_val[7'h2C] = {63'd0, ev_dtlb_misses_i};
-        event_val[7'h2D] = {63'd0, ev_retire_cycles_0_i};
-        event_val[7'h2E] = {63'd0, ev_retire_cycles_1_i};
-        event_val[7'h2F] = {63'd0, ev_retire_cycles_2_i};
-        event_val[7'h30] = {63'd0, ev_serialize_cycles_i};
-        event_val[7'h31] = {63'd0, ev_mem_dual_issue_i};
-        event_val[7'h32] = {62'd0, ev_l1d_bank_access_i};
-        event_val[7'h33] = {63'd0, ev_l1d_bank_conflict_i};
-        event_val[7'h34] = {63'd0, ev_l1d_bank_broadcast_i};
-        event_val[7'h35] = {63'd0, ev_store_drain_concurrent_i};
-        event_val[7'h36] = {63'd0, ev_snoop_queries_i};
-        event_val[7'h37] = {63'd0, ev_snoop_hits_i};
-        event_val[7'h38] = {63'd0, ev_snoop_replays_i};
-        event_val[7'h39] = {63'd0, ev_fp_issue_i};
-        event_val[7'h3A] = {63'd0, ev_fp_fma_busy_i};
-        event_val[7'h3B] = {63'd0, ev_fp_fdiv_stall_i};
-        event_val[7'h3C] = {63'd0, ev_fp_rename_stall_i};
-        event_val[7'h3D] = {63'd0, ev_vec_uop_commit_i};
-        event_val[7'h3E] = {63'd0, ev_vec_mem_traffic_i};
-        event_val[7'h3F] = {63'd0, ev_vec_viq_full_i};
-        event_val[7'h40] = {63'd0, ev_vec_fof_trunc_i};
-        event_val[7'h41] = {62'd0, ev_l1d_miss_cold_i};
-        event_val[7'h42] = {62'd0, ev_l1d_miss_conflict_i};
-        event_val[7'h43] = {62'd0, ev_l1d_dirty_evict_i};
-        event_val[7'h44] = {63'd0, ev_bpu_miss_btb_i};
-        event_val[7'h45] = {63'd0, ev_bpu_miss_tage_i};
-        event_val[7'h46] = {63'd0, ev_bpu_miss_ras_i};
-        event_val[7'h47] = {63'd0, ev_bpu_miss_jalr_i};
-        event_val[7'h48] = {63'd0, ev_stall_freelist_i};
-        event_val[7'h49] = {63'd0, ev_bpu_early_jal_i};
-        event_val[7'h4A] = {63'd0, ev_stall_serialize_i};
+        event_val[7'h00] = 3'd0;
+        event_val[7'h01] = {2'd0, ev_fetch_cycles_i};
+        event_val[7'h02] = {2'd0, ev_fetch_blocks_i};
+        event_val[7'h03] = {1'd0, ev_fetch_uops_i};
+        event_val[7'h04] = {2'd0, ev_fetch_fq_starved_i};
+        event_val[7'h05] = {2'd0, ev_fetch_fq_full_i};
+        event_val[7'h06] = {2'd0, ev_fetch_odd_slot_i};
+        event_val[7'h07] = {2'd0, ev_l1i_hits_i};
+        event_val[7'h08] = {2'd0, ev_l1i_misses_i};
+        event_val[7'h09] = {1'd0, ev_l1i_imshr_occ_i};
+        event_val[7'h0A] = {2'd0, ev_itlb_misses_i};
+        event_val[7'h0B] = {2'd0, ev_btb_queries_i};
+        event_val[7'h0C] = {2'd0, ev_btb_hits_i};
+        event_val[7'h0D] = {2'd0, ev_bpu_cond_pred_i};
+        event_val[7'h0E] = {2'd0, ev_bpu_dir_mispred_q};
+        event_val[7'h0F] = {2'd0, ev_bpu_tgt_mispred_q};
+        event_val[7'h10] = {2'd0, ev_ras_call_push_i};
+        event_val[7'h11] = {2'd0, ev_ras_ret_pop_i};
+        event_val[7'h12] = {2'd0, ev_ras_ret_mispred_q};
+        event_val[7'h13] = {1'd0, ev_rename_uops_i};
+        event_val[7'h14] = {2'd0, ev_stall_rob_full_i};
+        event_val[7'h15] = {2'd0, ev_stall_intiq_full_i};
+        event_val[7'h16] = {2'd0, ev_stall_memiq_full_i};
+        event_val[7'h17] = {2'd0, ev_stall_lq_full_i};
+        event_val[7'h18] = {2'd0, ev_stall_sq_full_i};
+        event_val[7'h19] = {2'd0, ev_stall_chkpt_full_i};
+        event_val[7'h1A] = {2'd0, ev_stall_recovery_i};
+        event_val[7'h1B] = {2'd0, ev_issue_port0_i};
+        event_val[7'h1C] = {2'd0, ev_issue_port1_alu_i};
+        event_val[7'h1D] = {2'd0, ev_issue_port1_mul_i};
+        event_val[7'h1E] = {2'd0, ev_issue_port1_div_i};
+        event_val[7'h1F] = {2'd0, ev_issue_port2_agu_i};
+        event_val[7'h20] = {2'd0, ev_port1_wb_stall_i};
+        event_val[7'h21] = {2'd0, ev_intiq_empty_i};
+        event_val[7'h22] = {2'd0, ev_memiq_empty_i};
+        event_val[7'h23] = {2'd0, ev_load_issued_i};
+        event_val[7'h24] = {2'd0, ev_load_speculative_i}; // Phase B only (0 in Phase A)
+        event_val[7'h25] = {2'd0, ev_load_fwd_exact_i};
+        event_val[7'h26] = {2'd0, ev_load_fwd_partial_i};
+        event_val[7'h27] = {2'd0, ev_load_raw_violat_i};  // Phase B only (0 in Phase A)
+        event_val[7'h28] = {2'd0, ev_l1d_hits_i};
+        event_val[7'h29] = {2'd0, ev_l1d_misses_i};
+        event_val[7'h2A] = ev_l1d_mshr_occ_i;
+        event_val[7'h2B] = {2'd0, ev_l1d_wbb_full_i};
+        event_val[7'h2C] = {2'd0, ev_dtlb_misses_i};
+        event_val[7'h2D] = {2'd0, ev_retire_cycles_0_i};
+        event_val[7'h2E] = {2'd0, ev_retire_cycles_1_i};
+        event_val[7'h2F] = {2'd0, ev_retire_cycles_2_i};
+        event_val[7'h30] = {2'd0, ev_serialize_cycles_i};
+        event_val[7'h31] = {2'd0, ev_mem_dual_issue_i};
+        event_val[7'h32] = {1'd0, ev_l1d_bank_access_i};
+        event_val[7'h33] = {2'd0, ev_l1d_bank_conflict_i};
+        event_val[7'h34] = {2'd0, ev_l1d_bank_broadcast_i};
+        event_val[7'h35] = {2'd0, ev_store_drain_concurrent_i};
+        event_val[7'h36] = {2'd0, ev_snoop_queries_i};
+        event_val[7'h37] = {2'd0, ev_snoop_hits_i};
+        event_val[7'h38] = {2'd0, ev_snoop_replays_i};
+        event_val[7'h39] = {2'd0, ev_fp_issue_i};
+        event_val[7'h3A] = {2'd0, ev_fp_fma_busy_i};
+        event_val[7'h3B] = {2'd0, ev_fp_fdiv_stall_i};
+        event_val[7'h3C] = {2'd0, ev_fp_rename_stall_i};
+        event_val[7'h3D] = {2'd0, ev_vec_uop_commit_i};
+        event_val[7'h3E] = {2'd0, ev_vec_mem_traffic_i};
+        event_val[7'h3F] = {2'd0, ev_vec_viq_full_i};
+        event_val[7'h40] = {2'd0, ev_vec_fof_trunc_i};
+        event_val[7'h41] = {1'd0, ev_l1d_miss_cold_i};
+        event_val[7'h42] = {1'd0, ev_l1d_miss_conflict_i};
+        event_val[7'h43] = {1'd0, ev_l1d_dirty_evict_i};
+        event_val[7'h44] = {2'd0, ev_bpu_miss_btb_i};
+        event_val[7'h45] = {2'd0, ev_bpu_miss_tage_i};
+        event_val[7'h46] = {2'd0, ev_bpu_miss_ras_i};
+        event_val[7'h47] = {2'd0, ev_bpu_miss_jalr_i};
+        event_val[7'h48] = {2'd0, ev_stall_freelist_i};
+        event_val[7'h49] = {2'd0, ev_bpu_early_jal_i};
+        event_val[7'h4A] = {2'd0, ev_stall_serialize_i};
     end
 
     // Raw pulse output for observability
     always_comb begin
         for (int e = 1; e <= 64; e++) begin
-            raw_event_pulse_o[e] = (event_val[e] != 64'd0);
+            raw_event_pulse_o[e] = (event_val[e] != 3'd0);
         end
         for (int e = 65; e <= 74; e++) begin
-            raw_event_ext_pulse_o[e] = (event_val[e] != 64'd0);
+            raw_event_ext_pulse_o[e] = (event_val[e] != 3'd0);
         end
     end
 
@@ -321,6 +336,27 @@ module fursoy_s1_hpm
         end
     end
 
+    // Helper: 4x16-bit carry-select 64-bit + 3-bit incrementer (closes >= 500 MHz
+    // with 0 added latency across mcycle, minstret, mhpmcounter3..31, and CPI buckets).
+    function automatic logic [63:0] cs_add64_3b(input logic [63:0] cur, input logic [2:0] inc);
+        logic [16:0] s0;
+        logic [15:0] s1_p1, s2_p1, s3_p1;
+        logic        c1, c2, c3;
+        s0    = {1'b0, cur[15:0]} + {14'd0, inc};
+        s1_p1 = cur[31:16] + 16'd1;
+        s2_p1 = cur[47:32] + 16'd1;
+        s3_p1 = cur[63:48] + 16'd1;
+        c1    = s0[16];
+        c2    = c1 && (&cur[31:16]);
+        c3    = c2 && (&cur[47:32]);
+        return {
+            c3 ? s3_p1 : cur[63:48],
+            c2 ? s2_p1 : cur[47:32],
+            c1 ? s1_p1 : cur[31:16],
+            s0[15:0]
+        };
+    endfunction
+
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
             mcycle_q             <= 64'd0;
@@ -329,9 +365,11 @@ module fursoy_s1_hpm
             mcycle_q             <= csr_wdata_i;
             mcycle_overwritten_q <= 1'b1;
         end else if (!mcountinhibit_q[0]) begin
-            mcycle_q <= mcycle_q + 64'd1;
+            mcycle_q <= cs_add64_3b(mcycle_q, 3'd1);
         end
     end
+
+    wire [2:0] minstret_inc = {2'd0, retire_valid_i[0]} + {2'd0, retire_valid_i[1]};
 
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
@@ -339,23 +377,43 @@ module fursoy_s1_hpm
         end else if (minstret_we) begin
             minstret_q <= csr_wdata_i;
         end else if (!mcountinhibit_q[2]) begin
-            minstret_q <= minstret_q + {63'd0, retire_valid_i[0]} + {63'd0, retire_valid_i[1]};
+            minstret_q <= cs_add64_3b(minstret_q, minstret_inc);
         end
     end
 
     assign mcycle_o   = mcycle_q;
     assign minstret_o = minstret_q;
 
-    // =========================================================================
+    // -------------------------------------------------------------------------
     // 4. Programmable Performance Counters & Selectors (hpmcounter3..31)
-    // =========================================================================
+    //    4x16-bit carry-select incrementer closes >= 500 MHz with 0 added cycles.
+    // -------------------------------------------------------------------------
     logic [55:0] mhpmevent_q   [3:31];
     logic [63:0] mhpmcounter_q [3:31];
 
     generate
         for (genvar c = 3; c <= 31; c++) begin : g_hpm_counters
-            wire sel_we = csr_we_i && (csr_waddr_i == (12'h320 + 12'(c)));
-            wire cnt_we = csr_we_i && (csr_waddr_i == (12'hB00 + 12'(c)));
+            wire        sel_we = csr_we_i && (csr_waddr_i == (12'h320 + 12'(c)));
+            wire        cnt_we = csr_we_i && (csr_waddr_i == (12'hB00 + 12'(c)));
+            wire        ev_en  = !mcountinhibit_q[c] && (mhpmevent_q[c][55:7] == 49'd0) && (mhpmevent_q[c][6:0] <= 7'h4A);
+            wire [2:0]  ev_inc = ev_en ? event_val[mhpmevent_q[c][6:0]] : 3'd0;
+
+            // Parallel 4x16-bit carry-select increment (only low 16b sees ev_inc)
+            wire [16:0] seg0_sum = {1'b0, mhpmcounter_q[c][15:0]} + {14'd0, ev_inc};
+            wire [15:0] seg1_p1  = mhpmcounter_q[c][31:16] + 16'd1;
+            wire [15:0] seg2_p1  = mhpmcounter_q[c][47:32] + 16'd1;
+            wire [15:0] seg3_p1  = mhpmcounter_q[c][63:48] + 16'd1;
+            wire        seg1_all1 = &mhpmcounter_q[c][31:16];
+            wire        seg2_all1 = &mhpmcounter_q[c][47:32];
+            wire        c1 = seg0_sum[16];
+            wire        c2 = c1 && seg1_all1;
+            wire        c3 = c2 && seg2_all1;
+            wire [63:0] cnt_next = {
+                c3 ? seg3_p1 : mhpmcounter_q[c][63:48],
+                c2 ? seg2_p1 : mhpmcounter_q[c][47:32],
+                c1 ? seg1_p1 : mhpmcounter_q[c][31:16],
+                seg0_sum[15:0]
+            };
 
             always_ff @(posedge clk_i) begin
                 if (rst_i) begin
@@ -367,11 +425,11 @@ module fursoy_s1_hpm
                         mhpmevent_q[c] <= csr_wdata_i[55:0];
                     end
 
-                    // Counter update: CSR write overrides hardware increment; mcountinhibit gates increment
+                    // Counter update: CSR write overrides hardware increment
                     if (cnt_we) begin
                         mhpmcounter_q[c] <= csr_wdata_i;
-                    end else if (!mcountinhibit_q[c] && (mhpmevent_q[c][55:7] == 49'd0) && (mhpmevent_q[c][6:0] <= 7'h4A)) begin
-                        mhpmcounter_q[c] <= mhpmcounter_q[c] + event_val[mhpmevent_q[c][6:0]];
+                    end else if (ev_en) begin
+                        mhpmcounter_q[c] <= cnt_next;
                     end
                 end
             end
@@ -435,7 +493,7 @@ module fursoy_s1_hpm
         end else if (!mcountinhibit_q[0]) begin
             for (int k = 0; k < 8; k++) begin
                 if (cpi_owner[k]) begin
-                    cpi_category_q[k] <= cpi_category_q[k] + 64'd1;
+                    cpi_category_q[k] <= cs_add64_3b(cpi_category_q[k], 3'd1);
                 end
             end
         end

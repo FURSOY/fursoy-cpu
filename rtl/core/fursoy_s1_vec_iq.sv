@@ -189,20 +189,16 @@ module fursoy_s1_vec_iq
     assign viq_has_mem_o = has_mem_q;
 
     // -------------------------------------------------------------------------
-    // Operand Readiness & Age-Based Issue Arbitration
+    // Operand Readiness & Registered 8x8 Allocation-Order Age Matrix Arbiter
+    // (Slice-3A S3A-M1a: zero rob_dist arithmetic on issue select path)
+    // age_col_q[j][i] == 1 iff valid entry i was allocated strictly older than j
     // -------------------------------------------------------------------------
+    logic [VIQ_DEPTH-1:0] age_col_q [VIQ_DEPTH];
     logic [VIQ_DEPTH-1:0] entry_ready;
-    logic [2:0]           sel_slot;
+    logic [VIQ_DEPTH-1:0] sel_oh;
     logic                 sel_valid;
-    rob_dist_t            oldest_dist;
 
     always_comb begin
-        rob_dist_t d;
-        sel_slot    = 3'd0;
-        sel_valid   = 1'b0;
-        oldest_dist = rob_dist_t'(ROB_DEPTH - 1);
-        d           = '0;
-
         for (int i = 0; i < VIQ_DEPTH; i++) begin
             logic vs1_ok, vs2_ok, old_vd_ok, vs3_ok, vm_ok, s1_ok, s2_ok, mem_ok;
             vs1_ok    = !entries_q[i].uses_vs1 || (&entries_q[i].vs1_ready);
@@ -217,20 +213,23 @@ module fursoy_s1_vec_iq
             entry_ready[i] = entries_q[i].valid &&
                              vs1_ok && vs2_ok && old_vd_ok && vs3_ok && vm_ok &&
                              s1_ok && s2_ok && mem_ok;
-
-            if (entry_ready[i]) begin
-                d = rob_dist(entries_q[i].rob_idx, rob_head_i);
-                if (!sel_valid || (d < oldest_dist)) begin
-                    sel_slot    = 3'(i);
-                    sel_valid   = 1'b1;
-                    oldest_dist = d;
-                end
-            end
         end
+        for (int i = 0; i < VIQ_DEPTH; i++) begin
+            sel_oh[i] = entry_ready[i] && ((age_col_q[i] & entry_ready) == {VIQ_DEPTH{1'b0}});
+        end
+        sel_valid = |sel_oh;
     end
 
+    // Balanced one-hot 8:1 OR-tree payload mux
     viq_entry_t sel_entry;
-    assign sel_entry = entries_q[sel_slot];
+    always_comb begin : blk_viq_mux
+        viq_entry_t lo_half, hi_half;
+        lo_half = (sel_oh[0] ? entries_q[0] : '0) | (sel_oh[1] ? entries_q[1] : '0) |
+                  (sel_oh[2] ? entries_q[2] : '0) | (sel_oh[3] ? entries_q[3] : '0);
+        hi_half = (sel_oh[4] ? entries_q[4] : '0) | (sel_oh[5] ? entries_q[5] : '0) |
+                  (sel_oh[6] ? entries_q[6] : '0) | (sel_oh[7] ? entries_q[7] : '0);
+        sel_entry = lo_half | hi_half;
+    end
 
     assign issue_valid_o       = sel_valid;
     assign issue_rob_idx_o     = sel_entry.rob_idx;
@@ -269,6 +268,19 @@ module fursoy_s1_vec_iq
 
     wire issue_fire = sel_valid && issue_ready_i;
 
+    // Precompute recovery squash & surviving mask in parallel
+    logic [VIQ_DEPTH-1:0] rec_squash_mask;
+    logic [VIQ_DEPTH-1:0] surv_valid_mask;
+    wire                  alloc_fire = alloc_valid_i && has_free_slot && (!recover_valid_i ||
+                                       (rob_dist(alloc_rob_idx_i, rob_head_i) <= rob_dist(recover_rob_idx_i, rob_head_i)));
+    always_comb begin
+        for (int i = 0; i < VIQ_DEPTH; i++) begin
+            rec_squash_mask[i] = recover_valid_i && entries_q[i].valid &&
+                                 (rob_dist(entries_q[i].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+            surv_valid_mask[i] = entries_q[i].valid && !rec_squash_mask[i] && !(issue_fire && sel_oh[i]);
+        end
+    end
+
     // Helper: scalar writeback match across P0..P4
     function automatic logic scalar_wb_hit(
         input preg_t      p,
@@ -284,114 +296,117 @@ module fursoy_s1_vec_iq
     endfunction
 
     // -------------------------------------------------------------------------
-    // Sequential State Maintenance
+    // Sequential State Maintenance (Per-Slot Generate — Zero Yosys $memwr)
     // -------------------------------------------------------------------------
+    wire        alloc_prs1_rdy_w = alloc_prs1_ready_i || scalar_wb_hit(alloc_prs1_i, wb_s_valid_i, wb_s_paddr_i);
+    wire        alloc_prs2_rdy_w = alloc_prs2_ready_i || scalar_wb_hit(alloc_prs2_i, wb_s_valid_i, wb_s_paddr_i);
+    wire        alloc_vm_rdy_w   = alloc_vm_ready_i   || wb_v_mask_i[alloc_vm_preg_i];
+    logic [47:0] alloc_vd_flat_w, alloc_old_vd_flat_w, alloc_vs1_flat_w, alloc_vs2_flat_w;
+    logic [7:0]  alloc_old_vd_rdy_w, alloc_vs3_rdy_w, alloc_vs1_rdy_w, alloc_vs2_rdy_w;
+
+    always_comb begin
+        for (int g = 0; g < 8; g++) begin
+            alloc_vd_flat_w[g*6 +: 6]     = alloc_vd_map_i[g];
+            alloc_old_vd_flat_w[g*6 +: 6] = alloc_old_vd_map_i[g];
+            alloc_vs1_flat_w[g*6 +: 6]    = alloc_vs1_map_i[g];
+            alloc_vs2_flat_w[g*6 +: 6]    = alloc_vs2_map_i[g];
+            alloc_old_vd_rdy_w[g]         = alloc_old_vd_ready_i[g] || wb_v_mask_i[alloc_old_vd_map_i[g]];
+            alloc_vs3_rdy_w[g]            = (alloc_dest_valid_i || (4'(g) >= alloc_vd_ngroups_i)) ? 1'b1
+                                            : (alloc_old_vd_ready_i[g] || wb_v_mask_i[alloc_vd_map_i[g]]);
+            alloc_vs1_rdy_w[g]            = alloc_vs1_ready_i[g] || wb_v_mask_i[alloc_vs1_map_i[g]];
+            alloc_vs2_rdy_w[g]            = alloc_vs2_ready_i[g] || wb_v_mask_i[alloc_vs2_map_i[g]];
+        end
+    end
+
+    generate
+        for (genvar gi = 0; gi < VIQ_DEPTH; gi++) begin : gen_viq_slot
+            wire slot_alloc = alloc_fire && (free_slot == 3'(gi));
+            wire slot_clear = rec_squash_mask[gi] || (issue_fire && sel_oh[gi]);
+
+            logic [7:0] wake_old_vd, wake_vs3, wake_vs1, wake_vs2;
+            always_comb begin
+                for (int g = 0; g < 8; g++) begin
+                    wake_old_vd[g] = wb_v_mask_i[entries_q[gi].old_vd_map_flat[g*6 +: 6]];
+                    wake_vs3[g]    = wb_v_mask_i[entries_q[gi].vd_map_flat[g*6 +: 6]];
+                    wake_vs1[g]    = wb_v_mask_i[entries_q[gi].vs1_map_flat[g*6 +: 6]];
+                    wake_vs2[g]    = wb_v_mask_i[entries_q[gi].vs2_map_flat[g*6 +: 6]];
+                end
+            end
+            wire wake_vm = wb_v_mask_i[entries_q[gi].vm_preg];
+            wire wake_s1 = scalar_wb_hit(entries_q[gi].prs1, wb_s_valid_i, wb_s_paddr_i);
+            wire wake_s2 = scalar_wb_hit(entries_q[gi].prs2, wb_s_valid_i, wb_s_paddr_i);
+
+            always_ff @(posedge clk_i) begin
+                if (rst_i || flush_valid_i) begin
+                    entries_q[gi] <= '0;
+                    age_col_q[gi] <= '0;
+                end else if (slot_alloc) begin
+                    age_col_q[gi]                  <= surv_valid_mask;
+                    entries_q[gi].valid            <= 1'b1;
+                    entries_q[gi].rob_idx          <= alloc_rob_idx_i;
+                    entries_q[gi].rob_epoch        <= alloc_rob_epoch_i;
+                    entries_q[gi].uop_class        <= alloc_uop_class_i;
+                    entries_q[gi].sub_op           <= alloc_sub_op_i;
+                    entries_q[gi].dest_valid       <= alloc_dest_valid_i;
+                    entries_q[gi].is_mem           <= alloc_is_mem_i;
+                    entries_q[gi].uses_vs1         <= alloc_uses_vs1_i;
+                    entries_q[gi].uses_vs2         <= alloc_uses_vs2_i;
+                    entries_q[gi].vm               <= alloc_vm_i;
+                    entries_q[gi].uses_rs1         <= alloc_uses_rs1_i;
+                    entries_q[gi].uses_rs2         <= alloc_uses_rs2_i;
+                    entries_q[gi].use_imm          <= alloc_use_imm_i;
+                    entries_q[gi].prs1             <= alloc_prs1_i;
+                    entries_q[gi].prs1_ready       <= alloc_prs1_rdy_w;
+                    entries_q[gi].prs2             <= alloc_prs2_i;
+                    entries_q[gi].prs2_ready       <= alloc_prs2_rdy_w;
+                    entries_q[gi].vd_ngroups       <= alloc_vd_ngroups_i;
+                    entries_q[gi].vs1_ngroups      <= alloc_vs1_ngroups_i;
+                    entries_q[gi].vs2_ngroups      <= alloc_vs2_ngroups_i;
+                    entries_q[gi].vd_map_flat      <= alloc_vd_flat_w;
+                    entries_q[gi].old_vd_map_flat  <= alloc_old_vd_flat_w;
+                    entries_q[gi].vs1_map_flat     <= alloc_vs1_flat_w;
+                    entries_q[gi].vs2_map_flat     <= alloc_vs2_flat_w;
+                    entries_q[gi].old_vd_ready     <= alloc_old_vd_rdy_w;
+                    entries_q[gi].vs3_ready        <= alloc_vs3_rdy_w;
+                    entries_q[gi].vs1_ready        <= alloc_vs1_rdy_w;
+                    entries_q[gi].vs2_ready        <= alloc_vs2_rdy_w;
+                    entries_q[gi].vm_preg          <= alloc_vm_preg_i;
+                    entries_q[gi].vm_ready         <= alloc_vm_rdy_w;
+                    entries_q[gi].need_old_vd      <= alloc_need_old_vd_i;
+                    entries_q[gi].vtype            <= alloc_vtype_i;
+                    entries_q[gi].vl               <= alloc_vl_i;
+                    entries_q[gi].vstart           <= alloc_vstart_i;
+                    entries_q[gi].eew              <= alloc_eew_i;
+                    entries_q[gi].imm              <= alloc_imm_i;
+                end else begin
+                    age_col_q[gi] <= age_col_q[gi] & surv_valid_mask;
+                    if (entries_q[gi].valid) begin
+                        if (slot_clear) begin
+                            entries_q[gi].valid <= 1'b0;
+                        end else begin
+                            entries_q[gi].old_vd_ready <= entries_q[gi].old_vd_ready | wake_old_vd;
+                            entries_q[gi].vs3_ready    <= entries_q[gi].vs3_ready    | wake_vs3;
+                            entries_q[gi].vs1_ready    <= entries_q[gi].vs1_ready    | wake_vs1;
+                            entries_q[gi].vs2_ready    <= entries_q[gi].vs2_ready    | wake_vs2;
+                            if (wake_vm) entries_q[gi].vm_ready   <= 1'b1;
+                            if (wake_s1) entries_q[gi].prs1_ready <= 1'b1;
+                            if (wake_s2) entries_q[gi].prs2_ready <= 1'b1;
+                        end
+                    end
+                end
+            end
+        end
+    endgenerate
+
     always_ff @(posedge clk_i) begin
         if (rst_i || flush_valid_i) begin
-            for (int i = 0; i < VIQ_DEPTH; i++) begin
-                entries_q[i] <= '0;
-            end
             count_q <= 4'd0;
         end else begin
-            // 1. Branch Misprediction Squash + Wakeup Updates
-            for (int i = 0; i < VIQ_DEPTH; i++) begin
-                if (entries_q[i].valid) begin
-                    if (recover_valid_i &&
-                        (rob_dist(entries_q[i].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i))) begin
-                        entries_q[i].valid <= 1'b0;
-                    end else if (issue_fire && (3'(i) == sel_slot)) begin
-                        entries_q[i].valid <= 1'b0;
-                    end else begin
-                        // Vector physical register wakeup across all 8 map slots
-                        for (int g = 0; g < 8; g++) begin
-                            if (wb_v_mask_i[entries_q[i].old_vd_map_flat[g*6 +: 6]])
-                                entries_q[i].old_vd_ready[g] <= 1'b1;
-                            if (wb_v_mask_i[entries_q[i].vd_map_flat[g*6 +: 6]])
-                                entries_q[i].vs3_ready[g] <= 1'b1;
-                            if (wb_v_mask_i[entries_q[i].vs1_map_flat[g*6 +: 6]])
-                                entries_q[i].vs1_ready[g] <= 1'b1;
-                            if (wb_v_mask_i[entries_q[i].vs2_map_flat[g*6 +: 6]])
-                                entries_q[i].vs2_ready[g] <= 1'b1;
-                        end
-                        if (wb_v_mask_i[entries_q[i].vm_preg]) begin
-                            entries_q[i].vm_ready <= 1'b1;
-                        end
-
-                        // Scalar physical register wakeup
-                        if (scalar_wb_hit(entries_q[i].prs1, wb_s_valid_i, wb_s_paddr_i))
-                            entries_q[i].prs1_ready <= 1'b1;
-                        if (scalar_wb_hit(entries_q[i].prs2, wb_s_valid_i, wb_s_paddr_i))
-                            entries_q[i].prs2_ready <= 1'b1;
-                    end
-                end
-            end
-
-            // 2. Allocation of New Vector Micro-op
-            if (alloc_valid_i && has_free_slot && (!recover_valid_i ||
-                (rob_dist(alloc_rob_idx_i, rob_head_i) <= rob_dist(recover_rob_idx_i, rob_head_i)))) begin
-                entries_q[free_slot].valid       <= 1'b1;
-                entries_q[free_slot].rob_idx     <= alloc_rob_idx_i;
-                entries_q[free_slot].rob_epoch   <= alloc_rob_epoch_i;
-                entries_q[free_slot].uop_class   <= alloc_uop_class_i;
-                entries_q[free_slot].sub_op      <= alloc_sub_op_i;
-                entries_q[free_slot].dest_valid  <= alloc_dest_valid_i;
-                entries_q[free_slot].is_mem      <= alloc_is_mem_i;
-                entries_q[free_slot].uses_vs1    <= alloc_uses_vs1_i;
-                entries_q[free_slot].uses_vs2    <= alloc_uses_vs2_i;
-                entries_q[free_slot].vm          <= alloc_vm_i;
-                entries_q[free_slot].uses_rs1    <= alloc_uses_rs1_i;
-                entries_q[free_slot].uses_rs2    <= alloc_uses_rs2_i;
-                entries_q[free_slot].use_imm     <= alloc_use_imm_i;
-                entries_q[free_slot].prs1        <= alloc_prs1_i;
-                entries_q[free_slot].prs1_ready  <= alloc_prs1_ready_i || scalar_wb_hit(alloc_prs1_i, wb_s_valid_i, wb_s_paddr_i);
-                entries_q[free_slot].prs2        <= alloc_prs2_i;
-                entries_q[free_slot].prs2_ready  <= alloc_prs2_ready_i || scalar_wb_hit(alloc_prs2_i, wb_s_valid_i, wb_s_paddr_i);
-                entries_q[free_slot].vd_ngroups  <= alloc_vd_ngroups_i;
-                entries_q[free_slot].vs1_ngroups <= alloc_vs1_ngroups_i;
-                entries_q[free_slot].vs2_ngroups <= alloc_vs2_ngroups_i;
-                for (int g = 0; g < 8; g++) begin
-                    entries_q[free_slot].vd_map_flat[g*6 +: 6]     <= alloc_vd_map_i[g];
-                    entries_q[free_slot].old_vd_map_flat[g*6 +: 6] <= alloc_old_vd_map_i[g];
-                    entries_q[free_slot].vs1_map_flat[g*6 +: 6]    <= alloc_vs1_map_i[g];
-                    entries_q[free_slot].vs2_map_flat[g*6 +: 6]    <= alloc_vs2_map_i[g];
-                    entries_q[free_slot].old_vd_ready[g]           <= alloc_old_vd_ready_i[g] || wb_v_mask_i[alloc_old_vd_map_i[g]];
-                    entries_q[free_slot].vs3_ready[g]              <= (alloc_dest_valid_i || (4'(g) >= alloc_vd_ngroups_i)) ? 1'b1
-                                                                      : (alloc_old_vd_ready_i[g] || wb_v_mask_i[alloc_vd_map_i[g]]);
-                    entries_q[free_slot].vs1_ready[g]              <= alloc_vs1_ready_i[g] || wb_v_mask_i[alloc_vs1_map_i[g]];
-                    entries_q[free_slot].vs2_ready[g]              <= alloc_vs2_ready_i[g] || wb_v_mask_i[alloc_vs2_map_i[g]];
-                end
-                entries_q[free_slot].vm_preg     <= alloc_vm_preg_i;
-                entries_q[free_slot].vm_ready    <= alloc_vm_ready_i || wb_v_mask_i[alloc_vm_preg_i];
-                entries_q[free_slot].need_old_vd <= alloc_need_old_vd_i;
-                entries_q[free_slot].vtype       <= alloc_vtype_i;
-                entries_q[free_slot].vl          <= alloc_vl_i;
-                entries_q[free_slot].vstart      <= alloc_vstart_i;
-                entries_q[free_slot].eew         <= alloc_eew_i;
-                entries_q[free_slot].imm         <= alloc_imm_i;
-            end
-
-            // 3. Active Count Update
-            begin : blk_cnt
-                logic [3:0] next_count;
-                next_count = 4'd0;
-                for (int i = 0; i < VIQ_DEPTH; i++) begin
-                    logic surv;
-                    surv = entries_q[i].valid;
-                    if (recover_valid_i && entries_q[i].valid &&
-                        (rob_dist(entries_q[i].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i))) begin
-                        surv = 1'b0;
-                    end
-                    if (issue_fire && (3'(i) == sel_slot)) begin
-                        surv = 1'b0;
-                    end
-                    if (surv) next_count = next_count + 4'd1;
-                end
-                if (alloc_valid_i && has_free_slot && (!recover_valid_i ||
-                    (rob_dist(alloc_rob_idx_i, rob_head_i) <= rob_dist(recover_rob_idx_i, rob_head_i)))) begin
-                    next_count = next_count + 4'd1;
-                end
-                count_q <= next_count;
-            end
+            count_q <= ({3'd0, surv_valid_mask[0]} + {3'd0, surv_valid_mask[1]}) +
+                       ({3'd0, surv_valid_mask[2]} + {3'd0, surv_valid_mask[3]}) +
+                       ({3'd0, surv_valid_mask[4]} + {3'd0, surv_valid_mask[5]}) +
+                       ({3'd0, surv_valid_mask[6]} + {3'd0, surv_valid_mask[7]}) +
+                       {3'd0, alloc_fire};
         end
     end
 

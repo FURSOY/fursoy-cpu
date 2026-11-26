@@ -238,144 +238,159 @@ module fursoy_s1_fp_iq
     end
 
     // -------------------------------------------------------------------------
-    // Oldest-Ready Arbiter via Wrap-Safe `rob_dist`
+    // Oldest-Ready Arbiter via Registered 16x16 Allocation-Order Age Matrix
+    // (Slice-3A S3A-M1a: zero rob_dist arithmetic on issue select path)
+    // age_col_q[j][i] == 1 iff valid entry i was allocated strictly older than j
     // -------------------------------------------------------------------------
-    logic [3:0] sel_idx;
-    logic       sel_valid;
+    logic [FPIQ_DEPTH-1:0] age_col_q [FPIQ_DEPTH];
+    logic [FPIQ_DEPTH-1:0] sel_oh;
+    logic                  sel_valid;
+    fpiq_entry_t           sel_uop;
 
     always_comb begin
-        rob_dist_t best_dist;
-        rob_dist_t d;
-        sel_idx   = 4'd0;
-        sel_valid = 1'b0;
-        best_dist = rob_dist_t'(ROB_DEPTH - 1);
-        d         = '0;
-
         for (int i = 0; i < FPIQ_DEPTH; i++) begin
-            if (ready_mask[i]) begin
-                d = rob_dist(entries_q[i].rob_idx, rob_head_i);
-                if (!sel_valid || (d < best_dist)) begin
-                    best_dist = d;
-                    sel_idx   = 4'(i);
-                    sel_valid = 1'b1;
-                end
-            end
+            sel_oh[i] = ready_mask[i] && ((age_col_q[i] & ready_mask) == {FPIQ_DEPTH{1'b0}});
         end
+        sel_valid = |sel_oh;
+    end
+
+    // Balanced one-hot 16:1 OR-tree payload mux
+    always_comb begin : blk_fpiq_mux
+        fpiq_entry_t lvl1 [4];
+        for (int g = 0; g < 4; g++) begin
+            lvl1[g] = (sel_oh[g*4 + 0] ? entries_q[g*4 + 0] : '0) |
+                      (sel_oh[g*4 + 1] ? entries_q[g*4 + 1] : '0) |
+                      (sel_oh[g*4 + 2] ? entries_q[g*4 + 2] : '0) |
+                      (sel_oh[g*4 + 3] ? entries_q[g*4 + 3] : '0);
+        end
+        sel_uop = lvl1[0] | lvl1[1] | lvl1[2] | lvl1[3];
     end
 
     assign issue_valid_o = sel_valid;
-    assign issue_uop_o   = entries_q[sel_idx];
+    assign issue_uop_o   = sel_uop;
+
+    // Precompute surviving valid mask for age-matrix maintenance (parallel with select)
+    logic [FPIQ_DEPTH-1:0] rec_squash_mask;
+    logic [FPIQ_DEPTH-1:0] surv_valid_mask;
+    always_comb begin
+        for (int i = 0; i < FPIQ_DEPTH; i++) begin
+            rec_squash_mask[i] = recover_valid_i && entries_q[i].valid &&
+                                 (rob_dist(entries_q[i].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+            surv_valid_mask[i] = entries_q[i].valid && !sel_oh[i] && !rec_squash_mask[i];
+        end
+    end
 
     // -------------------------------------------------------------------------
-    // Sequential State Update & Recovery
+    // Sequential State Update & Recovery (Per-Slot Generate — Zero Yosys $memwr)
     // -------------------------------------------------------------------------
-    always_ff @(posedge clk_i) begin
-        if (rst_i || flush_valid_i) begin
-            for (int i = 0; i < FPIQ_DEPTH; i++) begin
-                entries_q[i] <= '0;
-            end
-        end else begin
-            // 1. Deallocate issued entry
-            if (sel_valid) begin
-                entries_q[sel_idx].valid <= 1'b0;
-            end
+    wire uop0_p1_rdy = uop0_prs1_fp_ready_i ||
+                       (wb0_fp_valid_i && (uop0_prs1_fp_i == wb0_fp_paddr_i)) ||
+                       (wb1_fp_valid_i && (uop0_prs1_fp_i == wb1_fp_paddr_i)) ||
+                       (wb2_fp_valid_i && (uop0_prs1_fp_i == wb2_fp_paddr_i));
+    wire uop0_p2_rdy = uop0_prs2_fp_ready_i ||
+                       (wb0_fp_valid_i && (uop0_prs2_fp_i == wb0_fp_paddr_i)) ||
+                       (wb1_fp_valid_i && (uop0_prs2_fp_i == wb1_fp_paddr_i)) ||
+                       (wb2_fp_valid_i && (uop0_prs2_fp_i == wb2_fp_paddr_i));
+    wire uop0_p3_rdy = uop0_prs3_fp_ready_i ||
+                       (wb0_fp_valid_i && (uop0_prs3_fp_i == wb0_fp_paddr_i)) ||
+                       (wb1_fp_valid_i && (uop0_prs3_fp_i == wb1_fp_paddr_i)) ||
+                       (wb2_fp_valid_i && (uop0_prs3_fp_i == wb2_fp_paddr_i));
+    wire uop1_p1_rdy = uop1_prs1_fp_ready_i ||
+                       (wb0_fp_valid_i && (uop1_prs1_fp_i == wb0_fp_paddr_i)) ||
+                       (wb1_fp_valid_i && (uop1_prs1_fp_i == wb1_fp_paddr_i)) ||
+                       (wb2_fp_valid_i && (uop1_prs1_fp_i == wb2_fp_paddr_i));
+    wire uop1_p2_rdy = uop1_prs2_fp_ready_i ||
+                       (wb0_fp_valid_i && (uop1_prs2_fp_i == wb0_fp_paddr_i)) ||
+                       (wb1_fp_valid_i && (uop1_prs2_fp_i == wb1_fp_paddr_i)) ||
+                       (wb2_fp_valid_i && (uop1_prs2_fp_i == wb2_fp_paddr_i));
+    wire uop1_p3_rdy = uop1_prs3_fp_ready_i ||
+                       (wb0_fp_valid_i && (uop1_prs3_fp_i == wb0_fp_paddr_i)) ||
+                       (wb1_fp_valid_i && (uop1_prs3_fp_i == wb1_fp_paddr_i)) ||
+                       (wb2_fp_valid_i && (uop1_prs3_fp_i == wb2_fp_paddr_i));
 
-            // 2. Branch misprediction recovery squash
-            if (recover_valid_i) begin
-                for (int i = 0; i < FPIQ_DEPTH; i++) begin
-                    if (entries_q[i].valid &&
-                        (rob_dist(entries_q[i].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i))) begin
-                        entries_q[i].valid <= 1'b0;
+    logic [FPIQ_DEPTH-1:0] alloc0_oh_mask;
+    always_comb begin
+        alloc0_oh_mask = '0;
+        if (alloc0_fire) alloc0_oh_mask[alloc_slot0] = 1'b1;
+    end
+
+    generate
+        for (genvar gi = 0; gi < FPIQ_DEPTH; gi++) begin : gen_fpiq_slot
+            wire slot_alloc0 = alloc0_fire && (alloc_slot0 == 4'(gi));
+            wire slot_alloc1 = alloc1_fire && (alloc_slot1_eff == 4'(gi));
+            wire wake_p1     = (wb0_fp_valid_i && (entries_q[gi].prs1_fp == wb0_fp_paddr_i)) ||
+                               (wb1_fp_valid_i && (entries_q[gi].prs1_fp == wb1_fp_paddr_i)) ||
+                               (wb2_fp_valid_i && (entries_q[gi].prs1_fp == wb2_fp_paddr_i));
+            wire wake_p2     = (wb0_fp_valid_i && (entries_q[gi].prs2_fp == wb0_fp_paddr_i)) ||
+                               (wb1_fp_valid_i && (entries_q[gi].prs2_fp == wb1_fp_paddr_i)) ||
+                               (wb2_fp_valid_i && (entries_q[gi].prs2_fp == wb2_fp_paddr_i));
+            wire wake_p3     = (wb0_fp_valid_i && (entries_q[gi].prs3_fp == wb0_fp_paddr_i)) ||
+                               (wb1_fp_valid_i && (entries_q[gi].prs3_fp == wb1_fp_paddr_i)) ||
+                               (wb2_fp_valid_i && (entries_q[gi].prs3_fp == wb2_fp_paddr_i));
+
+            always_ff @(posedge clk_i) begin
+                if (rst_i || flush_valid_i) begin
+                    entries_q[gi] <= '0;
+                    age_col_q[gi] <= '0;
+                end else if (slot_alloc1) begin
+                    age_col_q[gi]                 <= surv_valid_mask | alloc0_oh_mask;
+                    entries_q[gi].valid           <= 1'b1;
+                    entries_q[gi].uop_class       <= uop1_class_i;
+                    entries_q[gi].sub_op          <= uop1_subop_i;
+                    entries_q[gi].frm             <= uop1_frm_i;
+                    entries_q[gi].prs1_fp         <= uop1_prs1_fp_i;
+                    entries_q[gi].prs1_fp_ready   <= uop1_p1_rdy;
+                    entries_q[gi].use_rs1_fp      <= 1'b1;
+                    entries_q[gi].prs2_fp         <= uop1_prs2_fp_i;
+                    entries_q[gi].prs2_fp_ready   <= uop1_p2_rdy;
+                    entries_q[gi].use_rs2_fp      <= uses_rs2_fp(uop1_subop_i);
+                    entries_q[gi].prs3_fp         <= uop1_prs3_fp_i;
+                    entries_q[gi].prs3_fp_ready   <= uop1_p3_rdy;
+                    entries_q[gi].use_rs3_fp      <= uses_rs3_fp(uop1_subop_i);
+                    entries_q[gi].prd_fp          <= uop1_prd_fp_i;
+                    entries_q[gi].fp_dest_valid   <= uop1_fp_dest_valid_i;
+                    entries_q[gi].pnew            <= uop1_pnew_i;
+                    entries_q[gi].int_dest_valid  <= !uop1_fp_dest_valid_i;
+                    entries_q[gi].rd              <= '0;
+                    entries_q[gi].rob_idx         <= uop1_rob_idx_i;
+                    entries_q[gi].rob_epoch       <= uop1_rob_epoch_i;
+                    entries_q[gi].pc              <= uop1_pc_i;
+                end else if (slot_alloc0) begin
+                    age_col_q[gi]                 <= surv_valid_mask;
+                    entries_q[gi].valid           <= 1'b1;
+                    entries_q[gi].uop_class       <= uop0_class_i;
+                    entries_q[gi].sub_op          <= uop0_subop_i;
+                    entries_q[gi].frm             <= uop0_frm_i;
+                    entries_q[gi].prs1_fp         <= uop0_prs1_fp_i;
+                    entries_q[gi].prs1_fp_ready   <= uop0_p1_rdy;
+                    entries_q[gi].use_rs1_fp      <= 1'b1;
+                    entries_q[gi].prs2_fp         <= uop0_prs2_fp_i;
+                    entries_q[gi].prs2_fp_ready   <= uop0_p2_rdy;
+                    entries_q[gi].use_rs2_fp      <= uses_rs2_fp(uop0_subop_i);
+                    entries_q[gi].prs3_fp         <= uop0_prs3_fp_i;
+                    entries_q[gi].prs3_fp_ready   <= uop0_p3_rdy;
+                    entries_q[gi].use_rs3_fp      <= uses_rs3_fp(uop0_subop_i);
+                    entries_q[gi].prd_fp          <= uop0_prd_fp_i;
+                    entries_q[gi].fp_dest_valid   <= uop0_fp_dest_valid_i;
+                    entries_q[gi].pnew            <= uop0_pnew_i;
+                    entries_q[gi].int_dest_valid  <= !uop0_fp_dest_valid_i;
+                    entries_q[gi].rd              <= '0;
+                    entries_q[gi].rob_idx         <= uop0_rob_idx_i;
+                    entries_q[gi].rob_epoch       <= uop0_rob_epoch_i;
+                    entries_q[gi].pc              <= uop0_pc_i;
+                end else begin
+                    age_col_q[gi] <= age_col_q[gi] & surv_valid_mask;
+                    if (sel_oh[gi] || rec_squash_mask[gi]) begin
+                        entries_q[gi].valid <= 1'b0;
+                    end else if (entries_q[gi].valid) begin
+                        if (wake_p1) entries_q[gi].prs1_fp_ready <= 1'b1;
+                        if (wake_p2) entries_q[gi].prs2_fp_ready <= 1'b1;
+                        if (wake_p3) entries_q[gi].prs3_fp_ready <= 1'b1;
                     end
                 end
             end
-
-            // 3. Writeback snoop wakeup across all entries
-            for (int i = 0; i < FPIQ_DEPTH; i++) begin
-                if (entries_q[i].valid) begin
-                    if (wb0_fp_valid_i && (entries_q[i].prs1_fp == wb0_fp_paddr_i)) entries_q[i].prs1_fp_ready <= 1'b1;
-                    if (wb1_fp_valid_i && (entries_q[i].prs1_fp == wb1_fp_paddr_i)) entries_q[i].prs1_fp_ready <= 1'b1;
-                    if (wb2_fp_valid_i && (entries_q[i].prs1_fp == wb2_fp_paddr_i)) entries_q[i].prs1_fp_ready <= 1'b1;
-
-                    if (wb0_fp_valid_i && (entries_q[i].prs2_fp == wb0_fp_paddr_i)) entries_q[i].prs2_fp_ready <= 1'b1;
-                    if (wb1_fp_valid_i && (entries_q[i].prs2_fp == wb1_fp_paddr_i)) entries_q[i].prs2_fp_ready <= 1'b1;
-                    if (wb2_fp_valid_i && (entries_q[i].prs2_fp == wb2_fp_paddr_i)) entries_q[i].prs2_fp_ready <= 1'b1;
-
-                    if (wb0_fp_valid_i && (entries_q[i].prs3_fp == wb0_fp_paddr_i)) entries_q[i].prs3_fp_ready <= 1'b1;
-                    if (wb1_fp_valid_i && (entries_q[i].prs3_fp == wb1_fp_paddr_i)) entries_q[i].prs3_fp_ready <= 1'b1;
-                    if (wb2_fp_valid_i && (entries_q[i].prs3_fp == wb2_fp_paddr_i)) entries_q[i].prs3_fp_ready <= 1'b1;
-                end
-            end
-
-            // 4. Allocate Uop 0
-            if (alloc0_fire) begin
-                entries_q[alloc_slot0].valid          <= 1'b1;
-                entries_q[alloc_slot0].uop_class      <= uop0_class_i;
-                entries_q[alloc_slot0].sub_op         <= uop0_subop_i;
-                entries_q[alloc_slot0].frm            <= uop0_frm_i;
-                entries_q[alloc_slot0].prs1_fp        <= uop0_prs1_fp_i;
-                entries_q[alloc_slot0].prs1_fp_ready  <= uop0_prs1_fp_ready_i ||
-                                                          (wb0_fp_valid_i && (uop0_prs1_fp_i == wb0_fp_paddr_i)) ||
-                                                          (wb1_fp_valid_i && (uop0_prs1_fp_i == wb1_fp_paddr_i)) ||
-                                                          (wb2_fp_valid_i && (uop0_prs1_fp_i == wb2_fp_paddr_i));
-                entries_q[alloc_slot0].use_rs1_fp     <= 1'b1;
-                entries_q[alloc_slot0].prs2_fp        <= uop0_prs2_fp_i;
-                entries_q[alloc_slot0].prs2_fp_ready  <= uop0_prs2_fp_ready_i ||
-                                                          (wb0_fp_valid_i && (uop0_prs2_fp_i == wb0_fp_paddr_i)) ||
-                                                          (wb1_fp_valid_i && (uop0_prs2_fp_i == wb1_fp_paddr_i)) ||
-                                                          (wb2_fp_valid_i && (uop0_prs2_fp_i == wb2_fp_paddr_i));
-                entries_q[alloc_slot0].use_rs2_fp     <= uses_rs2_fp(uop0_subop_i);
-                entries_q[alloc_slot0].prs3_fp        <= uop0_prs3_fp_i;
-                entries_q[alloc_slot0].prs3_fp_ready  <= uop0_prs3_fp_ready_i ||
-                                                          (wb0_fp_valid_i && (uop0_prs3_fp_i == wb0_fp_paddr_i)) ||
-                                                          (wb1_fp_valid_i && (uop0_prs3_fp_i == wb1_fp_paddr_i)) ||
-                                                          (wb2_fp_valid_i && (uop0_prs3_fp_i == wb2_fp_paddr_i));
-                entries_q[alloc_slot0].use_rs3_fp     <= uses_rs3_fp(uop0_subop_i);
-                entries_q[alloc_slot0].prd_fp         <= uop0_prd_fp_i;
-                entries_q[alloc_slot0].fp_dest_valid  <= uop0_fp_dest_valid_i;
-                entries_q[alloc_slot0].pnew           <= uop0_pnew_i;
-                entries_q[alloc_slot0].int_dest_valid <= !uop0_fp_dest_valid_i;
-                entries_q[alloc_slot0].rd             <= '0;
-                entries_q[alloc_slot0].rob_idx        <= uop0_rob_idx_i;
-                entries_q[alloc_slot0].rob_epoch      <= uop0_rob_epoch_i;
-                entries_q[alloc_slot0].pc             <= uop0_pc_i;
-            end
-
-            // 5. Allocate Uop 1
-            if (alloc1_fire) begin
-                entries_q[alloc_slot1_eff].valid          <= 1'b1;
-                entries_q[alloc_slot1_eff].uop_class      <= uop1_class_i;
-                entries_q[alloc_slot1_eff].sub_op         <= uop1_subop_i;
-                entries_q[alloc_slot1_eff].frm            <= uop1_frm_i;
-                entries_q[alloc_slot1_eff].prs1_fp        <= uop1_prs1_fp_i;
-                entries_q[alloc_slot1_eff].prs1_fp_ready  <= uop1_prs1_fp_ready_i ||
-                                                          (wb0_fp_valid_i && (uop1_prs1_fp_i == wb0_fp_paddr_i)) ||
-                                                          (wb1_fp_valid_i && (uop1_prs1_fp_i == wb1_fp_paddr_i)) ||
-                                                          (wb2_fp_valid_i && (uop1_prs1_fp_i == wb2_fp_paddr_i));
-                entries_q[alloc_slot1_eff].use_rs1_fp     <= 1'b1;
-                entries_q[alloc_slot1_eff].prs2_fp        <= uop1_prs2_fp_i;
-                entries_q[alloc_slot1_eff].prs2_fp_ready  <= uop1_prs2_fp_ready_i ||
-                                                          (wb0_fp_valid_i && (uop1_prs2_fp_i == wb0_fp_paddr_i)) ||
-                                                          (wb1_fp_valid_i && (uop1_prs2_fp_i == wb1_fp_paddr_i)) ||
-                                                          (wb2_fp_valid_i && (uop1_prs2_fp_i == wb2_fp_paddr_i));
-                entries_q[alloc_slot1_eff].use_rs2_fp     <= uses_rs2_fp(uop1_subop_i);
-                entries_q[alloc_slot1_eff].prs3_fp        <= uop1_prs3_fp_i;
-                entries_q[alloc_slot1_eff].prs3_fp_ready  <= uop1_prs3_fp_ready_i ||
-                                                          (wb0_fp_valid_i && (uop1_prs3_fp_i == wb0_fp_paddr_i)) ||
-                                                          (wb1_fp_valid_i && (uop1_prs3_fp_i == wb1_fp_paddr_i)) ||
-                                                          (wb2_fp_valid_i && (uop1_prs3_fp_i == wb2_fp_paddr_i));
-                entries_q[alloc_slot1_eff].use_rs3_fp     <= uses_rs3_fp(uop1_subop_i);
-                entries_q[alloc_slot1_eff].prd_fp         <= uop1_prd_fp_i;
-                entries_q[alloc_slot1_eff].fp_dest_valid  <= uop1_fp_dest_valid_i;
-                entries_q[alloc_slot1_eff].pnew           <= uop1_pnew_i;
-                entries_q[alloc_slot1_eff].int_dest_valid <= !uop1_fp_dest_valid_i;
-                entries_q[alloc_slot1_eff].rd             <= '0;
-                entries_q[alloc_slot1_eff].rob_idx        <= uop1_rob_idx_i;
-                entries_q[alloc_slot1_eff].rob_epoch      <= uop1_rob_epoch_i;
-                entries_q[alloc_slot1_eff].pc             <= uop1_pc_i;
-            end
         end
-    end
+    endgenerate
 
 endmodule
 

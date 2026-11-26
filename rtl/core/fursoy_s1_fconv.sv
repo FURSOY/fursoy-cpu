@@ -1248,11 +1248,44 @@ module fursoy_s1_fconv
     rob_idx_t    f2i_comb_rob_idx;
     rob_epoch_t  f2i_comb_rob_epoch;
 
+    // Parallel-prefix (Kogge-Stone AND-tree) +1 incrementers for Stage 2 F2I
+    // rounding/negation: 6 logic levels instead of a 65-bit ripple carry chain.
+    function automatic logic [64:0] prefix_inc65(input logic [64:0] x);
+        logic [63:0] p0, p1, p2, p3, p4, p5;
+        logic [64:0] res;
+        p0 = x[63:0];
+        p1 = p0 & {p0[62:0], 1'b1};
+        p2 = p1 & {p1[61:0], 2'b11};
+        p3 = p2 & {p2[59:0], 4'hF};
+        p4 = p3 & {p3[55:0], 8'hFF};
+        p5 = p4 & {p4[47:0], 16'hFFFF};
+        // Final prefix carry into bit k is (p5[k-1] & (k>=32 ? p5[k-33] : 1'b1))
+        begin : blk_inc65_final
+            logic [63:0] c;
+            c   = p5 & {p5[31:0], 32'hFFFF_FFFF};
+            res = x ^ {c, 1'b1};
+        end
+        return res;
+    endfunction
+
+    function automatic logic [63:0] prefix_inc64(input logic [63:0] x);
+        logic [62:0] p0, p1, p2, p3, p4, p5, c;
+        p0 = x[62:0];
+        p1 = p0 & {p0[61:0], 1'b1};
+        p2 = p1 & {p1[60:0], 2'b11};
+        p3 = p2 & {p2[58:0], 4'hF};
+        p4 = p3 & {p3[54:0], 8'hFF};
+        p5 = p4 & {p4[46:0], 16'hFFFF};
+        c  = p5 & {p5[30:0], 32'hFFFF_FFFF};
+        return x ^ {c, 1'b1};
+    endfunction
+
     always_comb begin
         logic        fcvt_inc, fcvt_inexact;
         logic [64:0] rmag_p0, rmag_p1;
         logic        in_range_p0, in_range_p1, fcvt_in_range;
         logic [63:0] sres_p0, sres_p1, fcvt_sres;
+        logic [63:0] neg_mag_p0;
 
         fcvt_inc      = 1'b0;
         fcvt_inexact  = 1'b0;
@@ -1264,6 +1297,7 @@ module fursoy_s1_fconv
         sres_p0       = 64'd0;
         sres_p1       = 64'd0;
         fcvt_sres     = 64'd0;
+        neg_mag_p0    = 64'd0;
 
         f2i_comb_valid     = f2i_s1_valid_q;
         f2i_comb_pnew      = f2i_s1_pnew_q;
@@ -1277,14 +1311,15 @@ module fursoy_s1_fconv
             fcvt_inexact = f2i_s1_g_q || f2i_s1_st_q;
             fcvt_inc     = fp_round_up(f2i_s1_rm_q, f2i_s1_s_q, f2i_s1_mag_q[0], f2i_s1_g_q, f2i_s1_st_q);
             rmag_p0      = {1'b0, f2i_s1_mag_q};
-            rmag_p1      = rmag_p0 + 65'd1;
+            rmag_p1      = prefix_inc65(rmag_p0);
+            neg_mag_p0   = prefix_inc64(~f2i_s1_mag_q);
 
             in_range_p0   = fcvt_check_range(f2i_s1_is_64_q, f2i_s1_is_signed_q, f2i_s1_s_q, rmag_p0);
             in_range_p1   = fcvt_check_range(f2i_s1_is_64_q, f2i_s1_is_signed_q, f2i_s1_s_q, rmag_p1);
             fcvt_in_range = fcvt_inc ? in_range_p1 : in_range_p0;
 
-            sres_p0   = f2i_s1_s_q ? (~f2i_s1_mag_q + 64'd1) : f2i_s1_mag_q;
-            sres_p1   = f2i_s1_s_q ? (~f2i_s1_mag_q)         : rmag_p1[63:0];
+            sres_p0   = f2i_s1_s_q ? neg_mag_p0      : f2i_s1_mag_q;
+            sres_p1   = f2i_s1_s_q ? (~f2i_s1_mag_q) : rmag_p1[63:0];
             fcvt_sres = fcvt_inc ? sres_p1 : sres_p0;
 
             if (!fcvt_in_range) begin

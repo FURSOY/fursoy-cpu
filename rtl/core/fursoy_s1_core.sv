@@ -32,6 +32,7 @@
 `include "fursoy_s1_csr.sv"
 `include "fursoy_s1_hpm.sv"
 `include "fursoy_s1_vec_div.sv"
+`include "fursoy_s1_vec_mul.sv"
 
 module fursoy_s1_core
     import fursoy_s1_pkg::*;
@@ -1707,15 +1708,16 @@ module fursoy_s1_core
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
-    typedef enum logic [2:0] {
-        VEC_IDLE      = 3'd0,
-        VEC_INIT      = 3'd1,
-        VEC_COPY_OLD  = 3'd2,
-        VEC_EXEC_SIMD = 3'd3,
-        VEC_EXEC_ELEM = 3'd4,
-        VEC_MASK_WB   = 3'd5,
-        VEC_RED_WB    = 3'd6,
-        VEC_MEM_STEP  = 3'd7
+    typedef enum logic [3:0] {
+        VEC_IDLE        = 4'd0,
+        VEC_INIT        = 4'd1,
+        VEC_COPY_OLD    = 4'd2,
+        VEC_EXEC_SIMD   = 4'd3,
+        VEC_EXEC_ELEM   = 4'd4,
+        VEC_MASK_WB     = 4'd5,
+        VEC_RED_WB      = 4'd6,
+        VEC_MEM_STEP    = 4'd7,
+        VEC_INIT_STRIDE = 4'd8
     } vec_fsm_t;
 
     // Wait-on-completion sub-state flag inside VEC_IDLE/done handshake
@@ -1755,6 +1757,8 @@ module fursoy_s1_core
     logic [63:0]   vec_rs1_q;
     logic [63:0]   vec_rs2_q;
     logic [63:0]   vec_va_q;
+    logic [8:0]    vec_stride_rem_q;
+    logic [63:0]   vec_stride_sh_q;
     logic [255:0]  vec_v0_q;
     logic [255:0]  vec_mask_buf_q;
     logic [63:0]   vec_acc_q;
@@ -1814,7 +1818,7 @@ module fursoy_s1_core
 
     function automatic logic is_vec_simd_alu_subop(input uop_subop_t sop);
         case (sop)
-            VEC_VADD, VEC_VSUB, VEC_VRSUB, VEC_VMUL,
+            VEC_VADD, VEC_VSUB, VEC_VRSUB,
             VEC_VAND, VEC_VOR, VEC_VXOR,
             VEC_VMINU, VEC_VMAXU, VEC_VMIN, VEC_VMAX,
             VEC_VSLL, VEC_VSRL, VEC_VSRA, VEC_VMV: return 1'b1;
@@ -1856,7 +1860,7 @@ module fursoy_s1_core
             VEC_VADD:  return (op2 + op1) & em;
             VEC_VSUB:  return (op2 - op1) & em;
             VEC_VRSUB: return (op1 - op2) & em;
-            VEC_VMUL:  return (op2 * op1) & em;
+            // VEC_VMUL executes in dedicated 3-stage pipelined u_vec_mul (fursoy_s1_vec_mul)
             VEC_VAND:  return (op2 & op1) & em;
             VEC_VOR:   return (op2 | op1) & em;
             VEC_VXOR:  return (op2 ^ op1) & em;
@@ -2353,6 +2357,27 @@ module fursoy_s1_core
         .result_o    (vec_div_result)
     );
 
+    wire          vec_is_mul = (vec_exec_q.sub_op == VEC_VMUL);
+    logic         vec_mul_busy;
+    logic         vec_mul_done;
+    logic [63:0]  vec_mul_result;
+    wire          vec_mul_start = (vec_state_q == VEC_EXEC_ELEM) && vec_is_mul &&
+                                  vec_elem_mask_en && !vec_mul_busy && !vec_mul_done &&
+                                  !vec_exec_squashed && !vec_completing_q;
+
+    fursoy_s1_vec_mul u_vec_mul (
+        .clk_i       (clk_i),
+        .rst_i       (rst_i),
+        .flush_i     (core_flush_valid || vec_exec_squashed),
+        .start_i     (vec_mul_start),
+        .sew_i       (vec_exec_sew),
+        .op_a_i      (vec_alu_op2),
+        .op_b_i      (vec_alu_op1),
+        .busy_o      (vec_mul_busy),
+        .done_o      (vec_mul_done),
+        .result_o    (vec_mul_result)
+    );
+
     always_comb begin
         vec_alu_op1 = 64'd0;
         vec_alu_op2 = 64'd0;
@@ -2453,6 +2478,8 @@ module fursoy_s1_core
             vec_rs1_q             <= 64'd0;
             vec_rs2_q             <= 64'd0;
             vec_va_q              <= 64'd0;
+            vec_stride_rem_q      <= 9'd0;
+            vec_stride_sh_q       <= 64'd0;
             vec_v0_q              <= 256'd0;
             vec_mask_buf_q        <= 256'd0;
             vec_acc_q             <= 64'd0;
@@ -2531,11 +2558,20 @@ module fursoy_s1_core
                     end
 
                     VEC_INIT: begin
-                        logic [63:0] init_stride;
-                        init_stride    = vec_is_strided ? vec_rs2_data : (64'd1 << vec_exec_sew);
                         vec_rs1_q      <= vec_rs1_data;
                         vec_rs2_q      <= vec_rs2_data;
-                        vec_va_q       <= vec_rs1_data + ({55'd0, vec_exec_q.vstart} * init_stride);
+                        // S3A-M1a: zero behavioral '*' on vstart * stride.
+                        // Fast-path (0 extra cycles) when vstart == 0 or unit-stride (pure shift);
+                        // bounded <=9-cycle shift-add in VEC_INIT_STRIDE for strided vstart != 0.
+                        if (!vec_exec_q.is_mem || vec_is_indexed || (vec_exec_q.vstart == 9'd0)) begin
+                            vec_va_q <= vec_rs1_data;
+                        end else if (!vec_is_strided) begin
+                            vec_va_q <= vec_rs1_data + ({55'd0, vec_exec_q.vstart} << vec_exec_sew);
+                        end else begin
+                            vec_va_q         <= vec_rs1_data;
+                            vec_stride_rem_q <= vec_exec_q.vstart;
+                            vec_stride_sh_q  <= vec_rs2_data;
+                        end
                         vec_v0_q       <= vec_vrf_rdata2;
                         vec_mask_buf_q <= vec_vrf_rdata3;
                         vec_acc_q      <= vec_get_elem(vec_vrf_rdata1, 5'd0, vec_exec_sew);
@@ -2559,6 +2595,9 @@ module fursoy_s1_core
                                 vec_completing_q <= 1'b1;
                                 vec_state_q      <= VEC_IDLE;
                             end
+                        end else if (vec_exec_q.is_mem && vec_is_strided && (vec_exec_q.vstart != 9'd0)) begin
+                            vec_copy_only_q <= 1'b0;
+                            vec_state_q     <= VEC_INIT_STRIDE;
                         end else if (is_vec_simd_alu_subop(vec_exec_q.sub_op)) begin
                             vec_copy_only_q <= 1'b0;
                             vec_state_q     <= VEC_EXEC_SIMD;
@@ -2574,6 +2613,24 @@ module fursoy_s1_core
                         end else begin
                             vec_elem_idx_q <= vec_exec_q.vstart;
                             vec_state_q    <= VEC_EXEC_ELEM;
+                        end
+                    end
+
+                    VEC_INIT_STRIDE: begin
+                        if (vec_stride_rem_q == 9'd0) begin
+                            if (vec_exec_q.dest_valid && vec_exec_q.need_old_vd) begin
+                                vec_copy_only_q <= 1'b0;
+                                vec_state_q     <= VEC_COPY_OLD;
+                            end else begin
+                                vec_elem_idx_q <= vec_exec_q.vstart;
+                                vec_state_q    <= VEC_MEM_STEP;
+                            end
+                        end else begin
+                            if (vec_stride_rem_q[0]) begin
+                                vec_va_q <= vec_va_q + vec_stride_sh_q;
+                            end
+                            vec_stride_sh_q  <= {vec_stride_sh_q[62:0], 1'b0};
+                            vec_stride_rem_q <= {1'b0, vec_stride_rem_q[8:1]};
                         end
                     end
 
@@ -2638,6 +2695,26 @@ module fursoy_s1_core
                                 vec_w0_paddr_q <= vec_exec_q.vd_map_flat[vec_cur_reg_off[2:0]*6 +: 6];
                                 vec_w0_bmask_q <= vec_elem_byte_mask(vec_cur_boff, vec_exec_sew);
                                 vec_w0_data_q  <= {192'd0, vec_div_result} << {vec_cur_boff, 3'b000};
+                                if ((vec_elem_idx_q + 9'd1) >= vec_exec_q.vl) begin
+                                    vec_completing_q <= 1'b1;
+                                    vec_state_q      <= VEC_IDLE;
+                                end else begin
+                                    vec_elem_idx_q <= vec_elem_idx_q + 9'd1;
+                                end
+                            end
+                        end else if (vec_is_mul) begin
+                            if (!vec_elem_mask_en) begin
+                                if ((vec_elem_idx_q + 9'd1) >= vec_exec_q.vl) begin
+                                    vec_completing_q <= 1'b1;
+                                    vec_state_q      <= VEC_IDLE;
+                                end else begin
+                                    vec_elem_idx_q <= vec_elem_idx_q + 9'd1;
+                                end
+                            end else if (vec_mul_done) begin
+                                vec_w0_valid_q <= 1'b1;
+                                vec_w0_paddr_q <= vec_exec_q.vd_map_flat[vec_cur_reg_off[2:0]*6 +: 6];
+                                vec_w0_bmask_q <= vec_elem_byte_mask(vec_cur_boff, vec_exec_sew);
+                                vec_w0_data_q  <= {192'd0, vec_mul_result} << {vec_cur_boff, 3'b000};
                                 if ((vec_elem_idx_q + 9'd1) >= vec_exec_q.vl) begin
                                     vec_completing_q <= 1'b1;
                                     vec_state_q      <= VEC_IDLE;

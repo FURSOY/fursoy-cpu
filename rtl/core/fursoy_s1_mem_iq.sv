@@ -138,183 +138,212 @@ module fursoy_s1_mem_iq
     // Oldest-Ready Arbiter via wrap-safe rob_dist & Dual-Issue Selection Matrix
     // Reference: docs/architecture/slice1-m7-multibank-l1d-v1.md Section 5.2
     // -------------------------------------------------------------------------
-    memiq_slot_t cand0_slot, cand1_slot;
-    logic        cand0_valid, cand1_valid;
-    rob_dist_t   cand0_dist, cand1_dist;
-    rob_dist_t   d;
+    // Dual-Issue Age-Matrix Arbiter (Slice-3A S3A-M1a: Registered 32x32 Age Matrix)
+    // age_col_q[j][i] == 1 iff valid entry i was allocated strictly older than j.
+    // Preserves Table 5.2 port-assignment rules bit-for-bit with zero rob_dist
+    // arithmetic on the select path.
+    // -------------------------------------------------------------------------
+    logic [MEM_IQ_DEPTH-1:0] age_col_q [MEM_IQ_DEPTH];
+    logic [MEM_IQ_DEPTH-1:0] is_load_vec, is_store_vec, is_ser_vec;
+    logic [MEM_IQ_DEPTH-1:0] entry_squashed;
 
     always_comb begin
-        cand0_slot  = '0;
-        cand0_valid = 1'b0;
-        cand0_dist  = rob_dist_t'(ROB_DEPTH - 1);
-
-        cand1_slot  = '0;
-        cand1_valid = 1'b0;
-        cand1_dist  = rob_dist_t'(ROB_DEPTH - 1);
-        d           = '0;
-
-        // Step 1: Scan for oldest ready entry (cand0)
         for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
-            if (can_issue[i]) begin
-                d = rob_dist(entries_q[i].rob_idx, rob_head_i);
-                if (!cand0_valid || (d < cand0_dist)) begin
-                    cand0_dist  = d;
-                    cand0_slot  = memiq_slot_t'(i);
-                    cand0_valid = 1'b1;
-                end
-            end
-        end
-
-        // Step 2: Scan for second-oldest ready entry (cand1)
-        if (cand0_valid) begin
-            for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
-                if ((memiq_slot_t'(i) != cand0_slot) && can_issue[i]) begin
-                    d = rob_dist(entries_q[i].rob_idx, rob_head_i);
-                    if (!cand1_valid || (d < cand1_dist)) begin
-                        cand1_dist  = d;
-                        cand1_slot  = memiq_slot_t'(i);
-                        cand1_valid = 1'b1;
-                    end
-                end
-            end
+            is_load_vec[i]    = (entries_q[i].uop_class == UOP_LOAD);
+            is_store_vec[i]   = (entries_q[i].uop_class == UOP_STORE);
+            is_ser_vec[i]     = (entries_q[i].uop_class == UOP_AMO) || (entries_q[i].uop_class == UOP_FENCE);
+            entry_squashed[i] = recover_valid_i && entries_q[i].valid &&
+                                (rob_dist(entries_q[i].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
         end
     end
 
-    // Step 3: Port Assignment following Section 5.2 & Table 5.2
-    logic        sel_p2_valid, sel_p3_valid;
-    memiq_slot_t sel_p2_slot,  sel_p3_slot;
-    logic        cand0_is_load, cand0_is_store, cand0_is_ser;
-    logic        cand1_is_load, cand1_is_store, cand1_is_ser;
+    // Step 1 & 2: Exact oldest (cand0_oh) and second-oldest (cand1_oh) ready entries
+    logic [MEM_IQ_DEPTH-1:0] cand0_oh;
+    logic [MEM_IQ_DEPTH-1:0] can_issue_rem;
+    logic [MEM_IQ_DEPTH-1:0] cand1_oh;
 
     always_comb begin
-        sel_p2_valid   = 1'b0;
-        sel_p2_slot    = '0;
-        sel_p3_valid   = 1'b0;
-        sel_p3_slot    = '0;
-        cand0_is_load  = 1'b0;
-        cand0_is_store = 1'b0;
-        cand0_is_ser   = 1'b0;
-        cand1_is_load  = 1'b0;
-        cand1_is_store = 1'b0;
-        cand1_is_ser   = 1'b0;
+        for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
+            cand0_oh[i] = can_issue[i] && ((age_col_q[i] & can_issue) == {MEM_IQ_DEPTH{1'b0}});
+        end
+        can_issue_rem = can_issue & ~cand0_oh;
+        for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
+            cand1_oh[i] = can_issue_rem[i] && ((age_col_q[i] & can_issue_rem) == {MEM_IQ_DEPTH{1'b0}});
+        end
+    end
+
+    wire cand0_valid    = |cand0_oh;
+    wire cand1_valid    = |cand1_oh;
+    wire cand0_is_load  = |(cand0_oh & is_load_vec);
+    wire cand0_is_store = |(cand0_oh & is_store_vec);
+    wire cand0_is_ser   = |(cand0_oh & is_ser_vec);
+    wire cand1_is_load  = |(cand1_oh & is_load_vec);
+    wire cand1_is_store = |(cand1_oh & is_store_vec);
+    wire cand1_is_ser   = |(cand1_oh & is_ser_vec);
+
+    // Step 3: Port Assignment following Section 5.2 & Table 5.2 (one-hot)
+    logic [MEM_IQ_DEPTH-1:0] sel_p2_oh, sel_p3_oh;
+
+    always_comb begin
+        sel_p2_oh = '0;
+        sel_p3_oh = '0;
 
         if (cand0_valid && cand1_valid) begin
-            cand0_is_load  = (entries_q[cand0_slot].uop_class == UOP_LOAD);
-            cand0_is_store = (entries_q[cand0_slot].uop_class == UOP_STORE);
-            cand0_is_ser   = (entries_q[cand0_slot].uop_class == UOP_AMO) || (entries_q[cand0_slot].uop_class == UOP_FENCE);
-
-            cand1_is_load  = (entries_q[cand1_slot].uop_class == UOP_LOAD);
-            cand1_is_store = (entries_q[cand1_slot].uop_class == UOP_STORE);
-            cand1_is_ser   = (entries_q[cand1_slot].uop_class == UOP_AMO) || (entries_q[cand1_slot].uop_class == UOP_FENCE);
-
             if (cand0_is_ser) begin
                 // Row 5: AMO / FENCE (A0) issues strictly as singleton on Port 2
-                sel_p2_valid = 1'b1;
-                sel_p2_slot  = cand0_slot;
-                sel_p3_valid = 1'b0;
+                sel_p2_oh = cand0_oh;
             end else if (cand0_is_store && cand1_is_load) begin
                 // Row 3: Store (cand0) + Load (cand1) -> Store to Port 2, Load to Port 3
-                sel_p2_valid = 1'b1;
-                sel_p2_slot  = cand0_slot;
-                sel_p3_valid = 1'b1;
-                sel_p3_slot  = cand1_slot;
+                sel_p2_oh = cand0_oh;
+                sel_p3_oh = cand1_oh;
             end else if (cand0_is_load && cand1_is_store) begin
                 // Row 2: Load (cand0) + Store (cand1) -> Store to Port 2, Load to Port 3
-                sel_p2_valid = 1'b1;
-                sel_p2_slot  = cand1_slot;
-                sel_p3_valid = 1'b1;
-                sel_p3_slot  = cand0_slot;
+                sel_p2_oh = cand1_oh;
+                sel_p3_oh = cand0_oh;
             end else if (cand0_is_load && cand1_is_load) begin
                 // Row 1: Dual Loads -> Older load to Port 2, younger load to Port 3
-                sel_p2_valid = 1'b1;
-                sel_p2_slot  = cand0_slot;
-                sel_p3_valid = 1'b1;
-                sel_p3_slot  = cand1_slot;
+                sel_p2_oh = cand0_oh;
+                sel_p3_oh = cand1_oh;
             end else if (cand0_is_store && (cand1_is_store || cand1_is_ser)) begin
-                // Row 4: Two stores -> Only older store to Port 2 (stores strictly single-issue)
-                sel_p2_valid = 1'b1;
-                sel_p2_slot  = cand0_slot;
-                sel_p3_valid = 1'b0;
+                // Row 4: Two stores -> Only older store to Port 2
+                sel_p2_oh = cand0_oh;
             end else if (cand0_is_load && cand1_is_ser) begin
                 // Load older than serialized AMO/FENCE -> Load to Port 2, AMO remains queued
-                sel_p2_valid = 1'b1;
-                sel_p2_slot  = cand0_slot;
-                sel_p3_valid = 1'b0;
+                sel_p2_oh = cand0_oh;
             end else begin
-                sel_p2_valid = 1'b1;
-                sel_p2_slot  = cand0_slot;
-                sel_p3_valid = 1'b0;
+                sel_p2_oh = cand0_oh;
             end
         end else if (cand0_valid) begin
             // Case 4: Single ready candidate
-            cand0_is_load = (entries_q[cand0_slot].uop_class == UOP_LOAD);
             if (cand0_is_load && port2_busy_i && !port3_busy_i) begin
-                // Port 2 backpressured: Load issues to Port 3
-                sel_p3_valid = 1'b1;
-                sel_p3_slot  = cand0_slot;
+                sel_p3_oh = cand0_oh;
             end else begin
-                // Normal single issue to Port 2
-                sel_p2_valid = 1'b1;
-                sel_p2_slot  = cand0_slot;
+                sel_p2_oh = cand0_oh;
             end
         end
     end
 
-    // Squash checks
-    wire p2_squashed = recover_valid_i && sel_p2_valid &&
-                       (rob_dist(entries_q[sel_p2_slot].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
-    wire p3_squashed = recover_valid_i && sel_p3_valid &&
-                       (rob_dist(entries_q[sel_p3_slot].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+    wire sel_p2_valid = |sel_p2_oh;
+    wire sel_p3_valid = |sel_p3_oh;
+
+    // Squash checks (evaluated in parallel via precomputed entry_squashed)
+    wire p2_squashed = |(sel_p2_oh & entry_squashed);
+    wire p3_squashed = |(sel_p3_oh & entry_squashed);
 
     // Issue fires
     wire issue0_fire = sel_p2_valid && !port2_busy_i && !flush_valid_i && !p2_squashed;
     wire issue1_fire = sel_p3_valid && !port3_busy_i && !flush_valid_i && !p3_squashed;
 
+    // Balanced 32:1 one-hot OR-tree payload muxes (3 levels: 32 -> 8 -> 2 -> 1)
+    memiq_entry_t issue0_uop_w, issue1_uop_w;
+
+    always_comb begin : blk_memiq_mux0
+        memiq_entry_t l1 [8];
+        memiq_entry_t l2 [2];
+        for (int g = 0; g < 8; g++) begin
+            l1[g] = (sel_p2_oh[g*4 + 0] ? entries_q[g*4 + 0] : '0) |
+                    (sel_p2_oh[g*4 + 1] ? entries_q[g*4 + 1] : '0) |
+                    (sel_p2_oh[g*4 + 2] ? entries_q[g*4 + 2] : '0) |
+                    (sel_p2_oh[g*4 + 3] ? entries_q[g*4 + 3] : '0);
+        end
+        l2[0]        = l1[0] | l1[1] | l1[2] | l1[3];
+        l2[1]        = l1[4] | l1[5] | l1[6] | l1[7];
+        issue0_uop_w = l2[0] | l2[1];
+    end
+
+    always_comb begin : blk_memiq_mux1
+        memiq_entry_t l1 [8];
+        memiq_entry_t l2 [2];
+        for (int g = 0; g < 8; g++) begin
+            l1[g] = (sel_p3_oh[g*4 + 0] ? entries_q[g*4 + 0] : '0) |
+                    (sel_p3_oh[g*4 + 1] ? entries_q[g*4 + 1] : '0) |
+                    (sel_p3_oh[g*4 + 2] ? entries_q[g*4 + 2] : '0) |
+                    (sel_p3_oh[g*4 + 3] ? entries_q[g*4 + 3] : '0);
+        end
+        l2[0]        = l1[0] | l1[1] | l1[2] | l1[3];
+        l2[1]        = l1[4] | l1[5] | l1[6] | l1[7];
+        issue1_uop_w = l2[0] | l2[1];
+    end
+
     assign issue0_valid_o = issue0_fire;
-    assign issue0_uop_o   = entries_q[sel_p2_slot];
+    assign issue0_uop_o   = issue0_uop_w;
 
     assign issue1_valid_o = issue1_fire;
-    assign issue1_uop_o   = entries_q[sel_p3_slot];
+    assign issue1_uop_o   = issue1_uop_w;
 
     // -------------------------------------------------------------------------
-    // Occupancy, Capacity & Allocation Slots Finder (Accounting for Same-Cycle Deallocation)
+    // Occupancy, Capacity & Allocation Slots Finder
+    // Slice-3A S3A-M1a (§3.1.1): Decouple slot_free / free_count_o / mem_ready_o
+    // from combinational issue0_fire / issue1_fire (slot_free[i] = !entries_q[i].valid).
+    // Parallel LSB-first (alloc_slot0) and MSB-first (alloc_slot1) binary trees.
     // -------------------------------------------------------------------------
+    logic [MEM_IQ_DEPTH-1:0] slot_free;
     logic [MEM_IQ_CNT_W-1:0] free_count;
     logic [MEM_IQ_CNT_W-1:0] count;
     memiq_slot_t             alloc_slot0, alloc_slot1;
     logic                    slot0_found, slot1_found;
-    logic [MEM_IQ_DEPTH-1:0] slot_free;
 
-    always_comb begin
-        free_count  = '0;
-        count       = '0;
-        alloc_slot0 = '0;
-        alloc_slot1 = '0;
-        slot0_found = 1'b0;
-        slot1_found = 1'b0;
+    always_comb begin : blk_memiq_alloc
+        logic [2:0] n_cnt [8];
+        logic [3:0] b_cnt [4];
+        logic [4:0] h_cnt [2];
+
+        logic [7:0] lo_nv, hi_nv;
+        logic [1:0] lo_ni [8], hi_ni [8];
+        logic [3:0] lo_bv, hi_bv;
+        logic [2:0] lo_bi [4], hi_bi [4];
+        logic       lo_hv0, hi_hv1;
+        logic [3:0] lo_hi [2], hi_hi [2];
 
         for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
-            if (entries_q[i].valid) count = count + MEM_IQ_CNT_W'(1);
-            slot_free[i] = !entries_q[i].valid ||
-                           (issue0_fire && (memiq_slot_t'(i) == sel_p2_slot)) ||
-                           (issue1_fire && (memiq_slot_t'(i) == sel_p3_slot));
-            if (slot_free[i]) begin
-                free_count = free_count + MEM_IQ_CNT_W'(1);
-                if (!slot0_found) begin
-                    alloc_slot0 = memiq_slot_t'(i);
-                    slot0_found = 1'b1;
-                end else if (!slot1_found) begin
-                    alloc_slot1 = memiq_slot_t'(i);
-                    slot1_found = 1'b1;
-                end
-            end
+            slot_free[i] = !entries_q[i].valid;
         end
+
+        // Balanced 32-bit popcount tree
+        for (int n = 0; n < 8; n++) begin
+            logic [3:0] nib;
+            nib = slot_free[n*4 +: 4];
+            n_cnt[n] = {2'd0, nib[0]} + {2'd0, nib[1]} + {2'd0, nib[2]} + {2'd0, nib[3]};
+
+            lo_nv[n] = |nib;
+            if      (nib[0]) lo_ni[n] = 2'd0;
+            else if (nib[1]) lo_ni[n] = 2'd1;
+            else if (nib[2]) lo_ni[n] = 2'd2;
+            else             lo_ni[n] = 2'd3;
+
+            hi_nv[n] = |nib;
+            if      (nib[3]) hi_ni[n] = 2'd3;
+            else if (nib[2]) hi_ni[n] = 2'd2;
+            else if (nib[1]) hi_ni[n] = 2'd1;
+            else             hi_ni[n] = 2'd0;
+        end
+        for (int b = 0; b < 4; b++) begin
+            b_cnt[b] = {1'b0, n_cnt[2*b]} + {1'b0, n_cnt[2*b + 1]};
+            lo_bv[b] = lo_nv[2*b] | lo_nv[2*b + 1];
+            lo_bi[b] = lo_nv[2*b] ? {1'b0, lo_ni[2*b]} : {1'b1, lo_ni[2*b + 1]};
+            hi_bv[b] = hi_nv[2*b] | hi_nv[2*b + 1];
+            hi_bi[b] = hi_nv[2*b + 1] ? {1'b1, hi_ni[2*b + 1]} : {1'b0, hi_ni[2*b]};
+        end
+        for (int h = 0; h < 2; h++) begin
+            h_cnt[h] = {1'b0, b_cnt[2*h]} + {1'b0, b_cnt[2*h + 1]};
+            lo_hi[h] = lo_bv[2*h] ? {1'b0, lo_bi[2*h]} : {1'b1, lo_bi[2*h + 1]};
+            hi_hi[h] = hi_bv[2*h + 1] ? {1'b1, hi_bi[2*h + 1]} : {1'b0, hi_bi[2*h]};
+        end
+        lo_hv0 = lo_bv[0] | lo_bv[1];
+        hi_hv1 = hi_bv[2] | hi_bv[3];
+
+        free_count  = {1'b0, h_cnt[0]} + {1'b0, h_cnt[1]};
+        count       = MEM_IQ_CNT_W'(MEM_IQ_DEPTH) - free_count;
+        alloc_slot0 = lo_hv0 ? {1'b0, lo_hi[0]} : {1'b1, lo_hi[1]};
+        alloc_slot1 = hi_hv1 ? {1'b1, hi_hi[1]} : {1'b0, hi_hi[0]};
+        slot0_found = (free_count >= MEM_IQ_CNT_W'(1));
+        slot1_found = (free_count >= MEM_IQ_CNT_W'(2));
     end
 
     assign count_o        = count;
     assign free_count_o   = free_count;
-    assign mem_ready_o[0] = (free_count >= MEM_IQ_CNT_W'(1)) && !flush_valid_i;
-    assign mem_ready_o[1] = (free_count >= MEM_IQ_CNT_W'(2)) && !flush_valid_i;
+    assign mem_ready_o[0] = slot0_found && !flush_valid_i;
+    assign mem_ready_o[1] = slot1_found && !flush_valid_i;
 
     // Allocation Fires
     wire uop0_is_mem = (uop0_class_i == UOP_LOAD) || (uop0_class_i == UOP_STORE) ||
@@ -340,7 +369,7 @@ module fursoy_s1_mem_iq
     end
 
     // -------------------------------------------------------------------------
-    // Sequential State Update & Tag Wakeup Snooping
+    // Sequential State Update & Tag Wakeup Snooping (Per-Slot Generate)
     // -------------------------------------------------------------------------
     wire wb0_match = wb0_valid_i && wb0_comp_ack_i && (wb0_pnew_i != preg_t'(0));
     wire wb1_match = wb1_valid_i && wb1_comp_ack_i && (wb1_pnew_i != preg_t'(0));
@@ -348,117 +377,112 @@ module fursoy_s1_mem_iq
     wire wb2_match = wb2_valid_i && wb2_comp_ack_i && !wb2_comp_exception_i && (wb2_pnew_i != preg_t'(0));
     wire wb3_match = wb3_valid_i && wb3_comp_ack_i && !wb3_comp_exception_i && (wb3_pnew_i != preg_t'(0));
 
-    always_ff @(posedge clk_i) begin
-        if (rst_i || flush_valid_i) begin
-            for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
-                entries_q[i] <= '0;
-            end
-        end else begin
-            // 1. Tag Wakeup Snooping on existing entries
-            for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
-                if (entries_q[i].valid) begin
-                    // Base address wakeup
-                    if (!entries_q[i].prs1_ready) begin
-                        if ((wb0_match && (wb0_pnew_i == entries_q[i].prs1)) ||
-                            (wb1_match && (wb1_pnew_i == entries_q[i].prs1)) ||
-                            (wb2_match && (wb2_pnew_i == entries_q[i].prs1)) ||
-                            (wb3_match && (wb3_pnew_i == entries_q[i].prs1))) begin
-                            entries_q[i].prs1_ready <= 1'b1;
-                        end
-                    end
-                    // Store data wakeup (for informational capture)
-                    if (!entries_q[i].prs2_ready) begin
-                        if ((wb0_match && (wb0_pnew_i == entries_q[i].prs2)) ||
-                            (wb1_match && (wb1_pnew_i == entries_q[i].prs2)) ||
-                            (wb2_match && (wb2_pnew_i == entries_q[i].prs2)) ||
-                            (wb3_match && (wb3_pnew_i == entries_q[i].prs2))) begin
-                            entries_q[i].prs2_ready <= 1'b1;
-                        end
-                    end
-                end
-            end
+    wire uop0_init_prs1_ready = uop0_prs1_ready_i || (uop0_prs1_i == preg_t'(0)) ||
+        (wb0_match && (wb0_pnew_i == uop0_prs1_i)) ||
+        (wb1_match && (wb1_pnew_i == uop0_prs1_i)) ||
+        (wb2_match && (wb2_pnew_i == uop0_prs1_i)) ||
+        (wb3_match && (wb3_pnew_i == uop0_prs1_i));
+    wire uop0_init_prs2_ready = uop0_prs2_ready_i || (uop0_prs2_i == preg_t'(0)) ||
+        (wb0_match && (wb0_pnew_i == uop0_prs2_i)) ||
+        (wb1_match && (wb1_pnew_i == uop0_prs2_i)) ||
+        (wb2_match && (wb2_pnew_i == uop0_prs2_i)) ||
+        (wb3_match && (wb3_pnew_i == uop0_prs2_i));
+    wire uop1_init_prs1_ready = uop1_prs1_ready_i || (uop1_prs1_i == preg_t'(0)) ||
+        (wb0_match && (wb0_pnew_i == uop1_prs1_i)) ||
+        (wb1_match && (wb1_pnew_i == uop1_prs1_i)) ||
+        (wb2_match && (wb2_pnew_i == uop1_prs1_i)) ||
+        (wb3_match && (wb3_pnew_i == uop1_prs1_i));
+    wire uop1_init_prs2_ready = uop1_prs2_ready_i || (uop1_prs2_i == preg_t'(0)) ||
+        (wb0_match && (wb0_pnew_i == uop1_prs2_i)) ||
+        (wb1_match && (wb1_pnew_i == uop1_prs2_i)) ||
+        (wb2_match && (wb2_pnew_i == uop1_prs2_i)) ||
+        (wb3_match && (wb3_pnew_i == uop1_prs2_i));
 
-            // 2. Issue Deallocation
-            if (issue0_fire) begin
-                entries_q[sel_p2_slot].valid <= 1'b0;
-            end
-            if (issue1_fire) begin
-                entries_q[sel_p3_slot].valid <= 1'b0;
-            end
-
-            // 3. Branch Recovery Squash
-            if (recover_valid_i) begin
-                for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
-                    if (entries_q[i].valid) begin
-                        if (rob_dist(entries_q[i].rob_idx, rob_head_i) >
-                            rob_dist(recover_rob_idx_i, rob_head_i)) begin
-                            entries_q[i].valid <= 1'b0;
-                        end
-                    end
-                end
-            end
-
-            // 4. New Allocations (Allocation overrides squash on freshly allocated slot)
-            if (alloc0_fire) begin
-                entries_q[alloc_slot0].valid        <= 1'b1;
-                entries_q[alloc_slot0].uop_class    <= uop0_class_i;
-                entries_q[alloc_slot0].sub_op       <= uop0_subop_i;
-                entries_q[alloc_slot0].size         <= uop0_size_i;
-                entries_q[alloc_slot0].sign_ext     <= uop0_sign_ext_i;
-                entries_q[alloc_slot0].imm          <= uop0_imm_i;
-                entries_q[alloc_slot0].prs1         <= uop0_prs1_i;
-                // Check if already ready or waking up in same cycle
-                entries_q[alloc_slot0].prs1_ready   <= uop0_prs1_ready_i || (uop0_prs1_i == preg_t'(0)) ||
-                    (wb0_match && (wb0_pnew_i == uop0_prs1_i)) ||
-                    (wb1_match && (wb1_pnew_i == uop0_prs1_i)) ||
-                    (wb2_match && (wb2_pnew_i == uop0_prs1_i)) ||
-                    (wb3_match && (wb3_pnew_i == uop0_prs1_i));
-                entries_q[alloc_slot0].prs2         <= uop0_prs2_i;
-                entries_q[alloc_slot0].prs2_ready   <= uop0_prs2_ready_i || (uop0_prs2_i == preg_t'(0)) ||
-                    (wb0_match && (wb0_pnew_i == uop0_prs2_i)) ||
-                    (wb1_match && (wb1_pnew_i == uop0_prs2_i)) ||
-                    (wb2_match && (wb2_pnew_i == uop0_prs2_i)) ||
-                    (wb3_match && (wb3_pnew_i == uop0_prs2_i));
-                entries_q[alloc_slot0].pnew         <= uop0_pnew_i;
-                entries_q[alloc_slot0].rob_idx      <= uop0_rob_idx_i;
-                entries_q[alloc_slot0].rob_epoch    <= uop0_rob_epoch_i;
-                entries_q[alloc_slot0].lq_idx       <= uop0_lq_idx_i;
-                entries_q[alloc_slot0].sq_idx       <= uop0_sq_idx_i;
-                entries_q[alloc_slot0].pc           <= uop0_pc_i;
-                entries_q[alloc_slot0].addr_issued  <= 1'b0;
-                entries_q[alloc_slot0].replay_safe  <= uop0_replay_safe_i;
-            end
-
-            if (alloc1_fire) begin
-                entries_q[alloc_slot1_eff].valid        <= 1'b1;
-                entries_q[alloc_slot1_eff].uop_class    <= uop1_class_i;
-                entries_q[alloc_slot1_eff].sub_op       <= uop1_subop_i;
-                entries_q[alloc_slot1_eff].size         <= uop1_size_i;
-                entries_q[alloc_slot1_eff].sign_ext     <= uop1_sign_ext_i;
-                entries_q[alloc_slot1_eff].imm          <= uop1_imm_i;
-                entries_q[alloc_slot1_eff].prs1         <= uop1_prs1_i;
-                entries_q[alloc_slot1_eff].prs1_ready   <= uop1_prs1_ready_i || (uop1_prs1_i == preg_t'(0)) ||
-                    (wb0_match && (wb0_pnew_i == uop1_prs1_i)) ||
-                    (wb1_match && (wb1_pnew_i == uop1_prs1_i)) ||
-                    (wb2_match && (wb2_pnew_i == uop1_prs1_i)) ||
-                    (wb3_match && (wb3_pnew_i == uop1_prs1_i));
-                entries_q[alloc_slot1_eff].prs2         <= uop1_prs2_i;
-                entries_q[alloc_slot1_eff].prs2_ready   <= uop1_prs2_ready_i || (uop1_prs2_i == preg_t'(0)) ||
-                    (wb0_match && (wb0_pnew_i == uop1_prs2_i)) ||
-                    (wb1_match && (wb1_pnew_i == uop1_prs2_i)) ||
-                    (wb2_match && (wb2_pnew_i == uop1_prs2_i)) ||
-                    (wb3_match && (wb3_pnew_i == uop1_prs2_i));
-                entries_q[alloc_slot1_eff].pnew         <= uop1_pnew_i;
-                entries_q[alloc_slot1_eff].rob_idx      <= uop1_rob_idx_i;
-                entries_q[alloc_slot1_eff].rob_epoch    <= uop1_rob_epoch_i;
-                entries_q[alloc_slot1_eff].lq_idx       <= uop1_lq_idx_i;
-                entries_q[alloc_slot1_eff].sq_idx       <= uop1_sq_idx_i;
-                entries_q[alloc_slot1_eff].pc           <= uop1_pc_i;
-                entries_q[alloc_slot1_eff].addr_issued  <= 1'b0;
-                entries_q[alloc_slot1_eff].replay_safe  <= uop1_replay_safe_i;
-            end
+    // Surviving valid mask for age matrix updates
+    logic [MEM_IQ_DEPTH-1:0] surv_valid_mask;
+    logic [MEM_IQ_DEPTH-1:0] alloc0_oh_mask;
+    always_comb begin
+        alloc0_oh_mask = '0;
+        if (alloc0_fire) alloc0_oh_mask[alloc_slot0] = 1'b1;
+        for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
+            surv_valid_mask[i] = entries_q[i].valid &&
+                                 !(issue0_fire && sel_p2_oh[i]) &&
+                                 !(issue1_fire && sel_p3_oh[i]) &&
+                                 !entry_squashed[i];
         end
     end
+
+    generate
+        for (genvar gi = 0; gi < MEM_IQ_DEPTH; gi++) begin : gen_memiq_slot
+            localparam memiq_slot_t SLOT_IDX = memiq_slot_t'(gi);
+            wire slot_dealloc = (issue0_fire && sel_p2_oh[gi]) || (issue1_fire && sel_p3_oh[gi]);
+            wire slot_alloc0  = alloc0_fire && (alloc_slot0 == SLOT_IDX);
+            wire slot_alloc1  = alloc1_fire && (alloc_slot1_eff == SLOT_IDX);
+            wire slot_wake_p1 = (wb0_match && (wb0_pnew_i == entries_q[gi].prs1)) ||
+                                (wb1_match && (wb1_pnew_i == entries_q[gi].prs1)) ||
+                                (wb2_match && (wb2_pnew_i == entries_q[gi].prs1)) ||
+                                (wb3_match && (wb3_pnew_i == entries_q[gi].prs1));
+            wire slot_wake_p2 = (wb0_match && (wb0_pnew_i == entries_q[gi].prs2)) ||
+                                (wb1_match && (wb1_pnew_i == entries_q[gi].prs2)) ||
+                                (wb2_match && (wb2_pnew_i == entries_q[gi].prs2)) ||
+                                (wb3_match && (wb3_pnew_i == entries_q[gi].prs2));
+
+            always_ff @(posedge clk_i) begin
+                if (rst_i || flush_valid_i) begin
+                    entries_q[gi] <= '0;
+                    age_col_q[gi] <= '0;
+                end else if (slot_alloc1) begin
+                    age_col_q[gi]               <= surv_valid_mask | alloc0_oh_mask;
+                    entries_q[gi].valid         <= 1'b1;
+                    entries_q[gi].uop_class     <= uop1_class_i;
+                    entries_q[gi].sub_op        <= uop1_subop_i;
+                    entries_q[gi].size          <= uop1_size_i;
+                    entries_q[gi].sign_ext      <= uop1_sign_ext_i;
+                    entries_q[gi].imm           <= uop1_imm_i;
+                    entries_q[gi].prs1          <= uop1_prs1_i;
+                    entries_q[gi].prs1_ready    <= uop1_init_prs1_ready;
+                    entries_q[gi].prs2          <= uop1_prs2_i;
+                    entries_q[gi].prs2_ready    <= uop1_init_prs2_ready;
+                    entries_q[gi].pnew          <= uop1_pnew_i;
+                    entries_q[gi].rob_idx       <= uop1_rob_idx_i;
+                    entries_q[gi].rob_epoch     <= uop1_rob_epoch_i;
+                    entries_q[gi].lq_idx        <= uop1_lq_idx_i;
+                    entries_q[gi].sq_idx        <= uop1_sq_idx_i;
+                    entries_q[gi].pc            <= uop1_pc_i;
+                    entries_q[gi].addr_issued   <= 1'b0;
+                    entries_q[gi].replay_safe   <= uop1_replay_safe_i;
+                end else if (slot_alloc0) begin
+                    age_col_q[gi]               <= surv_valid_mask;
+                    entries_q[gi].valid         <= 1'b1;
+                    entries_q[gi].uop_class     <= uop0_class_i;
+                    entries_q[gi].sub_op        <= uop0_subop_i;
+                    entries_q[gi].size          <= uop0_size_i;
+                    entries_q[gi].sign_ext      <= uop0_sign_ext_i;
+                    entries_q[gi].imm           <= uop0_imm_i;
+                    entries_q[gi].prs1          <= uop0_prs1_i;
+                    entries_q[gi].prs1_ready    <= uop0_init_prs1_ready;
+                    entries_q[gi].prs2          <= uop0_prs2_i;
+                    entries_q[gi].prs2_ready    <= uop0_init_prs2_ready;
+                    entries_q[gi].pnew          <= uop0_pnew_i;
+                    entries_q[gi].rob_idx       <= uop0_rob_idx_i;
+                    entries_q[gi].rob_epoch     <= uop0_rob_epoch_i;
+                    entries_q[gi].lq_idx        <= uop0_lq_idx_i;
+                    entries_q[gi].sq_idx        <= uop0_sq_idx_i;
+                    entries_q[gi].pc            <= uop0_pc_i;
+                    entries_q[gi].addr_issued   <= 1'b0;
+                    entries_q[gi].replay_safe   <= uop0_replay_safe_i;
+                end else begin
+                    age_col_q[gi] <= age_col_q[gi] & surv_valid_mask;
+                    if (slot_dealloc || entry_squashed[gi]) begin
+                        entries_q[gi].valid <= 1'b0;
+                    end else if (entries_q[gi].valid) begin
+                        if (!entries_q[gi].prs1_ready && slot_wake_p1) entries_q[gi].prs1_ready <= 1'b1;
+                        if (!entries_q[gi].prs2_ready && slot_wake_p2) entries_q[gi].prs2_ready <= 1'b1;
+                    end
+                end
+            end
+        end
+    endgenerate
 
 `ifndef SYNTHESIS
     // Verification Invariant Assertions
@@ -466,13 +490,13 @@ module fursoy_s1_mem_iq
         if (!rst_i && !flush_valid_i) begin
             assert (count <= MEM_IQ_CNT_W'(MEM_IQ_DEPTH))
                 else $fatal(1, "[MEMIQ_ASSERTION_FAILED] MemIQ occupancy count exceeded %0d: %0d", MEM_IQ_DEPTH, count);
-            if (count == MEM_IQ_CNT_W'(MEM_IQ_DEPTH) && !issue0_fire && !issue1_fire) begin
+            if (count == MEM_IQ_CNT_W'(MEM_IQ_DEPTH)) begin
                 assert (!alloc0_fire && !alloc1_fire)
-                    else $fatal(1, "[MEMIQ_ASSERTION_FAILED] Allocation accepted into full MemIQ without issue deallocation!");
+                    else $fatal(1, "[MEMIQ_ASSERTION_FAILED] Allocation accepted into full MemIQ!");
             end
             // PROP_M7_03: Store uop is never selected for issue on Port 3 (load-only restriction)
             if (issue1_fire) begin
-                assert (entries_q[sel_p3_slot].uop_class == UOP_LOAD)
+                assert (issue1_uop_w.uop_class == UOP_LOAD)
                     else $fatal(1, "[MEMIQ_ASSERTION_FAILED] PROP_M7_03 Violated: Non-load uop issued to Port 3!");
             end
         end

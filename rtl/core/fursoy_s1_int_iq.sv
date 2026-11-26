@@ -170,40 +170,69 @@ module fursoy_s1_int_iq
     wire uop0_for_intiq = !uop0_is_mem && !uop0_is_fpiq && (uop0_class_i != UOP_VEC);
     wire uop1_for_intiq = !uop1_is_mem && !uop1_is_fpiq && (uop1_class_i != UOP_VEC);
 
-    // Count free entries
-    logic [IQ_CNT_W-1:0] free_count;
-    always_comb begin
-        free_count = '0;
+    // Balanced 32-bit free count + parallel LSB/MSB free-slot finder
+    logic [INT_IQ_DEPTH-1:0] slot_free;
+    logic [IQ_CNT_W-1:0]     free_count;
+    iq_idx_t                 alloc_slot0, alloc_slot1;
+    logic                    slot0_found, slot1_found;
+
+    always_comb begin : blk_intiq_alloc
+        logic [2:0] n_cnt [8];
+        logic [3:0] b_cnt [4];
+        logic [4:0] h_cnt [2];
+
+        logic [7:0] lo_nv, hi_nv;
+        logic [1:0] lo_ni [8], hi_ni [8];
+        logic [3:0] lo_bv, hi_bv;
+        logic [2:0] lo_bi [4], hi_bi [4];
+        logic       lo_hv0, hi_hv1;
+        logic [3:0] lo_hi [2], hi_hi [2];
+        logic [3:0] nib;
+
+        nib = 4'd0;
         for (int i = 0; i < INT_IQ_DEPTH; i++) begin
-            if (!entries_q[i].valid) free_count = free_count + IQ_CNT_W'(1);
+            slot_free[i] = !entries_q[i].valid;
         end
+        for (int n = 0; n < 8; n++) begin
+            nib = slot_free[n*4 +: 4];
+            n_cnt[n] = {2'd0, nib[0]} + {2'd0, nib[1]} + {2'd0, nib[2]} + {2'd0, nib[3]};
+
+            lo_nv[n] = |nib;
+            if      (nib[0]) lo_ni[n] = 2'd0;
+            else if (nib[1]) lo_ni[n] = 2'd1;
+            else if (nib[2]) lo_ni[n] = 2'd2;
+            else             lo_ni[n] = 2'd3;
+
+            hi_nv[n] = |nib;
+            if      (nib[3]) hi_ni[n] = 2'd3;
+            else if (nib[2]) hi_ni[n] = 2'd2;
+            else if (nib[1]) hi_ni[n] = 2'd1;
+            else             hi_ni[n] = 2'd0;
+        end
+        for (int b = 0; b < 4; b++) begin
+            b_cnt[b] = {1'b0, n_cnt[2*b]} + {1'b0, n_cnt[2*b + 1]};
+            lo_bv[b] = lo_nv[2*b] | lo_nv[2*b + 1];
+            lo_bi[b] = lo_nv[2*b] ? {1'b0, lo_ni[2*b]} : {1'b1, lo_ni[2*b + 1]};
+            hi_bv[b] = hi_nv[2*b] | hi_nv[2*b + 1];
+            hi_bi[b] = hi_nv[2*b + 1] ? {1'b1, hi_ni[2*b + 1]} : {1'b0, hi_ni[2*b]};
+        end
+        for (int h = 0; h < 2; h++) begin
+            h_cnt[h] = {1'b0, b_cnt[2*h]} + {1'b0, b_cnt[2*h + 1]};
+            lo_hi[h] = lo_bv[2*h] ? {1'b0, lo_bi[2*h]} : {1'b1, lo_bi[2*h + 1]};
+            hi_hi[h] = hi_bv[2*h + 1] ? {1'b1, hi_bi[2*h + 1]} : {1'b0, hi_bi[2*h]};
+        end
+        lo_hv0 = lo_bv[0] | lo_bv[1];
+        hi_hv1 = hi_bv[2] | hi_bv[3];
+
+        free_count  = {1'b0, h_cnt[0]} + {1'b0, h_cnt[1]};
+        alloc_slot0 = lo_hv0 ? {1'b0, lo_hi[0]} : {1'b1, lo_hi[1]};
+        alloc_slot1 = hi_hv1 ? {1'b1, hi_hi[1]} : {1'b0, hi_hi[0]};
+        slot0_found = (free_count >= IQ_CNT_W'(1));
+        slot1_found = (free_count >= IQ_CNT_W'(2));
     end
 
-    assign dispatch_ready_o[0] = (free_count >= IQ_CNT_W'(1)) && !flush_valid_i;
-    assign dispatch_ready_o[1] = (free_count >= IQ_CNT_W'(2)) && !flush_valid_i;
-
-    // Find two free slots for allocation
-    iq_idx_t alloc_slot0, alloc_slot1;
-    logic    slot0_found, slot1_found;
-
-    always_comb begin
-        alloc_slot0 = '0;
-        alloc_slot1 = '0;
-        slot0_found = 1'b0;
-        slot1_found = 1'b0;
-
-        for (int i = 0; i < INT_IQ_DEPTH; i++) begin
-            if (!entries_q[i].valid) begin
-                if (!slot0_found) begin
-                    alloc_slot0 = iq_idx_t'(i);
-                    slot0_found = 1'b1;
-                end else if (!slot1_found) begin
-                    alloc_slot1 = iq_idx_t'(i);
-                    slot1_found = 1'b1;
-                end
-            end
-        end
-    end
+    assign dispatch_ready_o[0] = slot0_found && !flush_valid_i;
+    assign dispatch_ready_o[1] = slot1_found && !flush_valid_i;
 
     wire uop0_v_intiq = uop0_valid_i && uop0_for_intiq;
 
@@ -240,7 +269,6 @@ module fursoy_s1_int_iq
     logic [INT_IQ_DEPTH-1:0] ready_p1;
     logic [INT_IQ_DEPTH-1:0] is_p0_only;
     logic [INT_IQ_DEPTH-1:0] is_p1_only;
-    logic [INT_IQ_DEPTH-1:0] is_flex;
 
     always_comb begin
         for (int i = 0; i < INT_IQ_DEPTH; i++) begin
@@ -268,7 +296,6 @@ module fursoy_s1_int_iq
             // Classify eligibility
             is_p0_only[i] = entries_q[i].valid && (entries_q[i].port_mask == 2'b01);
             is_p1_only[i] = entries_q[i].valid && (entries_q[i].port_mask == 2'b10);
-            is_flex[i]    = entries_q[i].valid && (entries_q[i].port_mask == 2'b11);
 
             // Ready for Port 0 (ALU0, Branch, Int2FP, or Serialized System at ROB Head)
             ready_p0[i] = ops_ready && entries_q[i].port_mask[0] && sys_ready && int2fp_ready;
@@ -288,19 +315,8 @@ module fursoy_s1_int_iq
         end
     end
 
-    // -------------------------------------------------------------------------
-    // Wrap-Safe Age Comparison & Port-Aware Bipartite Arbiter (Phase B4)
-    // Reference: docs/architecture/slice1-m5-performance-v1.md Section 7.4
-    // -------------------------------------------------------------------------
-    iq_idx_t sel_p0_idx;
-    iq_idx_t sel_p1_idx;
-    logic    sel_p0_valid;
-    logic    sel_p1_valid;
-
-    // Strict oldest-ready-first priority with Section 7.4 tie-breaking:
-    // 1. Primary rule: wrap-safe circular ROB age (strictly smaller rob_dist).
-    // 2. Equal age tie-break: branch priority (branch uop takes precedence over non-branch).
-    // 3. Both branches or neither branch: lower slot index (Slot 0 precedence).
+`ifndef SYNTHESIS
+    // Strict oldest-ready-first priority helper (used by Phase B4 assertions)
     function automatic logic is_older_or_tiebreak(
         input rob_dist_t cand_dist,
         input logic      cand_is_br,
@@ -323,179 +339,120 @@ module fursoy_s1_int_iq
             return 1'b0;
         end
     endfunction
+`endif
 
-    rob_dist_t             entry_dist [INT_IQ_DEPTH];
-    logic [INT_IQ_DEPTH-1:0] entry_is_br;
-    always_comb begin
+    // -------------------------------------------------------------------------
+    // Parallel Age-Matrix Dual-Port Arbiter (Slice-3A S3A-M1a, Policy A Exact)
+    // age_col_q[j][i] == 1 iff valid entry i was allocated strictly older than j.
+    // Preserves Phase B4 exact oldest-2 & bipartite dual-issue (zero assertion
+    // relaxations at L690-719) with zero rob_dist arithmetic on the select path.
+    // -------------------------------------------------------------------------
+    logic [INT_IQ_DEPTH-1:0] age_col_q [INT_IQ_DEPTH];
+    logic [INT_IQ_DEPTH-1:0] req_any;
+    logic [INT_IQ_DEPTH-1:0] oldest_any_oh;
+    logic [INT_IQ_DEPTH-1:0] oldest_p0_oh;
+    logic [INT_IQ_DEPTH-1:0] oldest_p1_oh;
+    logic [INT_IQ_DEPTH-1:0] rem_any;
+    logic [INT_IQ_DEPTH-1:0] rem_p1;
+    logic [INT_IQ_DEPTH-1:0] second_any_oh;
+    logic [INT_IQ_DEPTH-1:0] second_p1_oh;
+    logic [INT_IQ_DEPTH-1:0] sel_p0_oh;
+    logic [INT_IQ_DEPTH-1:0] sel_p1_oh;
+    logic                    sel_p0_valid, sel_p1_valid;
+    iq_idx_t                 sel_p0_idx, sel_p1_idx;
+
+    always_comb begin : blk_intiq_select
+        req_any = ready_p0 | ready_p1;
+
+        // Level 1 (parallel): global oldest (u0), oldest P0, oldest P1
         for (int i = 0; i < INT_IQ_DEPTH; i++) begin
-            entry_dist[i]  = rob_dist(entries_q[i].rob_idx, rob_head_i);
-            entry_is_br[i] = entries_q[i].is_branch || (entries_q[i].uop_class == UOP_BRANCH);
+            oldest_any_oh[i] = req_any[i]  && ((age_col_q[i] & req_any)  == {INT_IQ_DEPTH{1'b0}});
+            oldest_p0_oh[i]  = ready_p0[i] && ((age_col_q[i] & ready_p0) == {INT_IQ_DEPTH{1'b0}});
+            oldest_p1_oh[i]  = ready_p1[i] && ((age_col_q[i] & ready_p1) == {INT_IQ_DEPTH{1'b0}});
+        end
+
+        // Level 2 (parallel): masked second-oldest (u1) and second-oldest P1
+        rem_any = req_any  & ~oldest_any_oh;
+        rem_p1  = ready_p1 & ~oldest_any_oh;
+        for (int i = 0; i < INT_IQ_DEPTH; i++) begin
+            second_any_oh[i] = rem_any[i] && ((age_col_q[i] & rem_any) == {INT_IQ_DEPTH{1'b0}});
+            second_p1_oh[i]  = rem_p1[i]  && ((age_col_q[i] & rem_p1)  == {INT_IQ_DEPTH{1'b0}});
+        end
+
+        // Exact Port-Aware Bipartite Matching (Policy A)
+        sel_p0_oh = '0;
+        sel_p1_oh = '0;
+        if (|oldest_any_oh) begin
+            if (|(oldest_any_oh & is_p0_only)) begin
+                // Case 1: u0 is Port0-only (Branch/JAL/JALR/SYS)
+                sel_p0_oh = oldest_any_oh;
+                sel_p1_oh = oldest_p1_oh;
+            end else if (|(oldest_any_oh & is_p1_only)) begin
+                // Case 2: u0 is Port1-only (MUL/DIV)
+                sel_p0_oh = oldest_p0_oh;
+                sel_p1_oh = oldest_any_oh;
+            end else begin
+                // Case 3: u0 is Flexible ALU (port_mask == 2'b11)
+                if ((|(second_any_oh & is_p0_only)) && (|(oldest_any_oh & ready_p1))) begin
+                    // Bipartite swap (P2-1): u1 (P0-only branch) -> P0, u0 (older flex ALU) -> P1
+                    sel_p0_oh = second_any_oh;
+                    sel_p1_oh = oldest_any_oh;
+                end else begin
+                    // u0 -> P0, oldest remaining P1-ready uop -> P1
+                    sel_p0_oh = oldest_any_oh;
+                    sel_p1_oh = second_p1_oh;
+                end
+            end
+        end
+
+        sel_p0_valid = |sel_p0_oh;
+        sel_p1_valid = |sel_p1_oh;
+
+        // One-hot to binary index (used by simulation assertions only)
+        sel_p0_idx = '0;
+        sel_p1_idx = '0;
+        for (int i = 0; i < INT_IQ_DEPTH; i++) begin
+            if (sel_p0_oh[i]) sel_p0_idx = iq_idx_t'(i);
+            if (sel_p1_oh[i]) sel_p1_idx = iq_idx_t'(i);
         end
     end
 
-    always_comb begin
-        // Find oldest ready uop across all categories (u0)
-        iq_idx_t   u0_idx;
-        logic      u0_valid;
-        rob_dist_t u0_dist;
-        logic      u0_is_br;
+    // Balanced 32:1 one-hot OR-tree payload muxes (3 levels: 32 -> 8 -> 2 -> 1)
+    iq_entry_t issue0_uop_w, issue1_uop_w;
 
-        // Find second-oldest ready uop across all categories (u1)
-        iq_idx_t   u1_idx;
-        logic      u1_valid;
-        rob_dist_t u1_dist;
-        logic      u1_is_br;
-
-        rob_dist_t best_p1_dist;
-        rob_dist_t best_p0_dist;
-        logic      best_p0_is_br;
-        rob_dist_t d;
-
-        sel_p0_idx   = '0;
-        sel_p1_idx   = '0;
-        sel_p0_valid = 1'b0;
-        sel_p1_valid = 1'b0;
-
-        u0_idx   = '0;
-        u0_valid = 1'b0;
-        u0_dist  = rob_dist_t'(ROB_DEPTH - 1);
-        u0_is_br = 1'b0;
-
-        u1_idx   = '0;
-        u1_valid = 1'b0;
-        u1_dist  = rob_dist_t'(ROB_DEPTH - 1);
-        u1_is_br = 1'b0;
-
-        best_p1_dist  = rob_dist_t'(ROB_DEPTH - 1);
-        best_p0_dist  = rob_dist_t'(ROB_DEPTH - 1);
-        best_p0_is_br = 1'b0;
-        d             = '0;
-
-        for (int i = 0; i < INT_IQ_DEPTH; i++) begin
-            if (ready_p0[i] || ready_p1[i]) begin
-                d = entry_dist[i];
-                if (!u0_valid || is_older_or_tiebreak(d, entry_is_br[i], iq_idx_t'(i),
-                                                      u0_dist, u0_is_br, u0_idx)) begin
-                    u0_dist  = d;
-                    u0_is_br = entry_is_br[i];
-                    u0_idx   = iq_idx_t'(i);
-                    u0_valid = 1'b1;
-                end
-            end
+    always_comb begin : blk_intiq_mux0
+        iq_entry_t l1 [8];
+        iq_entry_t l2 [2];
+        for (int g = 0; g < 8; g++) begin
+            l1[g] = (sel_p0_oh[g*4 + 0] ? entries_q[g*4 + 0] : '0) |
+                    (sel_p0_oh[g*4 + 1] ? entries_q[g*4 + 1] : '0) |
+                    (sel_p0_oh[g*4 + 2] ? entries_q[g*4 + 2] : '0) |
+                    (sel_p0_oh[g*4 + 3] ? entries_q[g*4 + 3] : '0);
         end
+        l2[0]        = l1[0] | l1[1] | l1[2] | l1[3];
+        l2[1]        = l1[4] | l1[5] | l1[6] | l1[7];
+        issue0_uop_w = l2[0] | l2[1];
+    end
 
-        if (u0_valid) begin
-            for (int i = 0; i < INT_IQ_DEPTH; i++) begin
-                if ((iq_idx_t'(i) != u0_idx) && (ready_p0[i] || ready_p1[i])) begin
-                    d = entry_dist[i];
-                    if (!u1_valid || is_older_or_tiebreak(d, entry_is_br[i], iq_idx_t'(i),
-                                                          u1_dist, u1_is_br, u1_idx)) begin
-                        u1_dist  = d;
-                        u1_is_br = entry_is_br[i];
-                        u1_idx   = iq_idx_t'(i);
-                        u1_valid = 1'b1;
-                    end
-                end
-            end
+    always_comb begin : blk_intiq_mux1
+        iq_entry_t l1 [8];
+        iq_entry_t l2 [2];
+        for (int g = 0; g < 8; g++) begin
+            l1[g] = (sel_p1_oh[g*4 + 0] ? entries_q[g*4 + 0] : '0) |
+                    (sel_p1_oh[g*4 + 1] ? entries_q[g*4 + 1] : '0) |
+                    (sel_p1_oh[g*4 + 2] ? entries_q[g*4 + 2] : '0) |
+                    (sel_p1_oh[g*4 + 3] ? entries_q[g*4 + 3] : '0);
         end
-
-        // Port-Aware Bipartite Matching
-        if (u0_valid) begin
-            if (is_p0_only[u0_idx]) begin
-                // Case 1: u0 is Port0-only (Branch/JAL/JALR)
-                sel_p0_valid = 1'b1;
-                sel_p0_idx   = u0_idx;
-
-                // Port 1 picks oldest ready in P1-only or Flex
-                best_p1_dist = rob_dist_t'(ROB_DEPTH - 1);
-                for (int i = 0; i < INT_IQ_DEPTH; i++) begin
-                    if ((iq_idx_t'(i) != u0_idx) && ready_p1[i]) begin
-                        d = entry_dist[i];
-                        if (!sel_p1_valid || is_older_or_tiebreak(d, 1'b0, iq_idx_t'(i),
-                                                                  best_p1_dist, 1'b0, sel_p1_idx)) begin
-                            best_p1_dist = d;
-                            sel_p1_idx   = iq_idx_t'(i);
-                            sel_p1_valid = 1'b1;
-                        end
-                    end
-                end
-            end else if (is_p1_only[u0_idx]) begin
-                // Case 2: u0 is Port1-only (MUL/DIV)
-                sel_p1_valid = 1'b1;
-                sel_p1_idx   = u0_idx;
-
-                // Port 0 picks oldest ready in P0-only or Flex
-                best_p0_dist  = rob_dist_t'(ROB_DEPTH - 1);
-                best_p0_is_br = 1'b0;
-                for (int i = 0; i < INT_IQ_DEPTH; i++) begin
-                    if ((iq_idx_t'(i) != u0_idx) && ready_p0[i]) begin
-                        d = entry_dist[i];
-                        if (!sel_p0_valid || is_older_or_tiebreak(d, entry_is_br[i], iq_idx_t'(i),
-                                                                  best_p0_dist, best_p0_is_br, sel_p0_idx)) begin
-                            best_p0_dist  = d;
-                            best_p0_is_br = entry_is_br[i];
-                            sel_p0_idx    = iq_idx_t'(i);
-                            sel_p0_valid  = 1'b1;
-                        end
-                    end
-                end
-            end else begin
-                // Case 3: u0 is Flexible ALU (port_mask == 2'b11)
-                if (u1_valid) begin
-                    if (is_p0_only[u1_idx] && ready_p1[u0_idx]) begin
-                        // Critical optimization (P2-1):
-                        // u1 is P0-only branch, u0 is flexible ALU.
-                        // Assign u1 -> Port 0 and u0 -> Port 1! (Dual-issue in 1 cycle)
-                        sel_p0_valid = 1'b1;
-                        sel_p0_idx   = u1_idx;
-                        sel_p1_valid = 1'b1;
-                        sel_p1_idx   = u0_idx;
-                    end else if (is_p1_only[u1_idx] && ready_p1[u1_idx]) begin
-                        // u1 is P1-only (MUL/DIV), u0 is flexible ALU.
-                        // Assign u0 -> Port 0 and u1 -> Port 1!
-                        sel_p0_valid = 1'b1;
-                        sel_p0_idx   = u0_idx;
-                        sel_p1_valid = 1'b1;
-                        sel_p1_idx   = u1_idx;
-                    end else if (is_flex[u1_idx] && ready_p1[u1_idx]) begin
-                        // Both u0 and u1 are flexible ALUs!
-                        // Assign u0 -> Port 0 and u1 -> Port 1!
-                        sel_p0_valid = 1'b1;
-                        sel_p0_idx   = u0_idx;
-                        sel_p1_valid = 1'b1;
-                        sel_p1_idx   = u1_idx;
-                    end else begin
-                        // Single issue u0 to Port 0
-                        sel_p0_valid = 1'b1;
-                        sel_p0_idx   = u0_idx;
-                        // See if any other uop can issue to Port 1
-                        best_p1_dist = rob_dist_t'(ROB_DEPTH - 1);
-                        for (int i = 0; i < INT_IQ_DEPTH; i++) begin
-                            if ((iq_idx_t'(i) != u0_idx) && ready_p1[i]) begin
-                                d = entry_dist[i];
-                                if (!sel_p1_valid || is_older_or_tiebreak(d, 1'b0, iq_idx_t'(i),
-                                                                          best_p1_dist, 1'b0, sel_p1_idx)) begin
-                                    best_p1_dist = d;
-                                    sel_p1_idx   = iq_idx_t'(i);
-                                    sel_p1_valid = 1'b1;
-                                end
-                            end
-                        end
-                    end
-                end else begin
-                    // Only u0 ready; issue to Port 0
-                    sel_p0_valid = 1'b1;
-                    sel_p0_idx   = u0_idx;
-                end
-            end
-        end
+        l2[0]        = l1[0] | l1[1] | l1[2] | l1[3];
+        l2[1]        = l1[4] | l1[5] | l1[6] | l1[7];
+        issue1_uop_w = l2[0] | l2[1];
     end
 
     assign issue0_valid_o = sel_p0_valid && !flush_valid_i;
-    assign issue0_uop_o   = entries_q[sel_p0_idx];
+    assign issue0_uop_o   = issue0_uop_w;
 
     assign issue1_valid_o = sel_p1_valid && !flush_valid_i;
-    assign issue1_uop_o   = entries_q[sel_p1_idx];
+    assign issue1_uop_o   = issue1_uop_w;
 
     // -------------------------------------------------------------------------
     // Sequential State Update (Allocation, Deallocation, Wakeup, Squash, Flush)
@@ -526,14 +483,29 @@ module fursoy_s1_int_iq
     wire [1:0] uop0_port_mask = get_port_mask(uop0_class_i, uop0_exception_i);
     wire [1:0] uop1_port_mask = get_port_mask(uop1_class_i, uop1_exception_i);
 
+    // Precompute surviving valid mask and alloc0 one-hot mask for age matrix
+    logic [INT_IQ_DEPTH-1:0] entry_squashed_mask;
+    logic [INT_IQ_DEPTH-1:0] surv_valid_mask;
+    logic [INT_IQ_DEPTH-1:0] alloc0_oh_mask;
+
+    always_comb begin
+        alloc0_oh_mask = '0;
+        if (alloc0_fire && slot0_found && !uop0_squashed) begin
+            alloc0_oh_mask[alloc_slot0] = 1'b1;
+        end
+        for (int i = 0; i < INT_IQ_DEPTH; i++) begin
+            entry_squashed_mask[i] = recover_valid_i && entries_q[i].valid &&
+                                     (rob_dist(entries_q[i].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+            surv_valid_mask[i]     = entries_q[i].valid && !sel_p0_oh[i] && !sel_p1_oh[i] && !entry_squashed_mask[i];
+        end
+    end
+
     // Per-slot clocked update avoids dynamic multi-port memory inference in synthesis
     generate
         for (genvar gi = 0; gi < INT_IQ_DEPTH; gi++) begin : gen_iq_slot
             localparam iq_idx_t SLOT_IDX = iq_idx_t'(gi);
-            wire slot_dealloc = (sel_p0_valid && (sel_p0_idx == SLOT_IDX)) ||
-                                (sel_p1_valid && (sel_p1_idx == SLOT_IDX));
-            wire slot_squash  = recover_valid_i && entries_q[gi].valid &&
-                                (rob_dist(entries_q[gi].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+            wire slot_dealloc = sel_p0_oh[gi] || sel_p1_oh[gi];
+            wire slot_squash  = entry_squashed_mask[gi];
             wire slot_alloc0  = alloc0_fire && slot0_found && !uop0_squashed && (alloc_slot0 == SLOT_IDX);
             wire slot_alloc1  = alloc1_fire && !uop1_squashed && (alloc_slot1_eff == SLOT_IDX);
 
@@ -551,7 +523,9 @@ module fursoy_s1_int_iq
             always_ff @(posedge clk_i) begin
                 if (rst_i || flush_valid_i) begin
                     entries_q[gi] <= '0;
+                    age_col_q[gi] <= '0;
                 end else if (slot_alloc1) begin
+                    age_col_q[gi]               <= surv_valid_mask | alloc0_oh_mask;
                     entries_q[gi].valid         <= 1'b1;
                     entries_q[gi].uop_class     <= uop1_class_i;
                     entries_q[gi].sub_op        <= uop1_subop_i;
@@ -580,6 +554,7 @@ module fursoy_s1_int_iq
                     entries_q[gi].fp_dest_valid <= uop1_fp_dest_valid_i;
                     entries_q[gi].frm           <= uop1_frm_i;
                 end else if (slot_alloc0) begin
+                    age_col_q[gi]               <= surv_valid_mask;
                     entries_q[gi].valid         <= 1'b1;
                     entries_q[gi].uop_class     <= uop0_class_i;
                     entries_q[gi].sub_op        <= uop0_subop_i;
@@ -608,6 +583,7 @@ module fursoy_s1_int_iq
                     entries_q[gi].fp_dest_valid <= uop0_fp_dest_valid_i;
                     entries_q[gi].frm           <= uop0_frm_i;
                 end else begin
+                    age_col_q[gi] <= age_col_q[gi] & surv_valid_mask;
                     if (slot_dealloc || slot_squash) begin
                         entries_q[gi].valid <= 1'b0;
                     end
