@@ -524,6 +524,241 @@ static void test_store_ptw_wbb_clean() {
 }
 
 // =============================================================================
+// Test 4B ([P2-1] / [P0-1]): PTW Dirty-Snoop vs Concurrent m2_l0 / m2_l1
+// Dirty-Victim Eviction & T-1 Already-Pending wbb_data_pend_q Race (Pre-Poisoned WBB)
+// =============================================================================
+static void test_p01_ptw_wbb_pending_race() {
+    auto drain_store = [](L1dHarness& h, uint64_t pa, uint64_t val) {
+        bool done = false;
+        for (int cyc = 0; cyc < 16; cyc++) {
+            h.clear_inputs();
+            h.dut.store_drain_valid_i = 1;
+            h.dut.store_drain_pa_i    = pa;
+            h.dut.store_drain_mask_i  = 0xFF;
+            h.dut.store_drain_data_i  = val;
+            h.dut.eval();
+            if (h.dut.store_drain_done_o) { done = true; h.tick(); break; }
+            h.tick();
+        }
+        assert(done && "Helper drain_store timed out!");
+    };
+
+    auto touch_load0 = [](L1dHarness& h, uint64_t pa) {
+        h.clear_inputs();
+        h.dut.load0_req_valid_i = 1;
+        h.dut.load0_req_pa_i    = pa;
+        h.dut.load0_req_size_i  = SZ_D;
+        h.dut.eval();
+        assert(h.dut.load0_req_ready_o == 1);
+        h.tick();
+        h.clear_inputs();
+        h.dut.eval();
+        assert(h.dut.load0_rsp_valid_o == 1 && h.dut.load0_rsp_hit_o == 1);
+        h.tick();
+    };
+
+    // Pre-poison BOTH WBB slots (0 & 1) with recognizable unrelated garbage data
+    // by evicting two dirty dummy lines into WBB and letting them drain to DRAM.
+    auto prepoison_wbb = [&](L1dHarness& h, uint64_t base_set_pa, uint64_t poison0, uint64_t poison1) {
+        for (int w = 0; w < 4; w++) {
+            uint64_t pa = base_set_pa + uint64_t(w) * 0x1000ULL;
+            h.warm_line(pa, MESI_E);
+            drain_store(h, pa + 8, (w == 0) ? poison0 : ((w == 1) ? poison1 : (poison0 ^ 0x5555ULL)));
+        }
+        // Evict 2 dirty lines through WBB slots 0 & 1 (hold bus_wr_req_ready_i=0 until both slots fill)
+        h.warm_line(base_set_pa + 4 * 0x1000ULL, MESI_E);
+        h.warm_line(base_set_pa + 5 * 0x1000ULL, MESI_E);
+        for (int i = 0; i < 20; i++) { h.clear_inputs(); h.tick(); }
+        assert(h.dut.wbb_full_o == 0);
+    };
+
+    // --- Subtest 4e: Concurrent m2_l0 dirty-victim eviction + continuous load stream (no starvation!) ---
+    {
+        L1dHarness h;
+        h.reset();
+        const uint64_t poison0 = 0xBAD0DEAD00001111ULL;
+        const uint64_t poison1 = 0xBAD0DEAD00002222ULL;
+        prepoison_wbb(h, 0x80020000ULL, poison0, poison1);
+
+        // Fill Set 5 (0x140 >> 6 = 5) with 4 dirty PTE lines; touch ways 1,2,3 so Way 0 is PLRU victim
+        const uint64_t set5_base = 0x80030140ULL;
+        uint64_t pte_vals[4];
+        for (int w = 0; w < 4; w++) {
+            uint64_t pa = set5_base + uint64_t(w) * 0x1000ULL;
+            pte_vals[w] = 0x00000000805700CFULL | (uint64_t(w + 1) << 40);
+            h.warm_line(pa, MESI_E);
+            drain_store(h, pa + 8, pte_vals[w]);
+        }
+        // Make Way 0 the exact PLRU victim (touch way 1, way 2, way 3 -> PLRU root=0, left=0 -> Way 0)
+        touch_load0(h, set5_base + 1 * 0x1000ULL);
+        touch_load0(h, set5_base + 2 * 0x1000ULL);
+        touch_load0(h, set5_base + 3 * 0x1000ULL);
+        // Warm an unrelated line on Set 8 to drive continuous background demand loads (anti-starvation check)
+        const uint64_t bg_pa = 0x80040200ULL;
+        h.warm_line(bg_pa, MESI_E);
+
+        // Cycle T-1: Launch missing 5th line on load0 -> enters M2 on Cycle T and evicts Way 0 dirty PTE!
+        const uint64_t miss_pa = set5_base + 4 * 0x1000ULL;
+        h.clear_inputs();
+        h.dut.bus_wr_req_ready_i = 0; // Hold WBB writeback so victim remains in WBB for PTW snoop!
+        h.dut.load0_req_valid_i  = 1;
+        h.dut.load0_req_pa_i     = miss_pa;
+        h.dut.load0_req_lq_idx_i = 6;
+        h.dut.eval();
+        assert(h.dut.load0_req_ready_o == 1);
+        h.tick();
+
+        // Cycle T..T+12: On exact Cycle T (m2_l0_q.valid == 1 evicting Way 0), assert PTW snoop on Way 0 +8
+        // while ALSO continuously driving back-to-back demand loads on bg_pa to prove zero PTW starvation!
+        bool got_ptw = false;
+        for (int cyc = 0; cyc < 16; cyc++) {
+            h.clear_inputs();
+            h.dut.bus_wr_req_ready_i    = 0;
+            h.dut.ptw_snoop_req_valid_i = 1;
+            h.dut.ptw_snoop_pa_i        = set5_base + 8; // Exact evicted dirty Way 0 PTE!
+            h.dut.load0_req_valid_i     = 1;
+            h.dut.load0_req_pa_i        = bg_pa;
+            h.dut.load0_req_lq_idx_i    = 7;
+            h.dut.load1_req_valid_i     = 1;
+            h.dut.load1_req_pa_i        = bg_pa + 16;
+            h.dut.load1_req_lq_idx_i    = 8;
+            h.dut.eval();
+            if (h.dut.ptw_snoop_rsp_valid_o) {
+                assert(h.dut.ptw_snoop_dirty_hit_o == 1 &&
+                       "[P0-1/m2_l0] PTW returned false miss on dirty evicted PTE!");
+                assert(h.dut.ptw_snoop_data_o != poison0 && h.dut.ptw_snoop_data_o != poison1 &&
+                       "[P0-1/m2_l0] PTW read stale poisoned WBB garbage while wbb_data_pend_q==1!");
+                assert(h.dut.ptw_snoop_data_o == pte_vals[0] &&
+                       "[P0-1/m2_l0] PTW dirty snoop data mismatch on concurrent m2_l0 eviction!");
+                got_ptw = true;
+                h.tick();
+                break;
+            }
+            h.tick();
+        }
+        assert(got_ptw && "[P0-1/m2_l0] PTW dirty snoop starved or never responded!");
+    }
+
+    // --- Subtest 4f: Concurrent m2_l1 dirty-victim eviction of PTW-snooped PTE line ---
+    {
+        L1dHarness h;
+        h.reset();
+        const uint64_t poison0 = 0xBAD0CAFE00003333ULL;
+        const uint64_t poison1 = 0xBAD0CAFE00004444ULL;
+        prepoison_wbb(h, 0x80020000ULL, poison0, poison1);
+
+        // Fill Set 6 (0x180 >> 6 = 6) with 4 dirty PTE lines; make Way 0 PLRU victim
+        const uint64_t set6_base = 0x80050180ULL;
+        uint64_t pte_vals[4];
+        for (int w = 0; w < 4; w++) {
+            uint64_t pa = set6_base + uint64_t(w) * 0x1000ULL;
+            pte_vals[w] = 0x00000000806700DFULL | (uint64_t(w + 1) << 40);
+            h.warm_line(pa, MESI_E);
+            drain_store(h, pa + 8, pte_vals[w]);
+        }
+        touch_load0(h, set6_base + 1 * 0x1000ULL);
+        touch_load0(h, set6_base + 2 * 0x1000ULL);
+        touch_load0(h, set6_base + 3 * 0x1000ULL);
+
+        // Cycle T-1: Launch missing 5th line on load1 ONLY -> enters m2_l1_q on Cycle T and evicts Way 0!
+        const uint64_t miss_pa = set6_base + 4 * 0x1000ULL;
+        h.clear_inputs();
+        h.dut.bus_wr_req_ready_i = 0;
+        h.dut.load1_req_valid_i  = 1;
+        h.dut.load1_req_pa_i     = miss_pa;
+        h.dut.load1_req_lq_idx_i = 9;
+        h.dut.eval();
+        assert(h.dut.load1_req_ready_o == 1);
+        h.tick();
+
+        // Cycle T..T+12: Assert PTW snoop on Way 0 +8 on exact Cycle T while m2_l1_q.valid == 1!
+        bool got_ptw = false;
+        for (int cyc = 0; cyc < 16; cyc++) {
+            h.clear_inputs();
+            h.dut.bus_wr_req_ready_i    = 0;
+            h.dut.ptw_snoop_req_valid_i = 1;
+            h.dut.ptw_snoop_pa_i        = set6_base + 8;
+            h.dut.eval();
+            if (h.dut.ptw_snoop_rsp_valid_o) {
+                assert(h.dut.ptw_snoop_dirty_hit_o == 1 &&
+                       "[P0-1/m2_l1] PTW returned false miss on dirty evicted PTE!");
+                assert(h.dut.ptw_snoop_data_o != poison0 && h.dut.ptw_snoop_data_o != poison1 &&
+                       "[P0-1/m2_l1] PTW read stale poisoned WBB garbage while wbb_data_pend_q==1!");
+                assert(h.dut.ptw_snoop_data_o == pte_vals[0] &&
+                       "[P0-1/m2_l1] PTW dirty snoop data mismatch on concurrent m2_l1 eviction!");
+                got_ptw = true;
+                h.tick();
+                break;
+            }
+            h.tick();
+        }
+        assert(got_ptw && "[P0-1/m2_l1] PTW dirty snoop never responded!");
+    }
+
+    // --- Subtest 4g: T-1 already-pending wbb_data_pend_q==1 overlap with PTW snoop ---
+    {
+        L1dHarness h;
+        h.reset();
+        const uint64_t poison0 = 0xBAD0F00D00005555ULL;
+        const uint64_t poison1 = 0xBAD0F00D00006666ULL;
+        prepoison_wbb(h, 0x80020000ULL, poison0, poison1);
+
+        // Fill Set 7 (0x1C0 >> 6 = 7) with 4 dirty PTE lines; make Way 0 PLRU victim
+        const uint64_t set7_base = 0x800601C0ULL;
+        uint64_t pte_vals[4];
+        for (int w = 0; w < 4; w++) {
+            uint64_t pa = set7_base + uint64_t(w) * 0x1000ULL;
+            pte_vals[w] = 0x00000000807700EFULL | (uint64_t(w + 1) << 40);
+            h.warm_line(pa, MESI_E);
+            drain_store(h, pa + 8, pte_vals[w]);
+        }
+        touch_load0(h, set7_base + 1 * 0x1000ULL);
+        touch_load0(h, set7_base + 2 * 0x1000ULL);
+        touch_load0(h, set7_base + 3 * 0x1000ULL);
+
+        // Cycle T-2: Launch missing 5th line on load0
+        const uint64_t miss_pa = set7_base + 4 * 0x1000ULL;
+        h.clear_inputs();
+        h.dut.bus_wr_req_ready_i = 0;
+        h.dut.load0_req_valid_i  = 1;
+        h.dut.load0_req_pa_i     = miss_pa;
+        h.dut.load0_req_lq_idx_i = 10;
+        h.dut.eval();
+        assert(h.dut.load0_req_ready_o == 1);
+        h.tick();
+        // Cycle T-1: m2_l0 misses and sets wbb_data_pend_q[slot] <= 1 (PTW not yet asserted)
+        h.clear_inputs();
+        h.dut.bus_wr_req_ready_i = 0;
+        h.tick();
+
+        // Cycle T: wbb_data_pend_q[slot] is ALREADY 1; assert PTW snoop on exact evicted Way 0 PTE!
+        bool got_ptw = false;
+        for (int cyc = 0; cyc < 16; cyc++) {
+            h.clear_inputs();
+            h.dut.bus_wr_req_ready_i    = 0;
+            h.dut.ptw_snoop_req_valid_i = 1;
+            h.dut.ptw_snoop_pa_i        = set7_base + 8;
+            h.dut.eval();
+            if (h.dut.ptw_snoop_rsp_valid_o) {
+                assert(h.dut.ptw_snoop_dirty_hit_o == 1 &&
+                       "[P0-1/T-1] PTW returned false miss on already-pending WBB victim!");
+                assert(h.dut.ptw_snoop_data_o != poison0 && h.dut.ptw_snoop_data_o != poison1 &&
+                       "[P0-1/T-1] PTW read stale poisoned WBB garbage!");
+                assert(h.dut.ptw_snoop_data_o == pte_vals[0] &&
+                       "[P0-1/T-1] PTW dirty snoop data mismatch on T-1 pending WBB!");
+                got_ptw = true;
+                h.tick();
+                break;
+            }
+            h.tick();
+        }
+        assert(got_ptw && "[P0-1/T-1] PTW dirty snoop never responded!");
+    }
+
+    std::printf("  [PASS] Test 4B (SMP=%d): [P2-1]/[P0-1] PTW dirty snoop vs m2_l0/m2_l1/T-1 wbb_data_pend_q race (pre-poisoned WBB)\n", TEST_SMP_EN);
+}
+
+// =============================================================================
 // Test 5: Multi-Seed Randomized 1R1W Bank Arbitration Torture (Independent Golden Mem)
 // =============================================================================
 static void test_random_torture(uint32_t seed) {
@@ -672,6 +907,7 @@ int main() {
     test_p01_amo_m1_m2();
     test_p02_m2_snoop_collision();
     test_store_ptw_wbb_clean();
+    test_p01_ptw_wbb_pending_race();
     for (uint32_t s = 0; s < 5; s++) {
         test_random_torture(0x3A2B0001u + s * 0x101u + uint32_t(TEST_SMP_EN) * 0x99u);
     }

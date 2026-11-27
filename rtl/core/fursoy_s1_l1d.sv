@@ -867,16 +867,18 @@ module fursoy_s1_l1d
                         !snoop_rsp_valid_q && !clean_active && !store_m1_launch && !store_m2_valid_q &&
                         !ptw_m2_valid_q && !sc_req_in_wbb && !sc_req_mshr_match;
 
-    // 5. PTW Dirty Snoop M1 Launch
+    // 5. PTW Dirty Snoop M1 Launch (serialized against m2_l0/m2_l1 dirty evictions & pending WBB capture!)
     /* verilator lint_off UNUSEDSIGNAL */
     wire [2:0]  unused_ptw_lo  = ptw_snoop_pa_i[2:0];
     wire [5:0]  ptw_req_set    = ptw_snoop_pa_i[11:6];
     wire [2:0]  ptw_req_bank   = ptw_snoop_pa_i[5:3];
     /* verilator lint_on UNUSEDSIGNAL */
-    wire ptw_m1_launch = ptw_snoop_req_valid_i && !ptw_m2_valid_q && !ptw_rsp_valid_q &&
-                         !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
-                         !clean_active && !store_m1_launch && !store_m2_valid_q &&
-                         !sc_m1_launch && !sc_m2_valid_q;
+    wire ptw_want_launch = ptw_snoop_req_valid_i && !ptw_m2_valid_q && !ptw_rsp_valid_q;
+    wire ptw_m1_launch   = ptw_want_launch &&
+                           !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
+                           !clean_active && !store_m1_launch && !store_m2_valid_q &&
+                           !sc_m1_launch && !sc_m2_valid_q &&
+                           !m2_l0_q.valid && !m2_l1_q.valid;
 
     // 6. Dual Demand Loads M1 Launch (Port 2 / AGU0 & Port 3 / AGU1)
     wire [5:0]  load0_req_set  = load0_req_pa_i[11:6];
@@ -917,7 +919,7 @@ module fursoy_s1_l1d
 
     wire load0_amo_snoop_stall = SMP_COHERENCE_EN && load0_req_is_amo_i &&
                                  (snoop_req_valid_i || snoop_s0_valid_q || snoop_rsp_valid_q);
-    wire tag_p0_busy_bg = snoop_m1_launch || clean_m1_launch || store_m1_launch || sc_m1_launch || ptw_m1_launch;
+    wire tag_p0_busy_bg = snoop_m1_launch || clean_m1_launch || store_m1_launch || sc_m1_launch || ptw_want_launch;
 
     wire load0_m1_launch = load0_req_valid_i && !load0_squashed && !load0_misaligned &&
                            !sram_m1_global_stall && !snoop_s0_valid_q && !clean_active &&
@@ -929,7 +931,7 @@ module fursoy_s1_l1d
                            !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
                            !clean_active && !sc_m1_launch && !sc_m2_valid_q &&
                            !load1_store_m1_haz && !load1_store_m2_haz &&
-                           !(ptw_m1_launch && (load1_req_bank == ptw_req_bank)) &&
+                           !ptw_want_launch &&
                            !(load0_m1_launch && load0_req_is_amo_i) &&
                            !(bank_conflict_loads && l0_wins_bank);
 
@@ -2253,6 +2255,12 @@ module fursoy_s1_l1d
             end
             if (store_m2_alloc_miss && p0_victim_is_dirty && (wbb_avail_count == 0)) begin
                 $fatal(1, "[L1D ASSERTION FAILED] WBB store allocation overflowed!");
+            end
+            if (ptw_m2_valid_q && ptw_in_wbb && wbb_data_pend_q[ptw_wbb_idx]) begin
+                $fatal(1, "[L1D ASSERTION FAILED] ptw_m2_valid_q matched WBB slot %0d while wbb_data_pend_q=1!", ptw_wbb_idx);
+            end
+            if (snoop_s0_valid_q && snoop_wbb_hit && wbb_data_pend_q[snoop_wbb_idx]) begin
+                $fatal(1, "[L1D ASSERTION FAILED] snoop_s0_valid_q matched WBB slot %0d while wbb_data_pend_q=1!", snoop_wbb_idx);
             end
         end
     end
