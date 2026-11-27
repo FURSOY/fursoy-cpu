@@ -424,9 +424,244 @@ int main() {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Test 4: Back-to-Back Fetch & Same-8B Dual-Slot TAGE GHR/CSR Alignment
+    //         + Sequential Checkpoint Recovery Integrity (P1-1 / P2-2 / P2-3)
+    // -------------------------------------------------------------------------
+    {
+        auto copy_ghr_to_train = [&](const VlWide<4>& src) {
+            for (int i = 0; i < 4; i++) tb.dut->train_ghr_i[i] = src[i];
+        };
+        auto shl1_ghr = [](const VlWide<4>& src, uint32_t bit) {
+            VlWide<4> out;
+            out[0] = (src[0] << 1) | (bit & 1U);
+            out[1] = (src[1] << 1) | (src[0] >> 31);
+            out[2] = (src[2] << 1) | (src[1] >> 31);
+            out[3] = ((src[3] << 1) | (src[2] >> 31)) & 0xFFFU; // 108-bit GHR
+            return out;
+        };
+        auto eq_ghr = [](const VlWide<4>& a, const VlWide<4>& b) {
+            return (a[0] == b[0]) && (a[1] == b[1]) && (a[2] == b[2]) && ((a[3] & 0xFFFU) == (b[3] & 0xFFFU));
+        };
+
+        tb.reset();
+        // Drain 256-cycle hardware TAGE T1..T4 post-reset scrubber
+        for (int i = 0; i < 262; i++) tb.tick();
+
+        // --- Part 4A: Back-to-back conditional fetches (uBTB-hit taken AND NT) ---
+        // B1 (T0 biased strongly NT): Taken after uBTB-taken A_T -> MUST allocate & hit T1..T4 (prov > 0)!
+        // B2 (T0 biased strongly Taken): NT after NT A_N         -> MUST allocate & hit T1..T4 (prov > 0)!
+        // Both A_T and A_N are BTB-resident conditional branches; B1/B2 directions depend strictly
+        // on the 1-bit history of the immediately preceding 0-bubble back-to-back fetch!
+        uint64_t pc_a_t   = 0x80020000ULL; // uBTB set 0
+        uint64_t pc_a_n   = 0x80020048ULL; // uBTB set 1
+        uint64_t pc_b1    = 0x80020090ULL; // uBTB set 2 (T1 idx 0x12^1 = 0x13)
+        uint64_t pc_b2    = 0x80020118ULL; // uBTB set 3 (T1 idx 0x23^0 = 0x23, no collision with B1)
+        uint64_t tgt_b    = 0x800200C0ULL;
+
+        // Warm up BTB/uBTB entries for A_T, A_N (BTB-resident), B1 (T0->strong NT), B2 (T0->strong Taken)
+        for (int i = 0; i < 4; i++) { tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_a_t, true, pc_b1, BR_COND); tb.tick(); tb.tick(); tb.tick(); }
+        tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_a_n, true, pc_b2, BR_COND); tb.tick(); tb.tick(); tb.tick(); // BTB install for A_N
+        for (int i = 0; i < 4; i++) { tb.dut->train_ghr_i[0] = 0x10 + i; tb.train_branch(pc_a_n, false, pc_b2, BR_COND); tb.tick(); tb.tick(); tb.tick(); }
+        tb.dut->train_ghr_i[0] = 0x77; tb.train_branch(pc_b1, true, tgt_b, BR_COND); tb.tick(); tb.tick(); tb.tick(); // BTB install for B1
+        // Bias T0[B1] strongly NT using distinct GHRs so every train updates T0 directly
+        for (int i = 0; i < 3; i++) { tb.dut->train_ghr_i[0] = 0x20 + i; tb.train_branch(pc_b1, false, tgt_b, BR_COND); tb.tick(); tb.tick(); tb.tick(); }
+        // Bias T0[B2] strongly Taken using distinct GHRs
+        for (int i = 0; i < 3; i++) { tb.dut->train_ghr_i[0] = 0x30 + i; tb.train_branch(pc_b2, true, tgt_b, BR_COND); tb.tick(); tb.tick(); tb.tick(); }
+        tb.dut->train_ghr_i[0] = 0;
+
+        // Drive back-to-back dynamic paths capturing DUT's exact exported slot0_pre_ghr_o for training T1..T4!
+        for (int iter = 0; iter < 8; iter++) {
+            // Path 1: A_T (taken, uBTB hit) immediately followed by B1 (0-bubble back-to-back!)
+            tb.dut->flush_valid_i = 1; tb.tick(); tb.dut->flush_valid_i = 0;
+            tb.dut->fetch_pc_i = pc_a_t; tb.dut->fetch_lookup_valid_i = 1;
+            tb.tick(); // F1=A_T, F0=B1 back-to-back!
+            VlWide<4> ghr_a_t = tb.dut->slot0_pre_ghr_o;
+            tb.dut->fetch_pc_i = pc_b1; tb.dut->fetch_lookup_valid_i = 1;
+            tb.tick(); // F1=B1!
+            tb.dut->fetch_lookup_valid_i = 0;
+            VlWide<4> ghr_b1_from_t = tb.dut->slot0_pre_ghr_o;
+            bool b1_taken = tb.dut->slot0_pred_taken_o;
+            int  b1_prov  = tb.dut->slot0_tage_prov_o;
+            tb.check(eq_ghr(ghr_b1_from_t, shl1_ghr(ghr_a_t, 1)), "Back-to-back A_T->B1 exports exact shifted pre_ghr");
+            if (iter == 7) {
+                tb.check(b1_prov > 0, "Back-to-back uBTB-taken A_T->B1 hits tagged TAGE provider (prov > 0)");
+                tb.check(b1_taken == true, "Back-to-back uBTB-taken A_T->B1 predicts Taken accurately");
+            }
+            tb.tick();
+            copy_ghr_to_train(ghr_a_t);       tb.train_branch(pc_a_t, true, pc_b1, BR_COND);
+            copy_ghr_to_train(ghr_b1_from_t); tb.train_branch(pc_b1, true, tgt_b, BR_COND);
+            tb.tick(); tb.tick(); tb.tick();
+
+            // Path 2: A_N (NT, uBTB miss -> nt_cond_hint hit) immediately followed by B2 (0-bubble back-to-back!)
+            tb.dut->flush_valid_i = 1; tb.tick(); tb.dut->flush_valid_i = 0;
+            tb.dut->fetch_pc_i = pc_a_n; tb.dut->fetch_lookup_valid_i = 1;
+            tb.tick(); // F1=A_N (evicts stale uBTB on iter 0), F0=B2 back-to-back!
+            VlWide<4> ghr_a_n = tb.dut->slot0_pre_ghr_o;
+            bool a_n_over = (tb.dut->f1_override_valid_o != 0);
+            if (a_n_over) {
+                tb.dut->fetch_lookup_valid_i = 0;
+                tb.tick();
+                tb.dut->fetch_pc_i = pc_b2; tb.dut->fetch_lookup_valid_i = 1;
+                tb.tick();
+            } else {
+                tb.dut->fetch_pc_i = pc_b2; tb.dut->fetch_lookup_valid_i = 1;
+                tb.tick(); // True 0-bubble back-to-back F1=B2!
+            }
+            tb.dut->fetch_lookup_valid_i = 0;
+            VlWide<4> ghr_b2_from_n = tb.dut->slot0_pre_ghr_o;
+            bool b2_taken = tb.dut->slot0_pred_taken_o;
+            int  b2_prov  = tb.dut->slot0_tage_prov_o;
+            tb.check(eq_ghr(ghr_b2_from_n, shl1_ghr(ghr_a_n, 0)), "Back-to-back A_N->B2 exports exact shifted pre_ghr");
+            if (iter == 7) {
+                tb.check(!a_n_over, "A_N steady-state NT fetch triggers zero F1 override");
+                tb.check(b2_prov > 0, "Back-to-back NT A_N->B2 hits tagged TAGE provider (prov > 0)");
+                tb.check(b2_taken == false, "Back-to-back NT A_N->B2 predicts Not-Taken accurately");
+            }
+            tb.tick();
+            copy_ghr_to_train(ghr_a_n);       tb.train_branch(pc_a_n, false, pc_b2, BR_COND);
+            copy_ghr_to_train(ghr_b2_from_n); tb.train_branch(pc_b2, false, tgt_b, BR_COND);
+            tb.tick(); tb.tick(); tb.tick();
+        }
+
+        // --- Part 4B: Same-8B Dual-Slot Conditional Branches (BR0 NT @ +0, BR1 @ +4) ---
+        // Bias BR1's T0 strongly NT so P_T -> Dual(BR0=NT, BR1=Taken) MUST allocate & hit T1..T4!
+        // Also verify Slot 1 sequential checkpoint recovery integrity!
+        uint64_t pc_p_t   = 0x80030000ULL; // Prefix Taken
+        uint64_t pc_p_n   = 0x80030040ULL; // Prefix NT
+        uint64_t pc_dual0 = 0x80030080ULL; // Slot 0: BR0 (always NT, BTB-resident)
+        uint64_t pc_dual1 = 0x80030084ULL; // Slot 1: BR1 (Taken after P_T, NT after P_N)
+        uint64_t tgt_d1   = 0x80030100ULL;
+
+        for (int i = 0; i < 4; i++) { tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_p_t, true, pc_dual0, BR_COND); }
+        tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_p_n, true, pc_dual0, BR_COND);
+        for (int i = 0; i < 4; i++) { tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_p_n, false, pc_dual0, BR_COND); }
+        // Install both Slot 0 and Slot 1 into BTB (two ways of the same set), then bias both T0 counters strongly NT
+        tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_dual0, true, 0x80030200ULL, BR_COND);
+        tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_dual1, true, tgt_d1, BR_COND);
+        for (int i = 0; i < 4; i++) { tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_dual0, false, 0x80030200ULL, BR_COND); }
+        for (int i = 0; i < 4; i++) { tb.dut->train_ghr_i[0] = 0x55; tb.train_branch(pc_dual1, false, tgt_d1, BR_COND); }
+        tb.dut->train_ghr_i[0] = 0;
+        tb.tick(); tb.tick(); tb.tick();
+
+        VlWide<4> saved_dual_s0_ghr{}, saved_dual_s1_ghr{};
+        for (int iter = 0; iter < 8; iter++) {
+            // Dual Path 1: P_T (Taken) -> Dual(BR0=NT, BR1=Taken)
+            tb.dut->flush_valid_i = 1; tb.tick(); tb.dut->flush_valid_i = 0;
+            tb.dut->fetch_pc_i = pc_p_t; tb.dut->fetch_lookup_valid_i = 1;
+            tb.tick();
+            VlWide<4> g_pt = tb.dut->slot0_pre_ghr_o;
+            tb.dut->fetch_pc_i = pc_dual0; tb.dut->fetch_lookup_valid_i = 1;
+            tb.tick(); // F1 = Dual(BR0, BR1)
+            tb.dut->fetch_lookup_valid_i = 0;
+            VlWide<4> g_d0 = tb.dut->slot0_pre_ghr_o;
+            VlWide<4> g_d1 = tb.dut->slot1_pre_ghr_o;
+            bool d0_taken = tb.dut->slot0_pred_taken_o;
+            bool d1_taken = tb.dut->slot1_pred_taken_o;
+            int  d1_prov  = tb.dut->slot1_tage_prov_o;
+            tb.check(tb.dut->slot0_btb_hit_o == 1 && tb.dut->slot1_btb_hit_o == 1, "Dual-slot block hits both BTB slots");
+            if (!d0_taken) {
+                tb.check(eq_ghr(g_d1, shl1_ghr(g_d0, 0)), "Dual-slot slot1_pre_ghr_o == (slot0_pre_ghr_o << 1) | 0");
+            }
+            if (iter == 7) {
+                tb.check(!d0_taken, "Dual-slot BR0 predicts NT");
+                tb.check(d1_prov > 0, "Dual-slot BR1 hits tagged TAGE provider on Taken path (prov > 0)");
+                tb.check(d1_taken == true, "Dual-slot BR1 predicts Taken accurately");
+                saved_dual_s0_ghr = g_d0;
+                saved_dual_s1_ghr = g_d1;
+                // Allocate rename checkpoint 5 for BR1 using its exported sequential slot1_pre_ghr_o/csr
+                tb.dut->chkpt_alloc_valid1_i  = 1;
+                tb.dut->chkpt_alloc_id1_i     = 5;
+                for (int w = 0; w < 4; w++) {
+                    tb.dut->chkpt_alloc_ghr1_i[w] = tb.dut->slot1_pre_ghr_o[w];
+                    tb.dut->chkpt_alloc_csr1_i[w] = tb.dut->slot1_csr_chkpt_o[w];
+                }
+                tb.dut->chkpt_alloc_ras_id1_i = tb.dut->slot1_ras_id_o;
+            }
+            tb.tick();
+            tb.dut->chkpt_alloc_valid1_i = 0;
+            // In-order commit training: P_T -> BR0 (NT) -> BR1 (Taken)
+            copy_ghr_to_train(g_pt); tb.train_branch(pc_p_t, true, pc_dual0, BR_COND);
+            copy_ghr_to_train(g_d0); tb.train_branch(pc_dual0, false, 0x80030200ULL, BR_COND);
+            copy_ghr_to_train(g_d1); tb.train_branch(pc_dual1, true, tgt_d1, BR_COND);
+            tb.tick(); tb.tick(); tb.tick();
+
+            // Dual Path 2: P_N (NT) -> Dual(BR0=NT, BR1=NT)
+            tb.dut->flush_valid_i = 1; tb.tick(); tb.dut->flush_valid_i = 0;
+            tb.dut->fetch_pc_i = pc_p_n; tb.dut->fetch_lookup_valid_i = 1;
+            tb.tick();
+            VlWide<4> g_pn = tb.dut->slot0_pre_ghr_o;
+            if (tb.dut->f1_override_valid_o) {
+                tb.dut->fetch_lookup_valid_i = 0; tb.tick();
+                tb.dut->fetch_pc_i = pc_dual0; tb.dut->fetch_lookup_valid_i = 1;
+                tb.tick();
+            } else {
+                tb.dut->fetch_pc_i = pc_dual0; tb.dut->fetch_lookup_valid_i = 1;
+                tb.tick();
+            }
+            tb.dut->fetch_lookup_valid_i = 0;
+            VlWide<4> g2_d0 = tb.dut->slot0_pre_ghr_o;
+            VlWide<4> g2_d1 = tb.dut->slot1_pre_ghr_o;
+            bool d2_1_taken = tb.dut->slot1_pred_taken_o;
+            if (iter == 7) {
+                tb.check(d2_1_taken == false, "Dual-slot BR1 predicts Not-Taken accurately on NT path");
+            }
+            tb.tick();
+            copy_ghr_to_train(g_pn);  tb.train_branch(pc_p_n, false, pc_dual0, BR_COND);
+            copy_ghr_to_train(g2_d0); tb.train_branch(pc_dual0, false, 0x80030200ULL, BR_COND);
+            copy_ghr_to_train(g2_d1); tb.train_branch(pc_dual1, false, tgt_d1, BR_COND);
+            tb.tick(); tb.tick(); tb.tick();
+        }
+
+        // Verify sequential recovery on BR1's checkpoint 5 restores {GHR_block, 0, actual_taken=1}!
+        tb.dut->recover_valid_i        = 1;
+        tb.dut->recover_chkpt_id_i     = 5;
+        tb.dut->recover_actual_taken_i = 1;
+        tb.tick();
+        tb.dut->recover_valid_i        = 0;
+        tb.dut->fetch_pc_i             = 0x80030400ULL;
+        tb.dut->fetch_lookup_valid_i   = 1;
+        tb.tick();
+        tb.dut->fetch_lookup_valid_i   = 0;
+        VlWide<4> exp_rec_ghr = shl1_ghr(shl1_ghr(saved_dual_s0_ghr, 0), 1);
+        tb.check(eq_ghr(saved_dual_s1_ghr, shl1_ghr(saved_dual_s0_ghr, 0)),
+                 "Saved BR1 checkpoint carries exact sequential {GHR_block, 0}");
+        tb.check(eq_ghr(tb.dut->slot0_pre_ghr_o, exp_rec_ghr),
+                 "Recovery on BR1 checkpoint restores exact sequential {GHR_block, 0, actual_taken}");
+        tb.tick();
+
+        // --- Part 4C: Slot-0 Uncond Taken Must Not Pollute GHR with Killed Slot-1 Cond (P2-2) ---
+        uint64_t pc_u0 = 0x80040000ULL; // Slot 0: JAL (uncond)
+        uint64_t pc_c1 = 0x80040004ULL; // Slot 1: COND (killed by Slot 0 JAL)
+        tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_u0, true, 0x80040200ULL, BR_JAL);
+        tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_c1, true, 0x80040300ULL, BR_COND);
+        tb.tick(); tb.tick(); tb.tick();
+
+        tb.dut->flush_valid_i = 1; tb.tick(); tb.dut->flush_valid_i = 0;
+        // First shift GHR to a non-zero pattern (1) via pc_a_t
+        tb.dut->fetch_pc_i = pc_a_t; tb.dut->fetch_lookup_valid_i = 1;
+        tb.tick();
+        tb.dut->fetch_lookup_valid_i = 0;
+        tb.tick();
+        // Now fetch block containing Slot 0 JAL + Slot 1 COND
+        tb.dut->fetch_pc_i = pc_u0; tb.dut->fetch_lookup_valid_i = 1;
+        tb.tick();
+        tb.dut->fetch_lookup_valid_i = 0;
+        VlWide<4> pre_u0_ghr = tb.dut->slot0_pre_ghr_o;
+        tb.check(tb.dut->slot0_btb_hit_o == 1 && tb.dut->slot1_btb_hit_o == 1, "Uncond+Cond block hits both slots");
+        tb.tick();
+        // Fetch next block and verify GHR did NOT shift for killed Slot 1 COND!
+        tb.dut->fetch_pc_i = 0x80040200ULL; tb.dut->fetch_lookup_valid_i = 1;
+        tb.tick();
+        tb.dut->fetch_lookup_valid_i = 0;
+        tb.check(eq_ghr(tb.dut->slot0_pre_ghr_o, pre_u0_ghr),
+                 "Slot 0 uncond JAL does not pollute GHR with killed Slot 1 cond branch");
+        tb.tick();
+    }
+
     if (tb.fails == 0) {
         std::cout << "[S3A-M2a BPU UNIT] PASS (uBTB + F1 override + IBP + 5-seed Linked-Node RAS: "
-                  << ras_ops_checked << " RAS ops verified, 0 mismatches)\n";
+                  << ras_ops_checked << " RAS ops + TAGE GHR/dual-slot/uncond-gate verified, 0 mismatches)\n";
         return 0;
     }
     std::cerr << "[S3A-M2a BPU UNIT] FAIL (" << tb.fails << " failures)\n";

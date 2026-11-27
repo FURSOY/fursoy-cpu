@@ -369,7 +369,7 @@ def run_one_sync_sram_module(
     # (and without post-upsize `dnsize`, which lacks the 1.000ns SRAM tCQ offset
     # and would otherwise downsize post-SRAM cones back to _X1 cells).
     abc_script_p = (
-        "+strash;&get,-n;&fraig,-x;&put;scorr;dc2;dretime;retime,-o,-D,500;"
+        "+strash;&get,-n;&fraig,-x;&put;dc2;"
         "strash;&get,-n;&dch,-f;&nf,-D,500;&put;"
         "buffer;upsize,-D,500,-W,60;stime,-p"
     )

@@ -207,6 +207,31 @@ module fursoy_s1_bpu
     logic          ubtb_wb_way_q;
     ubtb_payload_t ubtb_wb_data_q;
 
+    // 64-Entry Direct-Mapped Flop Conditional-Branch Hint Table for F0 Speculative GHR Advance
+    // Records BTB-resident conditional slots per 8B fetch block so back-to-back NT and dual-slot
+    // conditional fetches index F0 TAGE/IBP SRAMs with the exact GHR/CSR that F1 exports.
+    localparam int NT_HINT_SETS  = 64;
+    localparam int NT_HINT_TAG_W = 10; // PC[18:9]
+    logic [NT_HINT_SETS-1:0]  nt_hint_valid_q;                  // 64 DFFs (reset)
+    logic [NT_HINT_TAG_W-1:0] nt_hint_tag_q [NT_HINT_SETS];     // cold payload (no reset)
+    logic [NT_HINT_SETS-1:0]  nt_hint_s0_q;                     // cold payload (no reset)
+    logic [NT_HINT_SETS-1:0]  nt_hint_s1_q;                     // cold payload (no reset)
+
+    // 1-entry registered nt_cond_hint write buffer (decouples 64-entry array from F1 SRAM launch!)
+    logic                     nt_wb_valid_q;
+    logic                     nt_wb_set_valid_q;
+    logic [5:0]               nt_wb_set_q;
+    logic [NT_HINT_TAG_W-1:0] nt_wb_tag_q;
+    logic                     nt_wb_s0_q;
+    logic                     nt_wb_s1_q;
+
+    // In-order commit pairing tracker for same-8B dual-slot conditional/indirect branches:
+    // preserves sequential GHR in chkpt_ghr_table while training Slot 1 with block-entry GHR/CSR.
+    logic                     last_s0_cond_valid_q;
+    logic [60:0]              last_s0_cond_blk_q;
+    ghr_t                     last_s0_cond_ghr_q;
+    tage_csr_bundle_t         last_s0_cond_csr_q;
+
     // Compact Flop Valid / PLRU Bitmaps for BTB & IBP
     logic [BTB_SETS-1:0][BTB_WAYS-1:0] btb_valid_q; // 512 DFFs
     logic [BTB_SETS-1:0]               btb_plru_q;  // 256 DFFs
@@ -268,9 +293,12 @@ module fursoy_s1_bpu
     ghr_t             chkpt_ghr_table [NUM_CHECKPOINTS];
     tage_csr_bundle_t chkpt_csr_table [NUM_CHECKPOINTS];
 
-    // Live Speculative History
+    // Live Speculative History:
+    // - ghr_q / csr_q: authoritative F1-verified history (exports slot0/1_pre_ghr_o & checkpoints)
+    // - f0_csr_q: speculative F0 lookup CSR bundle (1 fetch ahead for back-to-back SRAM indexing)
     ghr_t             ghr_q;
     tage_csr_bundle_t csr_q;
+    tage_csr_bundle_t f0_csr_q;
 
     // Architectural Commit History (16-entry circular RAS for exact trap flush)
     ghr_t              arch_ghr_q;
@@ -607,14 +635,68 @@ module fursoy_s1_bpu
     assign ubtb_target_o   = ubtb_pred_target;
     assign ubtb_slot_o     = ubtb_pred_slot;
 
-    // F0 Sync-SRAM Read Addresses (purely from fetch_pc_i + registered csr_q -> zero SRAM loop!)
+    // Stage F0 Conditional-Branch Hint Lookup (pure DFF + 1-entry WB bypass -> finishes ~0.30 ns!)
+    wire [5:0]               f0_nt_set = fetch_pc_i[8:3];
+    wire [NT_HINT_TAG_W-1:0] f0_nt_tag = fetch_pc_i[18:9];
+    logic                    f0_nt_ev_v;
+    logic [NT_HINT_TAG_W-1:0] f0_nt_ev_tag;
+    logic                    f0_nt_ev_s0, f0_nt_ev_s1;
+    always_comb begin
+        if (nt_wb_valid_q && (f0_nt_set == nt_wb_set_q)) begin
+            f0_nt_ev_v   = nt_wb_set_valid_q;
+            f0_nt_ev_tag = nt_wb_tag_q;
+            f0_nt_ev_s0  = nt_wb_s0_q;
+            f0_nt_ev_s1  = nt_wb_s1_q;
+        end else begin
+            f0_nt_ev_v   = nt_hint_valid_q[f0_nt_set];
+            f0_nt_ev_tag = nt_hint_tag_q[f0_nt_set];
+            f0_nt_ev_s0  = nt_hint_s0_q[f0_nt_set];
+            f0_nt_ev_s1  = nt_hint_s1_q[f0_nt_set];
+        end
+    end
+    wire f0_nt_hit = f0_nt_ev_v && (f0_nt_ev_tag == f0_nt_tag);
+    wire f0_nt_s0  = f0_nt_ev_s0;
+    wire f0_nt_s1  = f0_nt_ev_s1;
+
+    // F0 Speculative GHR Advance Mode (0=NONE, 1=SH0, 2=SH1, 3=SH00, 4=SH01)
+    // Purely DFF/input-driven so all 5 candidate F0 next-GHR/CSR bundles finish ~600 ps before SRAM tCQ.
+    wire        f0_hint_en = fetch_lookup_valid_i && !bpu_pipe_flush_i;
+    logic [2:0] f0_hint_mode;
+    always_comb begin
+        logic s0_nt_c, s1_nt_c, s1_t_c;
+        s0_nt_c      = !fetch_pc_i[2] && f0_nt_hit && f0_nt_s0;
+        s1_nt_c      = f0_nt_hit && f0_nt_s1;
+        s1_t_c       = (ubtb_ent_s1.br_type == BR_TYPE_COND);
+        f0_hint_mode = 3'd0;
+        if (f0_hint_en) begin
+            if (ubtb_pred_taken && !ubtb_pred_slot) begin
+                f0_hint_mode = (ubtb_ent_s0.br_type == BR_TYPE_COND) ? 3'd2 : 3'd0;
+            end else if (ubtb_pred_taken && ubtb_pred_slot) begin
+                case ({s0_nt_c, s1_t_c})
+                    2'b11:   f0_hint_mode = 3'd4; // SH01
+                    2'b10:   f0_hint_mode = 3'd1; // SH0
+                    2'b01:   f0_hint_mode = 3'd2; // SH1
+                    default: f0_hint_mode = 3'd0; // NONE
+                endcase
+            end else begin
+                case ({s0_nt_c, s1_nt_c})
+                    2'b11:   f0_hint_mode = 3'd3; // SH00
+                    2'b10,
+                    2'b01:   f0_hint_mode = 3'd1; // SH0
+                    default: f0_hint_mode = 3'd0; // NONE
+                endcase
+            end
+        end
+    end
+
+    // F0 Sync-SRAM Read Addresses (from fetch_pc_i + registered speculative f0_csr_q -> zero SRAM loop!)
     wire [7:0] f0_btb_set = fetch_pc_i[10:3];
     wire [9:0] f0_t0_set  = fetch_pc_i[12:3];
-    wire [7:0] f0_t1_idx  = calc_idx8(fetch_pc_i, csr_q.csr_idx1);
-    wire [7:0] f0_t2_idx  = calc_idx8(fetch_pc_i, csr_q.csr_idx2);
-    wire [7:0] f0_t3_idx  = calc_idx8(fetch_pc_i, csr_q.csr_idx3);
-    wire [7:0] f0_t4_idx  = calc_idx8(fetch_pc_i, csr_q.csr_idx4);
-    wire [5:0] f0_ibp_idx = calc_ibp_idx(fetch_pc_i, csr_q);
+    wire [7:0] f0_t1_idx  = calc_idx8(fetch_pc_i, f0_csr_q.csr_idx1);
+    wire [7:0] f0_t2_idx  = calc_idx8(fetch_pc_i, f0_csr_q.csr_idx2);
+    wire [7:0] f0_t3_idx  = calc_idx8(fetch_pc_i, f0_csr_q.csr_idx3);
+    wire [7:0] f0_t4_idx  = calc_idx8(fetch_pc_i, f0_csr_q.csr_idx4);
+    wire [5:0] f0_ibp_idx = calc_ibp_idx(fetch_pc_i, f0_csr_q);
 
     // =========================================================================
     // 5. Training Stage-2 Writeback Signals (Declared Before SRAM Instances)
@@ -638,8 +720,12 @@ module fursoy_s1_bpu
     logic         tr_s1_valid_q;
     logic         tr_s1b_valid_q;
 
-    // Training Stage-0 read indices (from train_pc_i & fold_all_csr(train_ghr_i))
-    wire tage_csr_bundle_t tr0_csr     = fold_all_csr(train_ghr_i);
+    // Training Stage-0 read indices (with same-8B dual-slot block-entry GHR/CSR pairing!)
+    wire                   tr0_s1_paired = train_pc_i[2] && last_s0_cond_valid_q &&
+                                           (train_pc_i[63:3] == last_s0_cond_blk_q) &&
+                                           (train_ghr_i == {last_s0_cond_ghr_q[106:0], 1'b0});
+    wire tage_csr_bundle_t tr0_csr_raw   = fold_all_csr(train_ghr_i);
+    wire tage_csr_bundle_t tr0_csr       = tr0_s1_paired ? last_s0_cond_csr_q : tr0_csr_raw;
     wire [7:0]             tr0_btb_set = train_pc_i[10:3];
     wire [9:0]             tr0_t0_set  = train_pc_i[12:3];
     wire                   aging_launch = sram_scrub_done_q && aging_pending_q &&
@@ -789,6 +875,9 @@ module fursoy_s1_bpu
     logic             f1_ubtb_slot_q;
     logic             f1_ubtb_hit_q;
     logic             f1_ubtb_way_q;
+    logic             f1_nt_hit_q;
+    logic             f1_nt_s0_q;
+    logic             f1_nt_s1_q;
     tage_csr_bundle_t f1_tage_csr_q;
     logic [5:0]       f1_ibp_idx_q;
     logic [1:0]       f1_btb_valid_q; // Pre-fetched BTB valid bits for f1_pc_q[10:3]
@@ -835,6 +924,30 @@ module fursoy_s1_bpu
         sram_btb_w1_eq  = &btb_w1_eq_g2;
     end
 
+    // Balanced 3-level (* keep *) 64-bit target equality trees (eliminates Yosys linear compare chain!)
+    (* keep *) logic [15:0] btb_w0_teq_g1, btb_w1_teq_g1, ibp_teq_g1;
+    (* keep *) logic [3:0]  btb_w0_teq_g2, btb_w1_teq_g2, ibp_teq_g2;
+    logic                   sram_btb_w0_tgt_eq, sram_btb_w1_tgt_eq, sram_ibp_tgt_eq;
+    always_comb begin
+        logic [63:0] t0, t1, ti;
+        t0 = ~(sram_btb_w0.target ^ f1_ubtb_target_q);
+        t1 = ~(sram_btb_w1.target ^ f1_ubtb_target_q);
+        ti = ~(ibp_fetch_rdata[63:0] ^ f1_ubtb_target_q);
+        for (int i = 0; i < 16; i++) begin
+            btb_w0_teq_g1[i] = &t0[i*4 +: 4];
+            btb_w1_teq_g1[i] = &t1[i*4 +: 4];
+            ibp_teq_g1[i]    = &ti[i*4 +: 4];
+        end
+        for (int j = 0; j < 4; j++) begin
+            btb_w0_teq_g2[j] = &btb_w0_teq_g1[j*4 +: 4];
+            btb_w1_teq_g2[j] = &btb_w1_teq_g1[j*4 +: 4];
+            ibp_teq_g2[j]    = &ibp_teq_g1[j*4 +: 4];
+        end
+        sram_btb_w0_tgt_eq = &btb_w0_teq_g2;
+        sram_btb_w1_tgt_eq = &btb_w1_teq_g2;
+        sram_ibp_tgt_eq    = &ibp_teq_g2;
+    end
+
     btb_sram_entry_t     f1_btb_way [BTB_WAYS];
     logic [BTB_WAYS-1:0] f1_btb_way_hit;
     logic [BTB_WAYS-1:0] f1_btb_way_tgt_eq_ubtb;
@@ -844,8 +957,8 @@ module fursoy_s1_bpu
         f1_btb_way[1]             = f1_btb_byp_mask_q[1] ? byp_btb_w1 : sram_btb_w1;
         f1_btb_way_hit[0]         = f1_btb_valid_q[0] && (f1_btb_byp_mask_q[0] ? f1_btb_byp_tag_eq_q[0] : sram_btb_w0_eq);
         f1_btb_way_hit[1]         = f1_btb_valid_q[1] && (f1_btb_byp_mask_q[1] ? f1_btb_byp_tag_eq_q[1] : sram_btb_w1_eq);
-        f1_btb_way_tgt_eq_ubtb[0] = f1_btb_byp_mask_q[0] ? (byp_btb_w0.target == f1_ubtb_target_q) : (sram_btb_w0.target == f1_ubtb_target_q);
-        f1_btb_way_tgt_eq_ubtb[1] = f1_btb_byp_mask_q[1] ? (byp_btb_w1.target == f1_ubtb_target_q) : (sram_btb_w1.target == f1_ubtb_target_q);
+        f1_btb_way_tgt_eq_ubtb[0] = f1_btb_byp_mask_q[0] ? (byp_btb_w0.target == f1_ubtb_target_q) : sram_btb_w0_tgt_eq;
+        f1_btb_way_tgt_eq_ubtb[1] = f1_btb_byp_mask_q[1] ? (byp_btb_w1.target == f1_ubtb_target_q) : sram_btb_w1_tgt_eq;
     end
 
     wire w0_is_s0 = f1_btb_way_hit[0] && !f1_btb_way[0].slot_hw[1] && !f1_pc_q[2];
@@ -928,7 +1041,7 @@ module fursoy_s1_bpu
     (* keep *) wire f1_ibp_hit = ibp_valid_q[f1_ibp_idx_q] &&
                                  (f1_ibp_byp_hit_q ? f1_ibp_byp_tag_eq_q : sram_ibp_tag_eq);
     wire [63:0] f1_ibp_tgt    = f1_ibp_byp_hit_q ? f1_ibp_byp_data_q[63:0] : ibp_fetch_rdata[63:0];
-    wire        f1_ibp_tgt_eq = f1_ibp_byp_hit_q ? (f1_ibp_byp_data_q[63:0] == f1_ubtb_target_q) : (ibp_fetch_rdata[63:0] == f1_ubtb_target_q);
+    wire        f1_ibp_tgt_eq = f1_ibp_byp_hit_q ? (f1_ibp_byp_data_q[63:0] == f1_ubtb_target_q) : sram_ibp_tgt_eq;
     wire        f1_ras_tgt_nz = (ras_cur_depth_q > 5'd0) && (ras_top_val_q != 64'd0);
     wire        f1_ras_tgt_eq = (ras_top_val_q == f1_ubtb_target_q);
 
@@ -1013,10 +1126,78 @@ module fursoy_s1_bpu
     // Precompute carried GHR/CSR transitions from registered ghr_q / csr_q (arrives BEFORE SRAM tCQ!)
     wire s0_is_cond_br = slot0_hit && (slot0_entry.br_type == BR_TYPE_COND);
     wire [107:0]           ghr_q_sh0  = {ghr_q[106:0], 1'b0};
+    wire [107:0]           ghr_q_sh1  = {ghr_q[106:0], 1'b1};
+    wire [107:0]           ghr_q_sh00 = {ghr_q[105:0], 2'b00};
+    wire [107:0]           ghr_q_sh01 = {ghr_q[105:0], 2'b01};
     wire tage_csr_bundle_t csr_q_sh0  = update_csr_bundle(csr_q, 1'b0, ghr_q);
     wire tage_csr_bundle_t csr_q_sh1  = update_csr_bundle(csr_q, 1'b1, ghr_q);
     wire tage_csr_bundle_t csr_q_sh00 = update_csr_bundle(csr_q_sh0, 1'b0, ghr_q_sh0);
     wire tage_csr_bundle_t csr_q_sh01 = update_csr_bundle(csr_q_sh0, 1'b1, ghr_q_sh0);
+
+    function automatic tage_csr_bundle_t flip_csr_lsb(input tage_csr_bundle_t c);
+        tage_csr_bundle_t o;
+        o = c;
+        o.csr_idx1[0]  = ~c.csr_idx1[0];
+        o.csr_taga1[0] = ~c.csr_taga1[0];
+        o.csr_tagb1[0] = ~c.csr_tagb1[0];
+        o.csr_idx2[0]  = ~c.csr_idx2[0];
+        o.csr_taga2[0] = ~c.csr_taga2[0];
+        o.csr_tagb2[0] = ~c.csr_tagb2[0];
+        o.csr_idx3[0]  = ~c.csr_idx3[0];
+        o.csr_taga3[0] = ~c.csr_taga3[0];
+        o.csr_tagb3[0] = ~c.csr_tagb3[0];
+        o.csr_idx4[0]  = ~c.csr_idx4[0];
+        o.csr_taga4[0] = ~c.csr_taga4[0];
+        o.csr_tagb4[0] = ~c.csr_tagb4[0];
+        return o;
+    endfunction
+
+    function automatic tage_csr_bundle_t apply_f0_hint_csr(
+        input tage_csr_bundle_t c, input ghr_t g, input logic [2:0] mode
+    );
+        ghr_t             g0;
+        tage_csr_bundle_t c0, c1, c00, c01;
+        g0  = {g[106:0], 1'b0};
+        c0  = update_csr_bundle(c,  1'b0, g);
+        c1  = flip_csr_lsb(c0);
+        c00 = update_csr_bundle(c0, 1'b0, g0);
+        c01 = flip_csr_lsb(c00);
+        case (mode)
+            3'd1:    return c0;
+            3'd2:    return c1;
+            3'd3:    return c00;
+            3'd4:    return c01;
+            default: return c;
+        endcase
+    endfunction
+
+    // Pre-mux flush/recover/early_jal override GHR/CSR in DFF-only cone (0 gates after 1-hot mux!)
+    wire              hist_override = flush_valid_i || recover_valid_i || early_jal_valid_i;
+    ghr_t             rec_next_ghr, hist_base_ghr;
+    tage_csr_bundle_t rec_next_csr, hist_base_csr;
+    always_comb begin
+        rec_next_ghr  = {chkpt_ghr_table[recover_chkpt_id_i][106:0], recover_actual_taken_i};
+        rec_next_csr  = update_csr_bundle(chkpt_csr_table[recover_chkpt_id_i],
+                                          recover_actual_taken_i,
+                                          chkpt_ghr_table[recover_chkpt_id_i]);
+        hist_base_ghr = flush_valid_i     ? next_arch_ghr :
+                        recover_valid_i   ? rec_next_ghr :
+                        early_jal_valid_i ? early_jal_restore_ghr_i : ghr_q;
+        hist_base_csr = flush_valid_i     ? next_arch_csr :
+                        recover_valid_i   ? rec_next_csr :
+                        early_jal_valid_i ? early_jal_restore_csr_i : csr_q;
+    end
+
+    // Pre-apply F0 hint advance to all 5 registered F1 CSR outcomes in DFF-only cone (~0.70 ns)
+    tage_csr_bundle_t f0_c_base_raw, f0_c_base, f0_c_sh0, f0_c_sh1, f0_c_sh00, f0_c_sh01;
+    always_comb begin
+        f0_c_base_raw = apply_f0_hint_csr(csr_q,      ghr_q,      f0_hint_mode);
+        f0_c_base     = hist_override ? hist_base_csr : f0_c_base_raw;
+        f0_c_sh0      = apply_f0_hint_csr(csr_q_sh0,  ghr_q_sh0,  f0_hint_mode);
+        f0_c_sh1      = apply_f0_hint_csr(csr_q_sh1,  ghr_q_sh1,  f0_hint_mode);
+        f0_c_sh00     = apply_f0_hint_csr(csr_q_sh00, ghr_q_sh00, f0_hint_mode);
+        f0_c_sh01     = apply_f0_hint_csr(csr_q_sh01, ghr_q_sh01, f0_hint_mode);
+    end
 
     logic [107:0]     s1_pre_ghr;
     tage_csr_bundle_t s1_pre_csr;
@@ -1094,27 +1275,58 @@ module fursoy_s1_bpu
     wire slot0_taken    = slot0_uncond || (slot0_is_cond && s0_tage_pred);
     wire slot0_tgt_nz   = slot0_sel_w1 ? w_raw_tgt_nz[1]   : (w0_is_s0 && w_raw_tgt_nz[0]);
     wire slot0_tgt_eq   = slot0_sel_w1 ? w_raw_tgt_eq[1]   : (w0_is_s0 && w_raw_tgt_eq[0]);
-    wire slot0_use_ras  = slot0_sel_w1 ? w_raw_use_ras[1]  : (w0_is_s0 && w_raw_use_ras[0]);
-    wire slot0_use_ibp  = slot0_sel_w1 ? w_raw_use_ibp[1]  : (w0_is_s0 && w_raw_use_ibp[0]);
-    wire slot0_use_btb  = slot0_sel_w1 ? w_raw_use_btb[1]  : (w0_is_s0 && w_raw_use_btb[0]);
 
-    wire slot1_is_cond  = slot1_sel_w1 ? w_is_cond[1]      : (w0_is_s1 && w_is_cond[0]);
-    wire slot1_uncond   = slot1_sel_w1 ? w_uncond_taken[1] : (w0_is_s1 && w_uncond_taken[0]);
-    wire slot1_taken    = slot1_uncond || (slot1_is_cond && s1_tage_pred);
-    wire slot1_tgt_nz   = slot1_sel_w1 ? w_raw_tgt_nz[1]   : (w0_is_s1 && w_raw_tgt_nz[0]);
-    wire slot1_tgt_eq   = slot1_sel_w1 ? w_raw_tgt_eq[1]   : (w0_is_s1 && w_raw_tgt_eq[0]);
-    wire slot1_use_ras  = slot1_sel_w1 ? w_raw_use_ras[1]  : (w0_is_s1 && w_raw_use_ras[0]);
-    wire slot1_use_ibp  = slot1_sel_w1 ? w_raw_use_ibp[1]  : (w0_is_s1 && w_raw_use_ibp[0]);
-    wire slot1_use_btb  = slot1_sel_w1 ? w_raw_use_btb[1]  : (w0_is_s1 && w_raw_use_btb[0]);
+    wire slot1_is_cond     = slot1_sel_w1 ? w_is_cond[1]      : (w0_is_s1 && w_is_cond[0]);
+    wire slot1_is_cond_eff = !slot0_uncond && slot1_is_cond; // Slot 0 uncond taken kills Slot 1!
+    wire slot1_uncond      = slot1_sel_w1 ? w_uncond_taken[1] : (w0_is_s1 && w_uncond_taken[0]);
+    wire slot1_taken       = slot1_uncond || (slot1_is_cond && s1_tage_pred);
+    wire slot1_tgt_nz      = slot1_sel_w1 ? w_raw_tgt_nz[1]   : (w0_is_s1 && w_raw_tgt_nz[0]);
+    wire slot1_tgt_eq      = slot1_sel_w1 ? w_raw_tgt_eq[1]   : (w0_is_s1 && w_raw_tgt_eq[0]);
 
-    wire [63:0] slot0_target = slot0_use_ras ? ras_top_val_q :
-                               slot0_use_ibp ? f1_ibp_tgt :
-                               slot0_use_btb ? (slot0_sel_w1 ? f1_btb_way[1].target : f1_btb_way[0].target) :
-                               f1_pc_s1;
-    wire [63:0] slot1_target = slot1_use_ras ? ras_top_val_q :
-                               slot1_use_ibp ? f1_ibp_tgt :
-                               slot1_use_btb ? (slot1_sel_w1 ? f1_btb_way[1].target : f1_btb_way[0].target) :
-                               f1_seq_pc_q;
+    // Precompute 4-bit 1-hot target select & override-disagree for all 4 cases of {s1_tage_pred, s0_tage_pred}
+    // IN PARALLEL with TAGE SRAMs (0% TAGE before final 4:1 mux!) and all 4 cases of {h1, h0} in parallel with eq53!
+    // Pre-mux IBP into per-way effective target so sel_tgt_final & s0/s1_tgt_sel are flat 4-bit 1-hot!
+    wire [1:0] w_valid_s0 = {!f1_btb_way[1].slot_hw[1] && !f1_pc_q[2], !f1_btb_way[0].slot_hw[1] && !f1_pc_q[2]};
+    wire [1:0] w_valid_s1 = { f1_btb_way[1].slot_hw[1],                 f1_btb_way[0].slot_hw[1]};
+    wire [1:0] w_is_ind   = {
+        (f1_btb_way[1].br_type == BR_TYPE_JALR) || (f1_btb_way[1].br_type == BR_TYPE_IND),
+        (f1_btb_way[0].br_type == BR_TYPE_JALR) || (f1_btb_way[0].br_type == BR_TYPE_IND)
+    };
+    wire [63:0] w0_eff_tgt = (w_is_ind[0] && f1_ibp_hit) ? f1_ibp_tgt : f1_btb_way[0].target;
+    wire [63:0] w1_eff_tgt = (w_is_ind[1] && f1_ibp_hit) ? f1_ibp_tgt : f1_btb_way[1].target;
+
+    // Flat 1-hot per-slot predicted target selection (eliminates 3-level serial MUX2 chain on slot0/1_pred_target_o!)
+    wire [1:0] w_use_eff   = w_raw_use_btb | w_raw_use_ibp;
+    wire [1:0] w_use_none  = ~(w_use_eff | w_raw_use_ras);
+    wire [3:0] w0_slot_vec = {w_use_eff[0], 1'b0,         w_raw_use_ras[0], w_use_none[0]};
+    wire [3:0] w1_slot_vec = {1'b0,         w_use_eff[1], w_raw_use_ras[1], w_use_none[1]};
+
+    wire [3:0] s0_sel_01 = w_valid_s0[0] ? w0_slot_vec : 4'b0001;
+    wire [3:0] s0_sel_10 = w_valid_s0[1] ? w1_slot_vec : 4'b0001;
+    wire [3:0] s0_sel_11 = w_valid_s0[1] ? w1_slot_vec : (w_valid_s0[0] ? w0_slot_vec : 4'b0001);
+
+    wire [3:0] s1_sel_01 = w_valid_s1[0] ? w0_slot_vec : 4'b0001;
+    wire [3:0] s1_sel_10 = w_valid_s1[1] ? w1_slot_vec : 4'b0001;
+    wire [3:0] s1_sel_11 = w_valid_s1[1] ? w1_slot_vec : (w_valid_s1[0] ? w0_slot_vec : 4'b0001);
+
+    (* keep *) logic [3:0] s0_tgt_sel, s1_tgt_sel;
+    always_comb begin
+        case ({f1_btb_way_hit[1], f1_btb_way_hit[0]})
+            2'b00: begin s0_tgt_sel = 4'b0001;   s1_tgt_sel = 4'b0001;   end
+            2'b01: begin s0_tgt_sel = s0_sel_01; s1_tgt_sel = s1_sel_01; end
+            2'b10: begin s0_tgt_sel = s0_sel_10; s1_tgt_sel = s1_sel_10; end
+            2'b11: begin s0_tgt_sel = s0_sel_11; s1_tgt_sel = s1_sel_11; end
+        endcase
+    end
+
+    wire [63:0] slot0_target = ({64{s0_tgt_sel[3]}} & w0_eff_tgt)    |
+                               ({64{s0_tgt_sel[2]}} & w1_eff_tgt)    |
+                               ({64{s0_tgt_sel[1]}} & ras_top_val_q) |
+                               ({64{s0_tgt_sel[0]}} & f1_pc_s1);
+    wire [63:0] slot1_target = ({64{s1_tgt_sel[3]}} & w0_eff_tgt)    |
+                               ({64{s1_tgt_sel[2]}} & w1_eff_tgt)    |
+                               ({64{s1_tgt_sel[1]}} & ras_top_val_q) |
+                               ({64{s1_tgt_sel[0]}} & f1_seq_pc_q);
 
     assign slot0_pred_taken_o  = slot0_taken;
     assign slot0_pred_target_o = slot0_target;
@@ -1124,17 +1336,73 @@ module fursoy_s1_bpu
     assign slot1_pred_target_o = slot1_target;
     assign slot1_br_type_o     = slot1_hit ? slot1_entry.br_type : BR_TYPE_COND;
 
-    // Precompute 4-bit 1-hot target select & override-disagree for all 4 cases of {s1_tage_pred, s0_tage_pred}
-    // IN PARALLEL with TAGE SRAMs (0% TAGE before final 4:1 mux!) and all 4 cases of {h1, h0} in parallel with eq53!
-    // Pre-mux IBP into per-way effective target so sel_tgt_final is 4-bit 1-hot {w0_eff, w1_eff, ras, seq}!
-    wire [1:0] w_valid_s0 = {!f1_btb_way[1].slot_hw[1] && !f1_pc_q[2], !f1_btb_way[0].slot_hw[1] && !f1_pc_q[2]};
-    wire [1:0] w_valid_s1 = { f1_btb_way[1].slot_hw[1],                 f1_btb_way[0].slot_hw[1]};
-    wire [1:0] w_is_ind   = {
-        (f1_btb_way[1].br_type == BR_TYPE_JALR) || (f1_btb_way[1].br_type == BR_TYPE_IND),
-        (f1_btb_way[0].br_type == BR_TYPE_JALR) || (f1_btb_way[0].br_type == BR_TYPE_IND)
-    };
-    wire [63:0] w0_eff_tgt = (w_is_ind[0] && f1_ibp_hit) ? f1_ibp_tgt : f1_btb_way[0].target;
-    wire [63:0] w1_eff_tgt = (w_is_ind[1] && f1_ibp_hit) ? f1_ibp_tgt : f1_btb_way[1].target;
+    // Flat 5-bit 1-hot F1 history transition select {SH01, SH00, SH1, SH0, NONE}
+    // Pre-selected over BOTH {h1, h0} (parallel with eq53!) and {s1_tage_pred, s0_tage_pred},
+    // with hist_override folded in and split (* keep *) drivers for ghr_q/csr_q vs f0_csr_q!
+    function automatic logic [4:0] eval_hist_sel_case(input logic t1_p, input logic t0_p);
+        logic [4:0] s01, s10, s11;
+        logic       s0c_01, s1c_01, s0c_10, s1c_10, s0c_11, s0u_11, s1c_11;
+        if (!f1_valid_q || hist_override) return 5'b00001;
+        // {h1, h0} == 2'b01 (way 0 only)
+        s0c_01 = w_valid_s0[0] && w_is_cond[0];
+        s1c_01 = !(w_valid_s0[0] && w_uncond_taken[0]) && w_valid_s1[0] && w_is_cond[0];
+        s01    = s0c_01 ? (t0_p ? 5'b00100 : (s1c_01 ? (t1_p ? 5'b10000 : 5'b01000) : 5'b00010))
+                        : (s1c_01 ? (t1_p ? 5'b00100 : 5'b00010) : 5'b00001);
+        // {h1, h0} == 2'b10 (way 1 only)
+        s0c_10 = w_valid_s0[1] && w_is_cond[1];
+        s1c_10 = !(w_valid_s0[1] && w_uncond_taken[1]) && w_valid_s1[1] && w_is_cond[1];
+        s10    = s0c_10 ? (t0_p ? 5'b00100 : (s1c_10 ? (t1_p ? 5'b10000 : 5'b01000) : 5'b00010))
+                        : (s1c_10 ? (t1_p ? 5'b00100 : 5'b00010) : 5'b00001);
+        // {h1, h0} == 2'b11 (both ways hit; way 1 overrides way 0 on same slot)
+        s0c_11 = w_valid_s0[1] ? w_is_cond[1]      : (w_valid_s0[0] && w_is_cond[0]);
+        s0u_11 = w_valid_s0[1] ? w_uncond_taken[1] : (w_valid_s0[0] && w_uncond_taken[0]);
+        s1c_11 = !s0u_11 && (w_valid_s1[1] ? w_is_cond[1] : (w_valid_s1[0] && w_is_cond[0]));
+        s11    = s0c_11 ? (t0_p ? 5'b00100 : (s1c_11 ? (t1_p ? 5'b10000 : 5'b01000) : 5'b00010))
+                        : (s1c_11 ? (t1_p ? 5'b00100 : 5'b00010) : 5'b00001);
+        case ({f1_btb_way_hit[1], f1_btb_way_hit[0]})
+            2'b00: return 5'b00001;
+            2'b01: return s01;
+            2'b10: return s10;
+            2'b11: return s11;
+        endcase
+    endfunction
+
+    (* keep *) logic [4:0] hs_t00, hs_t01, hs_t10, hs_t11;
+    (* keep *) logic [4:0] f1_hist_sel_g, f1_hist_sel_c, f1_hist_sel_f0;
+    always_comb begin
+        logic [4:0] sel;
+        hs_t00 = eval_hist_sel_case(1'b0, 1'b0);
+        hs_t01 = eval_hist_sel_case(1'b0, 1'b1);
+        hs_t10 = eval_hist_sel_case(1'b1, 1'b0);
+        hs_t11 = eval_hist_sel_case(1'b1, 1'b1);
+        case ({s1_tage_pred, s0_tage_pred})
+            2'b00: sel = hs_t00;
+            2'b01: sel = hs_t01;
+            2'b10: sel = hs_t10;
+            2'b11: sel = hs_t11;
+        endcase
+        f1_hist_sel_g  = sel;
+        f1_hist_sel_c  = sel;
+        f1_hist_sel_f0 = sel;
+    end
+
+    wire ghr_t f1_next_ghr = ({108{f1_hist_sel_g[4]}} & ghr_q_sh01) |
+                             ({108{f1_hist_sel_g[3]}} & ghr_q_sh00) |
+                             ({108{f1_hist_sel_g[2]}} & ghr_q_sh1)  |
+                             ({108{f1_hist_sel_g[1]}} & ghr_q_sh0)  |
+                             ({108{f1_hist_sel_g[0]}} & hist_base_ghr);
+    wire tage_csr_bundle_t f1_next_csr = tage_csr_bundle_t'(
+                             ({106{f1_hist_sel_c[4]}} & 106'(csr_q_sh01)) |
+                             ({106{f1_hist_sel_c[3]}} & 106'(csr_q_sh00)) |
+                             ({106{f1_hist_sel_c[2]}} & 106'(csr_q_sh1))  |
+                             ({106{f1_hist_sel_c[1]}} & 106'(csr_q_sh0))  |
+                             ({106{f1_hist_sel_c[0]}} & 106'(hist_base_csr)));
+    wire tage_csr_bundle_t f0_next_csr = tage_csr_bundle_t'(
+                             ({106{f1_hist_sel_f0[4]}} & 106'(f0_c_sh01)) |
+                             ({106{f1_hist_sel_f0[3]}} & 106'(f0_c_sh00)) |
+                             ({106{f1_hist_sel_f0[2]}} & 106'(f0_c_sh1))  |
+                             ({106{f1_hist_sel_f0[1]}} & 106'(f0_c_sh0))  |
+                             ({106{f1_hist_sel_f0[0]}} & 106'(f0_c_base)));
 
     wire [3:0] w0_sel_vec = {!w_raw_use_ras[0], 1'b0,              w_raw_use_ras[0], 1'b0};
     wire [3:0] w1_sel_vec = {1'b0,              !w_raw_use_ras[1], w_raw_use_ras[1], 1'b0};
@@ -1548,6 +1816,7 @@ module fursoy_s1_bpu
         if (rst_i) begin
             ghr_q               <= '0;
             csr_q               <= '0;
+            f0_csr_q            <= '0;
             arch_ghr_q          <= '0;
             arch_csr_q          <= '0;
             arch_ras_tos_q      <= 4'd0;
@@ -1566,6 +1835,9 @@ module fursoy_s1_bpu
             ubtb_valid_q        <= '0;
             ubtb_plru_q         <= '0;
             ubtb_wb_valid_q     <= 1'b0;
+            nt_hint_valid_q     <= '0;
+            nt_wb_valid_q       <= 1'b0;
+            last_s0_cond_valid_q <= 1'b0;
             btb_valid_q         <= '0;
             btb_plru_q          <= '0;
             ibp_valid_q         <= '0;
@@ -1633,23 +1905,21 @@ module fursoy_s1_bpu
             end
 
             // D. GHR, CSR & Linked-Node RAS Control
+            // Flat 1-hot history register capture (flush/recover/early_jal pre-folded into f1_hist_sel!)
+            ghr_q                <= f1_next_ghr;
+            csr_q                <= f1_next_csr;
+            f0_csr_q             <= f0_next_csr;
             ras_wb_valid_q       <= 1'b0;
             ras_chkpt_wb_valid_q <= 1'b0;
             ras_top_val_q        <= ras_next_top_flat;
             ras_cur_prev_q       <= ras_next_prev_flat;
             if (flush_valid_i) begin
-                ghr_q            <= next_arch_ghr;
-                csr_q            <= next_arch_csr;
                 ras_cur_node_q   <= {1'b0, next_arch_ras_tos};
                 ras_cur_depth_q  <= next_arch_ras_depth;
                 ras_node_alloc_q <= 5'd16;
                 ras_cur_id_q     <= '0;
                 ras_alloc_id_q   <= RAS_CHKPT_IDX_W'(1);
             end else if (recover_valid_i) begin
-                ghr_q           <= {chkpt_ghr_table[recover_chkpt_id_i][106:0], recover_actual_taken_i};
-                csr_q           <= update_csr_bundle(chkpt_csr_table[recover_chkpt_id_i],
-                                                     recover_actual_taken_i,
-                                                     chkpt_ghr_table[recover_chkpt_id_i]);
                 ras_cur_node_q  <= chkpt_ras_meta_q[recover_chkpt_id_i].node_idx;
                 ras_cur_depth_q <= chkpt_ras_meta_q[recover_chkpt_id_i].depth;
                 ras_cur_id_q    <= '0;
@@ -1657,48 +1927,49 @@ module fursoy_s1_bpu
             end else if (early_jal_valid_i) begin
                 ras_ptr_chkpt_t ej_meta;
                 ej_meta = read_ras_chkpt(early_jal_restore_ras_id_i);
-                ghr_q           <= early_jal_restore_ghr_i;
-                csr_q           <= early_jal_restore_csr_i;
                 ras_cur_node_q  <= ej_meta.node_idx;
                 ras_cur_depth_q <= ej_meta.depth;
                 ras_cur_id_q    <= early_jal_restore_ras_id_i;
                 ras_alloc_id_q  <= next_ras_alloc_id(early_jal_restore_ras_id_i);
-            end else if (f1_valid_q) begin
-                // Speculative (s0_tage_pred, s1_tage_pred) GHR/CSR pre-muxing (0% TAGE before final MUX2s!)
-                ghr_t             g_00, g_01, g_10, g_11;
-                tage_csr_bundle_t c_00, c_01, c_10, c_11;
-                g_00 = slot0_is_cond ? (slot1_is_cond ? {ghr_q_sh0[106:0], 1'b0} : ghr_q_sh0)
-                                     : (slot1_is_cond ? ghr_q_sh0 : ghr_q);
-                g_01 = slot0_is_cond ? (slot1_is_cond ? {ghr_q_sh0[106:0], 1'b1} : ghr_q_sh0)
-                                     : (slot1_is_cond ? {ghr_q[106:0], 1'b1} : ghr_q);
-                g_10 = slot0_is_cond ? {ghr_q[106:0], 1'b1}
-                                     : (slot1_is_cond ? ghr_q_sh0 : ghr_q);
-                g_11 = slot0_is_cond ? {ghr_q[106:0], 1'b1}
-                                     : (slot1_is_cond ? {ghr_q[106:0], 1'b1} : ghr_q);
-
-                c_00 = slot0_is_cond ? (slot1_is_cond ? csr_q_sh00 : csr_q_sh0)
-                                     : (slot1_is_cond ? csr_q_sh0 : csr_q);
-                c_01 = slot0_is_cond ? (slot1_is_cond ? csr_q_sh01 : csr_q_sh0)
-                                     : (slot1_is_cond ? csr_q_sh1 : csr_q);
-                c_10 = slot0_is_cond ? csr_q_sh1
-                                     : (slot1_is_cond ? csr_q_sh0 : csr_q);
-                c_11 = slot0_is_cond ? csr_q_sh1
-                                     : (slot1_is_cond ? csr_q_sh1 : csr_q);
-
-                ghr_q <= s0_tage_pred ? (s1_tage_pred ? g_11 : g_10) : (s1_tage_pred ? g_01 : g_00);
-                csr_q <= s0_tage_pred ? (s1_tage_pred ? c_11 : c_10) : (s1_tage_pred ? c_01 : c_00);
-
-                if (spec_ras_mutated) begin
-                    if (spec_ras_alloc_node) begin
-                        ras_node_alloc_q <= ras_node_alloc_q + 5'd1;
-                        ras_wb_valid_q   <= 1'b1;
-                    end
-                    ras_chkpt_wb_valid_q <= 1'b1;
-                    ras_cur_node_q  <= spec_ras_next_node;
-                    ras_cur_depth_q <= spec_ras_next_depth;
-                    ras_cur_id_q    <= ras_alloc_id_q;
-                    ras_alloc_id_q  <= next_ras_alloc_id(ras_alloc_id_q);
+            end else if (f1_valid_q && spec_ras_mutated) begin
+                if (spec_ras_alloc_node) begin
+                    ras_node_alloc_q <= ras_node_alloc_q + 5'd1;
+                    ras_wb_valid_q   <= 1'b1;
                 end
+                ras_chkpt_wb_valid_q <= 1'b1;
+                ras_cur_node_q  <= spec_ras_next_node;
+                ras_cur_depth_q <= spec_ras_next_depth;
+                ras_cur_id_q    <= ras_alloc_id_q;
+                ras_alloc_id_q  <= next_ras_alloc_id(ras_alloc_id_q);
+            end
+
+            // E2. Flop Conditional-Branch Hint Table Valid Maintenance (single shared write port!)
+            begin
+                logic       nt_tr_en;
+                logic [5:0] nt_wr_set;
+                logic       nt_wr_v;
+                nt_tr_en  = tr_s1_valid_q && tr_s1_taken_q && (tr_s1_br_type_q == BR_TYPE_COND);
+                nt_wr_set = nt_wb_valid_q ? nt_wb_set_q       : tr_s1_pc_q[8:3];
+                nt_wr_v   = nt_wb_valid_q ? nt_wb_set_valid_q : 1'b1;
+                if (nt_wb_valid_q || nt_tr_en) begin
+                    nt_hint_valid_q[nt_wr_set] <= nt_wr_v;
+                end
+            end
+            begin
+                logic f1_nt_exp_s0, f1_nt_exp_s1, f1_nt_exp_v, f1_nt_mismatch;
+                f1_nt_exp_s0   = f1_pc_q[2] ? (f1_nt_hit_q ? f1_nt_s0_q : 1'b0) : slot0_is_cond;
+                f1_nt_exp_s1   = slot1_is_cond_eff;
+                f1_nt_exp_v    = f1_nt_exp_s0 || f1_nt_exp_s1;
+                f1_nt_mismatch = (f1_nt_hit_q != f1_nt_exp_v) ||
+                                 (f1_nt_hit_q && ((f1_nt_s0_q != f1_nt_exp_s0) || (f1_nt_s1_q != f1_nt_exp_s1)));
+                nt_wb_valid_q <= f1_valid_q && f1_nt_mismatch;
+            end
+
+            // E3. Same-8B Dual-Slot Commit Pairing Valid Control
+            if (flush_valid_i) begin
+                last_s0_cond_valid_q <= 1'b0;
+            end else if (train_valid_i) begin
+                last_s0_cond_valid_q <= !train_pc_i[2] && (train_br_type_i == BR_TYPE_COND) && !train_actual_taken_i;
             end
 
             // E. Flop uBTB Valid/PLRU Maintenance via 1-Entry Write Buffer (0 SRAM launch to ubtb_data_q!)
@@ -1818,7 +2089,7 @@ module fursoy_s1_bpu
             logic [15:0]     f0_ibp_tag_c;
             tr2_w0       = btb_sram_entry_t'(tr_s2_btb_wdata_q[127:0]);
             tr2_w1       = btb_sram_entry_t'(tr_s2_btb_wdata_q[255:128]);
-            f0_ibp_tag_c = calc_ibp_tag({fetch_pc_i[63:3], 3'b000}, csr_q);
+            f0_ibp_tag_c = calc_ibp_tag({fetch_pc_i[63:3], 3'b000}, f0_csr_q);
 
             f1_pc_q             <= fetch_pc_i;
             f1_seq_pc_q         <= f0_seq_pc_fast;
@@ -1827,7 +2098,10 @@ module fursoy_s1_bpu
             f1_ubtb_slot_q      <= ubtb_pred_slot;
             f1_ubtb_hit_q       <= ubtb_hit_s0 || ubtb_hit_s1;
             f1_ubtb_way_q       <= ubtb_pred_way;
-            f1_tage_csr_q       <= csr_q;
+            f1_nt_hit_q         <= f0_nt_hit;
+            f1_nt_s0_q          <= f0_nt_s0;
+            f1_nt_s1_q          <= f0_nt_s1;
+            f1_tage_csr_q       <= f0_csr_q;
             f1_ibp_idx_q        <= f0_ibp_idx;
             f1_btb_valid_q      <= (tr_s2_btb_wen_q && (tr_s2_btb_set_q == f0_btb_set))
                                  ? (btb_valid_q[f0_btb_set] | tr_s2_btb_wmask_q)
@@ -1925,6 +2199,45 @@ module fursoy_s1_bpu
                 ubtb_data_q[u_set][u_way].slot_hw <= {1'b0, tr_s1_pc_q[2], 1'b0};
                 ubtb_data_q[u_set][u_way].is_rvc  <= 1'b0;
             end
+        end
+
+        // Conditional-Branch Hint Table Write Buffer Capture & Single-Port Cold Payload Maintenance
+        begin
+            logic f1_nt_exp_s0, f1_nt_exp_s1;
+            f1_nt_exp_s0      = f1_pc_q[2] ? (f1_nt_hit_q ? f1_nt_s0_q : 1'b0) : slot0_is_cond;
+            f1_nt_exp_s1      = slot1_is_cond_eff;
+            nt_wb_set_valid_q <= f1_nt_exp_s0 || f1_nt_exp_s1;
+            nt_wb_set_q       <= f1_pc_q[8:3];
+            nt_wb_tag_q       <= f1_pc_q[18:9];
+            nt_wb_s0_q        <= f1_nt_exp_s0;
+            nt_wb_s1_q        <= f1_nt_exp_s1;
+        end
+        if (!rst_i) begin
+            logic                     nt_tr_en, nt_wr_en, t_same;
+            logic [5:0]               t_set, nt_wr_set;
+            logic [NT_HINT_TAG_W-1:0] t_tag, nt_wr_tag;
+            logic                     nt_wr_s0, nt_wr_s1;
+            nt_tr_en  = tr_s1_valid_q && tr_s1_taken_q && (tr_s1_br_type_q == BR_TYPE_COND);
+            t_set     = tr_s1_pc_q[8:3];
+            t_tag     = tr_s1_pc_q[18:9];
+            t_same    = nt_hint_valid_q[t_set] && (nt_hint_tag_q[t_set] == t_tag);
+            nt_wr_en  = (nt_wb_valid_q && nt_wb_set_valid_q) || (!nt_wb_valid_q && nt_tr_en);
+            nt_wr_set = nt_wb_valid_q ? nt_wb_set_q : t_set;
+            nt_wr_tag = nt_wb_valid_q ? nt_wb_tag_q : t_tag;
+            nt_wr_s0  = nt_wb_valid_q ? nt_wb_s0_q  : ((!tr_s1_pc_q[2]) ? 1'b1 : (t_same ? nt_hint_s0_q[t_set] : 1'b0));
+            nt_wr_s1  = nt_wb_valid_q ? nt_wb_s1_q  : (( tr_s1_pc_q[2]) ? 1'b1 : (t_same ? nt_hint_s1_q[t_set] : 1'b0));
+            if (nt_wr_en) begin
+                nt_hint_tag_q[nt_wr_set] <= nt_wr_tag;
+                nt_hint_s0_q[nt_wr_set]  <= nt_wr_s0;
+                nt_hint_s1_q[nt_wr_set]  <= nt_wr_s1;
+            end
+        end
+
+        // Same-8B Dual-Slot Commit Pairing Payload Capture
+        if (train_valid_i && !train_pc_i[2] && (train_br_type_i == BR_TYPE_COND) && !train_actual_taken_i) begin
+            last_s0_cond_blk_q <= train_pc_i[63:3];
+            last_s0_cond_ghr_q <= train_ghr_i;
+            last_s0_cond_csr_q <= tr0_csr_raw;
         end
 
         // Stage T0 -> T1a Data Payloads
