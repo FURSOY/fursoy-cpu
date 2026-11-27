@@ -371,11 +371,21 @@ public:
         if (sig_end <= sig_begin) return;
         uint64_t first_line = sig_begin >> 6;
         uint64_t last_line  = (sig_end - 1) >> 6;
+        // S3A-M2b: 1-cycle synchronous L1D Tag/Data SRAM uses registered snoop_req -> snoop_rsp handshake
+        dut->snoop_rsp_ready_i = 1;
         for (uint64_t la = first_line; la <= last_line; la++) {
             dut->snoop_req_valid_i = 1;
             dut->snoop_req_addr_i  = (la << 6) & 0x00FFFFFFFFFFFFFFULL;
             dut->snoop_req_type_i  = 2; // SNOOP_GETS (non-destructive dirty readout)
             dut->eval();
+            for (int w = 0; w < 64 && !dut->snoop_req_ready_o; w++) {
+                step_cycle(0);
+            }
+            step_cycle(0); // Accept into S0 (launches sync Tag+Data SRAM read)
+            dut->snoop_req_valid_i = 0;
+            for (int w = 0; w < 16 && !dut->snoop_rsp_valid_o; w++) {
+                step_cycle(0);
+            }
             if (dut->snoop_rsp_valid_o && dut->snoop_rsp_has_data_o) {
                 auto it = mem.find(la);
                 if (it == mem.end()) {

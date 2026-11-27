@@ -225,9 +225,11 @@ struct DutHarness {
         dut.l1d_load0_req_ready_i = 1;
         dut.l1d_load0_rsp_valid_i = 0; dut.l1d_load0_rsp_lq_idx_i = 0;
         dut.l1d_load0_rsp_hit_i = 0; dut.l1d_load0_rsp_data_i = 0; dut.l1d_load0_rsp_mshr_id_i = 0;
+        dut.l1d_load0_rsp_is_amo_i = 0; dut.l1d_load0_rsp_snoop_killed_i = 0; dut.l1d_load0_rsp_retry_i = 0;
         dut.l1d_load1_req_ready_i = 1;
         dut.l1d_load1_rsp_valid_i = 0; dut.l1d_load1_rsp_lq_idx_i = 0;
         dut.l1d_load1_rsp_hit_i = 0; dut.l1d_load1_rsp_data_i = 0; dut.l1d_load1_rsp_mshr_id_i = 0;
+        dut.l1d_load1_rsp_snoop_killed_i = 0; dut.l1d_load1_rsp_retry_i = 0;
 
         dut.mshr_refill_valid_i = 0; dut.mshr_refill_lq_idx_i = 0;
         dut.mshr_refill_pnew_i = 0; dut.mshr_refill_rob_idx_i = 0;
@@ -508,6 +510,7 @@ void test_directed_slf_and_wraparound() {
             h.dut.l1d_load1_rsp_lq_idx_i = h.dut.l1d_load1_req_lq_idx_o;
             h.dut.l1d_load1_rsp_data_i = format_load_from_dw(dw, h.dut.l1d_load1_req_pa_o, h.dut.l1d_load1_req_size_o, h.dut.l1d_load1_req_sign_ext_o);
         }
+        h.eval(); // Re-eval so S3A-M2b [P1-1] M2->p2/p3 direct WB bypass is observable before posedge!
         // Check completions
         auto check_comp = [&](bool v, uint8_t ridx, uint64_t data) {
             if (!v) return;
@@ -564,6 +567,7 @@ void test_directed_slf_and_wraparound() {
             h.dut.l1d_load1_rsp_lq_idx_i = h.dut.l1d_load1_req_lq_idx_o;
             h.dut.l1d_load1_rsp_data_i = format_load_from_dw(dw, h.dut.l1d_load1_req_pa_o, h.dut.l1d_load1_req_size_o, h.dut.l1d_load1_req_sign_ext_o);
         }
+        h.eval();
         if (h.dut.comp_valid_o && h.dut.comp_rob_idx_o == l1_rob) { l1_got_comp = true; l1_val = h.dut.wb_data_o; }
         if (h.dut.p3_comp_valid_o && h.dut.p3_comp_rob_idx_o == l1_rob) { l1_got_comp = true; l1_val = h.dut.p3_wb_data_o; }
         h.tick();
@@ -781,6 +785,7 @@ void test_directed_lr_sc() {
                 h.dut.l1d_load0_rsp_lq_idx_i = h.dut.l1d_load0_req_lq_idx_o;
                 h.dut.l1d_load0_rsp_data_i = mem_val;
             }
+            h.eval();
             if (h.dut.comp_valid_o && h.dut.comp_rob_idx_o == 0) { sc_done = true; sc_res = h.dut.wb_data_o; }
             if (h.dut.comp_valid_o && h.dut.comp_rob_idx_o == 1) { ld_done = true; ld_res = h.dut.wb_data_o; }
             if (h.dut.p3_comp_valid_o && h.dut.p3_comp_rob_idx_o == 1) { ld_done = true; ld_res = h.dut.p3_wb_data_o; }
@@ -834,6 +839,7 @@ void test_directed_lr_sc() {
                 h.dut.l1d_load0_rsp_lq_idx_i = h.dut.l1d_load0_req_lq_idx_o;
                 h.dut.l1d_load0_rsp_data_i = 0x123456789ABCDEF0ULL;
             }
+            h.eval();
             if (h.dut.comp_valid_o && h.dut.comp_rob_idx_o == 0) {
                 assert(h.dut.wb_data_o == 0x123456789ABCDEF0ULL);
                 lr_done = true;
@@ -961,26 +967,28 @@ void test_directed_amo_all18() {
             h.dut.agu_va_i = pa; h.dut.agu_byte_mask_i = bmask; h.dut.dtlb_hit_i = 1; h.dut.dtlb_pa_i = pa;
             h.tick();
 
-            // Service AMO L1D read (hit or miss+MSHR refill) and verify completion old_val
+            // Service AMO L1D read (S3A-M2b M1->M2 1-cycle sync-SRAM response with is_amo=1)
             bool amo_comp = false;
+            bool amo_m2_pend = false;
             bool wait_mshr = false;
             int  mshr_cnt = 0;
             uint64_t got_old = 0;
-            for (int cyc = 0; cyc < 20; cyc++) {
+            for (int cyc = 0; cyc < 25; cyc++) {
                 h.clear_inputs();
                 h.dut.rob_head_i = rob; h.dut.rob_head_next_i = (rob + 1) & 0x7F;
-                h.eval();
-                if (h.dut.l1d_load0_req_valid_o && h.dut.l1d_load0_req_is_amo_o) {
-                    h.dut.l1d_load0_rsp_valid_i = 1;
+                if (amo_m2_pend) {
+                    h.dut.l1d_load0_rsp_valid_i  = 1;
+                    h.dut.l1d_load0_rsp_is_amo_i = 1;
                     h.dut.l1d_load0_rsp_lq_idx_i = 0;
                     if (!miss_path) {
-                        h.dut.l1d_load0_rsp_hit_i = 1;
+                        h.dut.l1d_load0_rsp_hit_i  = 1;
                         h.dut.l1d_load0_rsp_data_i = tc.old_v;
                     } else {
                         h.dut.l1d_load0_rsp_hit_i = 0;
                         wait_mshr = true;
-                        mshr_cnt = 2;
+                        mshr_cnt  = 2;
                     }
+                    amo_m2_pend = false;
                 } else if (wait_mshr) {
                     mshr_cnt--;
                     if (mshr_cnt == 0) {
@@ -988,6 +996,10 @@ void test_directed_amo_all18() {
                         h.dut.mshr_refill_data_i = tc.old_v;
                         wait_mshr = false;
                     }
+                }
+                h.eval();
+                if (h.dut.l1d_load0_req_valid_o && h.dut.l1d_load0_req_is_amo_o) {
+                    amo_m2_pend = true;
                 }
                 if (h.dut.comp_valid_o && h.dut.comp_rob_idx_o == rob) {
                     amo_comp = true;
@@ -1195,6 +1207,14 @@ void run_random_torture(uint32_t seed, int target_retired) {
     uint8_t rob_tail = 0;
     uint32_t rob_count = 0;
 
+    struct PendingM2 {
+        bool     valid = false;
+        uint8_t  lq_idx = 0;
+        bool     hit = false;
+        uint64_t data = 0;
+        bool     is_amo = false;
+    };
+    PendingM2 m2_l0{}, m2_l1{};
     std::vector<PendingMshr> mshrs;
     std::vector<PendingTrt>  trts;
     std::map<uint8_t, uint64_t> pending_wb; // prs2 -> data
@@ -1371,19 +1391,39 @@ void run_random_torture(uint32_t seed, int target_retired) {
             }
         }
 
+        // 4. Service L1D M1->M2 1-cycle responses (including AMO is_amo=1) and MSHR refills
+        if (m2_l0.valid) {
+            h.dut.l1d_load0_rsp_valid_i  = 1;
+            h.dut.l1d_load0_rsp_lq_idx_i = m2_l0.lq_idx;
+            h.dut.l1d_load0_rsp_hit_i    = m2_l0.hit ? 1 : 0;
+            h.dut.l1d_load0_rsp_data_i   = m2_l0.data;
+            h.dut.l1d_load0_rsp_is_amo_i = m2_l0.is_amo ? 1 : 0;
+            m2_l0.valid = false;
+        }
+        if (m2_l1.valid) {
+            h.dut.l1d_load1_rsp_valid_i  = 1;
+            h.dut.l1d_load1_rsp_lq_idx_i = m2_l1.lq_idx;
+            h.dut.l1d_load1_rsp_hit_i    = m2_l1.hit ? 1 : 0;
+            h.dut.l1d_load1_rsp_data_i   = m2_l1.data;
+            m2_l1.valid = false;
+        }
+        h.eval();
+
         if (h.dut.l1d_load0_req_valid_o) {
             uint64_t dw = read_mem_dw(l1d_mem, h.dut.l1d_load0_req_pa_o);
             uint64_t fmt = format_load_from_dw(dw, h.dut.l1d_load0_req_pa_o,
                                                h.dut.l1d_load0_req_size_o, h.dut.l1d_load0_req_sign_ext_o);
             bool do_miss = ((rng() % 5) == 0);
-            h.dut.l1d_load0_rsp_valid_i = 1;
-            h.dut.l1d_load0_rsp_lq_idx_i = h.dut.l1d_load0_req_lq_idx_o;
+            m2_l0.valid  = true;
+            m2_l0.lq_idx = h.dut.l1d_load0_req_lq_idx_o;
+            m2_l0.is_amo = (h.dut.l1d_load0_req_is_amo_o != 0);
             if (!do_miss) {
-                h.dut.l1d_load0_rsp_hit_i = 1;
-                h.dut.l1d_load0_rsp_data_i = fmt;
+                m2_l0.hit  = true;
+                m2_l0.data = fmt;
             } else {
-                h.dut.l1d_load0_rsp_hit_i = 0;
-                mshrs.push_back({1 + static_cast<int>(rng() % 4),
+                m2_l0.hit  = false;
+                m2_l0.data = 0;
+                mshrs.push_back({2 + static_cast<int>(rng() % 4),
                                  h.dut.l1d_load0_req_lq_idx_o,
                                  h.dut.l1d_load0_req_rob_idx_o,
                                  h.dut.l1d_load0_req_rob_epoch_o,
@@ -1396,14 +1436,16 @@ void run_random_torture(uint32_t seed, int target_retired) {
             uint64_t fmt = format_load_from_dw(dw, h.dut.l1d_load1_req_pa_o,
                                                h.dut.l1d_load1_req_size_o, h.dut.l1d_load1_req_sign_ext_o);
             bool do_miss = ((rng() % 5) == 0);
-            h.dut.l1d_load1_rsp_valid_i = 1;
-            h.dut.l1d_load1_rsp_lq_idx_i = h.dut.l1d_load1_req_lq_idx_o;
+            m2_l1.valid  = true;
+            m2_l1.lq_idx = h.dut.l1d_load1_req_lq_idx_o;
+            m2_l1.is_amo = false;
             if (!do_miss) {
-                h.dut.l1d_load1_rsp_hit_i = 1;
-                h.dut.l1d_load1_rsp_data_i = fmt;
+                m2_l1.hit  = true;
+                m2_l1.data = fmt;
             } else {
-                h.dut.l1d_load1_rsp_hit_i = 0;
-                mshrs.push_back({1 + static_cast<int>(rng() % 4),
+                m2_l1.hit  = false;
+                m2_l1.data = 0;
+                mshrs.push_back({2 + static_cast<int>(rng() % 4),
                                  h.dut.l1d_load1_req_lq_idx_o,
                                  h.dut.l1d_load1_req_rob_idx_o,
                                  h.dut.l1d_load1_req_rob_epoch_o,

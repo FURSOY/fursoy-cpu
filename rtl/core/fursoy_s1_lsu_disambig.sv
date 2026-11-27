@@ -32,6 +32,7 @@ module fursoy_s1_lsu_disambig
     input  logic [LQ_DEPTH-1:0]          lq_wb_done_i,
     input  logic [LQ_DEPTH-1:0]          lq_forwarded_i,
     input  logic [LQ_DEPTH-1:0]          lq_issued_i,
+    input  logic [LQ_DEPTH-1:0]          lq_in_l1d_m2_i,
     input  logic [LQ_DEPTH-1:0]          lq_is_spec_i,
     input  logic [LQ_DEPTH-1:0]          lq_violated_i,
     input  logic [LQ_DEPTH-1:0]          lq_is_mmio_i,
@@ -60,9 +61,12 @@ module fursoy_s1_lsu_disambig
     input  logic                         l1d_load0_rsp_valid_i,
     input  logic                         l1d_load0_rsp_hit_i,
     input  lq_idx_t                      l1d_load0_rsp_lq_idx_i,
+    input  logic                         l1d_load0_rsp_is_amo_i,
+    input  logic                         l1d_load0_rsp_snoop_killed_i,
     input  logic                         l1d_load1_rsp_valid_i,
     input  logic                         l1d_load1_rsp_hit_i,
     input  lq_idx_t                      l1d_load1_rsp_lq_idx_i,
+    input  logic                         l1d_load1_rsp_snoop_killed_i,
     input  logic                         mshr_refill_valid_i,
     input  lq_idx_t                      mshr_refill_lq_idx_i,
 
@@ -234,7 +238,7 @@ module fursoy_s1_lsu_disambig
                        (snoop_s0_inv_valid_i  && (lq_pa[l][55:6] == snoop_s0_line_addr_i));
             lq_snoop_pa_hit[l] = lq_valid_i[l] && lq_pa_valid_i[l] && hit_line;
             snoop_lq_match[l]  = lq_snoop_pa_hit[l] &&
-                                 (lq_completed_i[l] || lq_wb_done_i[l] || lq_forwarded_i[l]);
+                                 (lq_completed_i[l] || lq_wb_done_i[l] || lq_forwarded_i[l] || lq_in_l1d_m2_i[l]);
         end
 
         snoop_match_found_o    = |snoop_lq_match;
@@ -250,12 +254,17 @@ module fursoy_s1_lsu_disambig
     always_comb begin
         for (int l = 0; l < LQ_DEPTH; l++) begin
             logic l_in_flight_rsp;
+            logic l_m2_snoop_killed;
+            l_m2_snoop_killed = lq_valid_i[l] && lq_pa_valid_i[l] && (
+                (l1d_load0_rsp_valid_i && !l1d_load0_rsp_is_amo_i && l1d_load0_rsp_snoop_killed_i && (l1d_load0_rsp_lq_idx_i == lq_idx_t'(l))) ||
+                (l1d_load1_rsp_valid_i && l1d_load1_rsp_snoop_killed_i && (l1d_load1_rsp_lq_idx_i == lq_idx_t'(l)))
+            );
             l_in_flight_rsp = SMP_COHERENCE_EN && (
-                (l1d_load0_rsp_valid_i && l1d_load0_rsp_hit_i && (l1d_load0_rsp_lq_idx_i == lq_idx_t'(l))) ||
+                (l1d_load0_rsp_valid_i && !l1d_load0_rsp_is_amo_i && l1d_load0_rsp_hit_i && (l1d_load0_rsp_lq_idx_i == lq_idx_t'(l))) ||
                 (l1d_load1_rsp_valid_i && l1d_load1_rsp_hit_i && (l1d_load1_rsp_lq_idx_i == lq_idx_t'(l))) ||
                 (mshr_refill_valid_i   && (mshr_refill_lq_idx_i == lq_idx_t'(l)))
             );
-            snoop_inflight_match[l] = lq_snoop_pa_hit[l] && l_in_flight_rsp;
+            snoop_inflight_match[l] = (lq_snoop_pa_hit[l] && l_in_flight_rsp) || l_m2_snoop_killed;
         end
 
         snoop_inflight_viol_found_o = |snoop_inflight_match;

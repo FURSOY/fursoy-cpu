@@ -130,7 +130,7 @@ module fursoy_s1_sq_ctrl
     input  logic              sc_acq_ok_i,
     input  logic              sc_local_res_ok_i,
     input  logic              sc_drain_mark_head_i,
-    input  logic [1:0]        amo_state_i,         // 0=IDLE, 1=WAIT_REFILL, 2=READY_COMP, 3=COMPUTE
+    input  logic [2:0]        amo_state_i,         // 0=IDLE, 1=WAIT_HIT, 2=WAIT_REFILL, 3=READY_COMP, 4=COMPUTE
     input  logic [63:0]       amo_old_val_i,
     input  logic              res_valid_i,
     input  logic [55:0]       res_pa_i,
@@ -224,9 +224,9 @@ module fursoy_s1_sq_ctrl
     output logic                store_sc_ok_o
 );
 
-    localparam logic [1:0] SC_ST_IDLE       = 2'd0;
-    localparam logic [1:0] SC_ST_READY_COMP = 2'd2;
-    localparam logic [1:0] AMO_ST_READY_COMP= 2'd2;
+    localparam logic [1:0] SC_ST_IDLE        = 2'd0;
+    localparam logic [1:0] SC_ST_READY_COMP  = 2'd2;
+    localparam logic [2:0] AMO_ST_READY_COMP = 3'd3;
 
     // -------------------------------------------------------------------------
     // Parallel Bit-Manipulation Helpers

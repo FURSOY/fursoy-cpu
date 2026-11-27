@@ -305,8 +305,10 @@ module fursoy_s1_backend
     input  logic              snoop_rsp_ready_i,
     output logic              snoop_rsp_ack_only_o,
 
-    // Hardware PTW Coherent Dirty-Line Snoop (Read-Only, Non-Destructive)
+    // Hardware PTW Coherent Dirty-Line Snoop (1-Cycle Sync-SRAM Handshake)
+    input  logic              ptw_snoop_req_valid_i,
     input  logic [55:0]       ptw_snoop_pa_i,
+    output logic              ptw_snoop_rsp_valid_o,
     output logic              ptw_snoop_dirty_hit_o,
     output logic [63:0]       ptw_snoop_data_o,
 
@@ -1502,7 +1504,9 @@ module fursoy_s1_backend
         .snoop_rsp_ready_i       (snoop_rsp_ready_i),
         .snoop_rsp_ack_only_o    (snoop_rsp_ack_only_o),
 
+        .ptw_snoop_req_valid_i   (ptw_snoop_req_valid_i),
         .ptw_snoop_pa_i          (ptw_snoop_pa_i),
+        .ptw_snoop_rsp_valid_o   (ptw_snoop_rsp_valid_o),
         .ptw_snoop_dirty_hit_o   (ptw_snoop_dirty_hit_o),
         .ptw_snoop_data_o        (ptw_snoop_data_o),
 

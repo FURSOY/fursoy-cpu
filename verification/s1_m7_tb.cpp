@@ -722,15 +722,16 @@ void test_core_m7_snoop_clean_inv(M7TB& tb) {
     tb.dut->snoop_req_valid_i = 1;
     tb.dut->snoop_req_addr_i  = test_addr;
     tb.dut->snoop_req_type_i  = 0b01; // SNOOP_INV
-
     tb.dut->eval();
+    for (int w = 0; w < 64 && !tb.dut->snoop_req_ready_o; w++) tb.step();
+    tb.step();
+    tb.dut->snoop_req_valid_i = 0;
+    for (int w = 0; w < 16 && !tb.dut->snoop_rsp_valid_o; w++) tb.step();
 
     assert(tb.dut->snoop_rsp_valid_o == 1 && "PROP_M7_31: snoop_rsp_valid_o must assert!");
     assert(tb.dut->snoop_rsp_was_dirty_o == 0 && "PROP_M7_31: Clean line must not report dirty!");
     assert(tb.dut->snoop_rsp_has_data_o == 0 && "PROP_M7_31: SNOOP_INV must not return data!");
 
-    tb.step();
-    tb.dut->snoop_req_valid_i = 0;
     tb.step();
 
     // Loop will finish and second load will execute; it must miss and trigger bus_rd_req_valid_o
@@ -774,8 +775,11 @@ void test_core_m7_snoop_read_dirty(M7TB& tb) {
     tb.dut->snoop_req_valid_i = 1;
     tb.dut->snoop_req_addr_i  = test_addr;
     tb.dut->snoop_req_type_i  = 0b10; // SNOOP_READ
-
     tb.dut->eval();
+    for (int w = 0; w < 64 && !tb.dut->snoop_req_ready_o; w++) tb.step();
+    tb.step();
+    tb.dut->snoop_req_valid_i = 0;
+    for (int w = 0; w < 16 && !tb.dut->snoop_rsp_valid_o; w++) tb.step();
 
     assert(tb.dut->snoop_rsp_valid_o == 1 && "PROP_M7_32: snoop_rsp_valid_o must assert!");
     assert(tb.dut->snoop_rsp_was_dirty_o == 1 && "PROP_M7_32: Dirty line must report was_dirty_o!");
@@ -784,8 +788,6 @@ void test_core_m7_snoop_read_dirty(M7TB& tb) {
     uint64_t* rsp_words = (uint64_t*)(void*)&tb.dut->snoop_rsp_data_o;
     assert(rsp_words[0] == dirty_data && "PROP_M7_32: Snoop response payload must match dirty data!");
 
-    tb.step();
-    tb.dut->snoop_req_valid_i = 0;
     tb.step();
 
     std::cout << "  [PASS] PROP_M7_32: External SNOOP_READ against dirty line returns 512b data on snoop_rsp\n";
@@ -822,8 +824,11 @@ void test_core_m7_snoop_clean_inv_dirty(M7TB& tb) {
     tb.dut->snoop_req_valid_i = 1;
     tb.dut->snoop_req_addr_i  = test_addr;
     tb.dut->snoop_req_type_i  = 0b11; // SNOOP_CLEAN_INV
-
     tb.dut->eval();
+    for (int w = 0; w < 64 && !tb.dut->snoop_req_ready_o; w++) tb.step();
+    tb.step();
+    tb.dut->snoop_req_valid_i = 0;
+    for (int w = 0; w < 16 && !tb.dut->snoop_rsp_valid_o; w++) tb.step();
 
     assert(tb.dut->snoop_rsp_valid_o == 1 && "PROP_M7_33: snoop_rsp_valid_o must assert!");
     assert(tb.dut->snoop_rsp_was_dirty_o == 1 && "PROP_M7_33: Dirty line must report was_dirty_o!");
@@ -832,8 +837,6 @@ void test_core_m7_snoop_clean_inv_dirty(M7TB& tb) {
     uint64_t* rsp_words = (uint64_t*)(void*)&tb.dut->snoop_rsp_data_o;
     assert(rsp_words[0] == dirty_data && "PROP_M7_33: Snoop response payload must match dirty data!");
 
-    tb.step();
-    tb.dut->snoop_req_valid_i = 0;
     tb.step();
 
     // Subsequent load must miss because line was invalidated
@@ -883,6 +886,8 @@ void test_core_m7_snoop_mshr_collision(M7TB& tb) {
     tb.dut->snoop_req_valid_i = 1;
     tb.dut->snoop_req_addr_i  = test_addr;
     tb.dut->snoop_req_type_i  = 0b01; // SNOOP_INV
+    tb.dut->eval();
+    for (int w = 0; w < 64 && !tb.dut->snoop_req_ready_o; w++) tb.step();
     tb.step();
     tb.dut->snoop_req_valid_i = 0;
 
@@ -960,21 +965,23 @@ void test_core_m7_snoop_wbb_collision(M7TB& tb) {
     assert(saw_wbb_evict && "Dirty line must be evicted to WBB!");
 
     // While dirty victim is in WBB (bus_wr_req_ready_i is still 0), issue SNOOP_READ
+    uint64_t wbb_wr_word0 = ((uint64_t*)(void*)&tb.dut->bus_wr_req_data_o)[0];
     tb.dut->snoop_req_valid_i = 1;
     tb.dut->snoop_req_addr_i  = (evict_line << 6);
     tb.dut->snoop_req_type_i  = 0b10; // SNOOP_READ
     tb.dut->eval();
+    for (int w = 0; w < 64 && !tb.dut->snoop_req_ready_o; w++) tb.step();
+    tb.step();
+    tb.dut->snoop_req_valid_i = 0;
+    for (int w = 0; w < 16 && !tb.dut->snoop_rsp_valid_o; w++) tb.step();
 
     assert(tb.dut->snoop_rsp_valid_o == 1 && "PROP_M7_35: snoop_rsp_valid_o must assert on WBB hit!");
     assert(tb.dut->snoop_rsp_was_dirty_o == 1 && "PROP_M7_35: WBB dirty line must report was_dirty_o!");
     assert(tb.dut->snoop_rsp_has_data_o == 1 && "PROP_M7_35: WBB dirty line must return data!");
 
     uint64_t* wbb_rsp_words = (uint64_t*)(void*)&tb.dut->snoop_rsp_data_o;
-    uint64_t* wbb_wr_words  = (uint64_t*)(void*)&tb.dut->bus_wr_req_data_o;
-    assert(wbb_rsp_words[0] == wbb_wr_words[0] && "PROP_M7_35: WBB snoop data must supply dirty buffer data!");
+    assert(wbb_rsp_words[0] == wbb_wr_word0 && "PROP_M7_35: WBB snoop data must supply dirty buffer data!");
 
-    tb.step();
-    tb.dut->snoop_req_valid_i = 0;
     tb.dut->bus_wr_req_ready_i = 1;
     tb.step();
 
@@ -1050,8 +1057,11 @@ void test_core_m7_hpm_events_31_to_38(M7TB& tb) {
     tb.dut->snoop_req_valid_i = 1;
     tb.dut->snoop_req_addr_i  = data_base;
     tb.dut->snoop_req_type_i  = 0b01;
+    tb.dut->eval();
+    for (int w = 0; w < 64 && !tb.dut->snoop_req_ready_o; w++) tb.step();
     tb.step();
     tb.dut->snoop_req_valid_i = 0;
+    tb.step();
     tb.step();
 
     uint64_t ev_delta[57];

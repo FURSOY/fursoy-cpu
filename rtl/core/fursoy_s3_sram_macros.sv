@@ -385,5 +385,60 @@ module fursoy_sram_1r1w_64x64_bm8 (
 endmodule
 `endif
 
+// -----------------------------------------------------------------------------
+// 8. fursoy_sram_1r1w_64x256_bm32 — L1D Data Bank SRAM (64 sets x 4 ways x 64b)
+//    wmask_i[31:0]: 1 write-enable bit per byte across 4 ways (8 bytes/way)
+// -----------------------------------------------------------------------------
+`ifdef FURSOY_SYNTH_SRAM_BB
+(* blackbox *)
+module fursoy_sram_1r1w_64x256_bm32 (
+    input  logic         clk_i,
+    input  logic         ren_i,
+    input  logic [5:0]   raddr_i,
+    output logic [255:0] rdata_o,
+    input  logic         wen_i,
+    input  logic [5:0]   waddr_i,
+    input  logic [31:0]  wmask_i,
+    input  logic [255:0] wdata_i
+);
+endmodule
+`else
+module fursoy_sram_1r1w_64x256_bm32 (
+    input  logic         clk_i,
+    input  logic         ren_i,
+    input  logic [5:0]   raddr_i,
+    output logic [255:0] rdata_o,
+    input  logic         wen_i,
+    input  logic [5:0]   waddr_i,
+    input  logic [31:0]  wmask_i,
+    input  logic [255:0] wdata_i
+);
+    logic [255:0] mem [0:63];
+    logic [255:0] rdata_q;
+
+    initial begin
+        for (int i = 0; i < 64; i++) begin
+            mem[i] = 256'd0;
+        end
+        rdata_q = 256'd0;
+    end
+
+    always_ff @(posedge clk_i) begin
+        if (ren_i) begin
+            rdata_q <= mem[raddr_i];
+        end
+        if (wen_i) begin
+            for (int b = 0; b < 32; b++) begin
+                if (wmask_i[b]) begin
+                    mem[waddr_i][b*8 +: 8] <= wdata_i[b*8 +: 8];
+                end
+            end
+        end
+    end
+
+    assign rdata_o = rdata_q;
+endmodule
+`endif
+
 /* verilator lint_on DECLFILENAME */
 `endif // FURSOY_S3_SRAM_MACROS_SV

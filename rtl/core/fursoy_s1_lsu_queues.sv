@@ -221,6 +221,9 @@ module fursoy_s1_lsu_queues
     /* verilator lint_off UNUSEDSIGNAL */
     input  mshr_idx_t         l1d_load0_rsp_mshr_id_i,
     /* verilator lint_on UNUSEDSIGNAL */
+    input  logic              l1d_load0_rsp_is_amo_i,
+    input  logic              l1d_load0_rsp_snoop_killed_i,
+    input  logic              l1d_load0_rsp_retry_i,
 
     // Speculative Load Issue to L1D — Port 1 (Lane 1)
     output logic              l1d_load1_req_valid_o,
@@ -240,6 +243,8 @@ module fursoy_s1_lsu_queues
     /* verilator lint_off UNUSEDSIGNAL */
     input  mshr_idx_t         l1d_load1_rsp_mshr_id_i,
     /* verilator lint_on UNUSEDSIGNAL */
+    input  logic              l1d_load1_rsp_snoop_killed_i,
+    input  logic              l1d_load1_rsp_retry_i,
 
     // MSHR Refill Completion to LQ
     input  logic              mshr_refill_valid_i,
@@ -558,6 +563,7 @@ module fursoy_s1_lsu_queues
     logic [LQ_DEPTH-1:0] lq_issued_q;
     logic [LQ_DEPTH-1:0] lq_forwarded_q;
     logic [LQ_DEPTH-1:0] lq_completed_q;
+    logic [LQ_DEPTH-1:0] lq_in_l1d_m2_q;       // S3A-M2b [P0-2]: LQ entry currently in L1D M1->M2 sync SRAM
     logic [LQ_DEPTH-1:0] lq_is_fp_q;
     fpreg_t              lq_prd_fp_q         [LQ_DEPTH];
     logic [LQ_DEPTH-1:0] lq_fwd_blocked_q;     // S3A-M1b: stalled cand steps aside until SQ wakes
@@ -583,6 +589,7 @@ module fursoy_s1_lsu_queues
     logic                event_load_fwd_exact_q;
     logic                event_load_fwd_partial_q;
     logic                event_load_speculative_q;
+    logic                sq_comp_wakeup_q; // Breaks cand_store -> p2_comp -> sq_any_wakeup -> u_slf_cam path under SMP=1
 
     // 1-cycle registered internal FP load-to-store snoop pipe (breaks u_lsu_disambig -> u_lq_payload -> u_sq_ctrl -> u_sq_payload!)
     logic                p2_fp_snoop_valid_q, p3_fp_snoop_valid_q;
@@ -685,13 +692,14 @@ module fursoy_s1_lsu_queues
     rob_idx_t    m3_viol_rob_idx_q;
     rob_epoch_t  m3_viol_rob_epoch_q;
 
-    // Architectural RV64A Indivisible Read-Modify-Write AMO Engine
+    // Architectural RV64A Indivisible Read-Modify-Write AMO Engine (S3A-M2b [P0-1]: explicit AMO_WAIT_HIT)
     // Uses 1-cycle registered AMO_COMPUTE beat so AMO ALU starts from registered amo_old_val_q
-    typedef enum logic [1:0] {
-        AMO_IDLE        = 2'd0,
-        AMO_WAIT_REFILL = 2'd1,
-        AMO_READY_COMP  = 2'd2,
-        AMO_COMPUTE     = 2'd3
+    typedef enum logic [2:0] {
+        AMO_IDLE        = 3'd0,
+        AMO_WAIT_HIT    = 3'd1,
+        AMO_WAIT_REFILL = 3'd2,
+        AMO_READY_COMP  = 3'd3,
+        AMO_COMPUTE     = 3'd4
     } amo_state_t;
 
     amo_state_t  amo_state_q;
@@ -762,7 +770,7 @@ module fursoy_s1_lsu_queues
     wire        snoop_do_inv        = (snoop_req_type_i[0] == 1'b1) || (snoop_req_type_i == 2'b00);
     wire        snoop_req_inv_valid = snoop_req_valid_i && snoop_do_inv;
     wire [49:0] snoop_req_line_addr = snoop_req_addr_i[55:6];
-    wire        snoop_s0_inv_valid  = SMP_COHERENCE_EN && l1d_snoop_s0_valid_i && l1d_snoop_s0_do_inv_i;
+    wire        snoop_s0_inv_valid  = l1d_snoop_s0_valid_i && l1d_snoop_s0_do_inv_i;
     wire [49:0] snoop_s0_line_addr  = l1d_snoop_s0_addr_i;
     wire        snoop_chk_valid     = snoop_req_inv_valid || snoop_s0_inv_valid;
 
@@ -831,6 +839,7 @@ module fursoy_s1_lsu_queues
         .lq_wb_done_i                (lq_wb_done_q),
         .lq_forwarded_i              (lq_forwarded_q),
         .lq_issued_i                 (lq_issued_q),
+        .lq_in_l1d_m2_i              (lq_in_l1d_m2_q),
         .lq_is_spec_i                (lq_is_spec_q),
         .lq_violated_i               (lq_violated_q),
         .lq_is_mmio_i                (lq_is_mmio_q),
@@ -858,9 +867,12 @@ module fursoy_s1_lsu_queues
         .l1d_load0_rsp_valid_i       (l1d_load0_rsp_valid_i),
         .l1d_load0_rsp_hit_i         (l1d_load0_rsp_hit_i),
         .l1d_load0_rsp_lq_idx_i      (l1d_load0_rsp_lq_idx_i),
+        .l1d_load0_rsp_is_amo_i      (l1d_load0_rsp_is_amo_i),
+        .l1d_load0_rsp_snoop_killed_i(l1d_load0_rsp_snoop_killed_i),
         .l1d_load1_rsp_valid_i       (l1d_load1_rsp_valid_i),
         .l1d_load1_rsp_hit_i         (l1d_load1_rsp_hit_i),
         .l1d_load1_rsp_lq_idx_i      (l1d_load1_rsp_lq_idx_i),
+        .l1d_load1_rsp_snoop_killed_i(l1d_load1_rsp_snoop_killed_i),
         .mshr_refill_valid_i         (mshr_refill_valid_i),
         .mshr_refill_lq_idx_i        (mshr_refill_lq_idx_i),
 
@@ -1372,9 +1384,60 @@ module fursoy_s1_lsu_queues
 
     // =========================================================================
     // 9. Port 2 & Port 3 Dual Completion Assignment Matrix (Table 5.2 / §5.1)
+    //    Includes S3A-M2b [P1-1] Direct M2 L1D Hit -> p2/p3_comp WB Bypass!
     // =========================================================================
     // (Oldest-2 load completion candidates driven by u_lsu_disambig;
     //  oldest ready store completion candidate driven by u_sq_ctrl.)
+    wire load0_rsp_normal       = l1d_load0_rsp_valid_i && !l1d_load0_rsp_is_amo_i;
+    wire load0_rsp_normal_hit   = load0_rsp_normal && l1d_load0_rsp_hit_i &&
+                                  !l1d_load0_rsp_snoop_killed_i && !l1d_load0_rsp_retry_i;
+    wire load0_rsp_normal_retry = load0_rsp_normal && (l1d_load0_rsp_retry_i || l1d_load0_rsp_snoop_killed_i);
+    wire load1_rsp_normal_hit   = l1d_load1_rsp_valid_i && l1d_load1_rsp_hit_i &&
+                                  !l1d_load1_rsp_snoop_killed_i && !l1d_load1_rsp_retry_i;
+    wire load1_rsp_normal_retry = l1d_load1_rsp_valid_i && (l1d_load1_rsp_retry_i || l1d_load1_rsp_snoop_killed_i);
+
+    wire [LQ_DEPTH-1:0] l1d0_rsp_oh = dec16(l1d_load0_rsp_lq_idx_i);
+    wire [LQ_DEPTH-1:0] l1d1_rsp_oh = dec16(l1d_load1_rsp_lq_idx_i);
+
+    wire [LQ_DEPTH-1:0] lq_byp_ok_vec = lq_valid_q & ~lq_completed_q & ~lq_wb_done_q & ~lq_violated_q &
+                                        ~lq_is_lr_q & ~lq_is_mmio_q & ~lq_recover_squash &
+                                        ~lq_align_fault_q & ~lq_page_fault_q & ~lq_access_fault_q &
+                                        ~snoop_lq_match & ~snoop_inflight_match &
+                                        ~((m2_agu_active || m2_trt_active) ? cam_match : 16'd0);
+
+    wire byp0_elig = load0_rsp_normal_hit && !flush_valid_i && (|(l1d0_rsp_oh & lq_byp_ok_vec));
+    wire byp1_elig = load1_rsp_normal_hit && !flush_valid_i && (|(l1d1_rsp_oh & lq_byp_ok_vec)) &&
+                     !(byp0_elig && (l1d_load1_rsp_lq_idx_i == l1d_load0_rsp_lq_idx_i));
+
+    rob_idx_t   byp0_rob_idx, byp1_rob_idx;
+    rob_epoch_t byp0_epoch,   byp1_epoch;
+    preg_t      byp0_preg,    byp1_preg;
+    logic       byp0_is_fp,   byp1_is_fp;
+    fpreg_t     byp0_prd_fp,  byp1_prd_fp;
+    logic       byp0_is_flw,  byp1_is_flw;
+
+    always_comb begin
+        byp0_rob_idx = '0; byp0_epoch = '0; byp0_preg = '0; byp0_prd_fp = '0;
+        byp1_rob_idx = '0; byp1_epoch = '0; byp1_preg = '0; byp1_prd_fp = '0;
+        byp0_is_fp   = |(l1d0_rsp_oh & lq_is_fp_q);
+        byp1_is_fp   = |(l1d1_rsp_oh & lq_is_fp_q);
+        byp0_is_flw  = |(l1d0_rsp_oh & lq_is_flw_vec);
+        byp1_is_flw  = |(l1d1_rsp_oh & lq_is_flw_vec);
+        for (int l = 0; l < LQ_DEPTH; l++) begin
+            byp0_rob_idx = byp0_rob_idx | ({ROB_IDX_W{l1d0_rsp_oh[l]}}   & lq_rob_idx_q[l]);
+            byp0_epoch   = byp0_epoch   | ({ROB_EPOCH_W{l1d0_rsp_oh[l]}} & lq_rob_epoch_q[l]);
+            byp0_preg    = byp0_preg    | ({PRF_IDX_W{l1d0_rsp_oh[l]}}   & lq_pnew_q[l]);
+            byp0_prd_fp  = byp0_prd_fp  | ({FPRF_IDX_W{l1d0_rsp_oh[l]}}  & lq_prd_fp_q[l]);
+            byp1_rob_idx = byp1_rob_idx | ({ROB_IDX_W{l1d1_rsp_oh[l]}}   & lq_rob_idx_q[l]);
+            byp1_epoch   = byp1_epoch   | ({ROB_EPOCH_W{l1d1_rsp_oh[l]}} & lq_rob_epoch_q[l]);
+            byp1_preg    = byp1_preg    | ({PRF_IDX_W{l1d1_rsp_oh[l]}}   & lq_pnew_q[l]);
+            byp1_prd_fp  = byp1_prd_fp  | ({FPRF_IDX_W{l1d1_rsp_oh[l]}}  & lq_prd_fp_q[l]);
+        end
+    end
+
+    wire [63:0] byp0_data = byp0_is_flw ? {32'hFFFF_FFFF, l1d_load0_rsp_data_i[31:0]} : l1d_load0_rsp_data_i;
+    wire [63:0] byp1_data = byp1_is_flw ? {32'hFFFF_FFFF, l1d_load1_rsp_data_i[31:0]} : l1d_load1_rsp_data_i;
+
     logic        p2_comp_valid;
     rob_idx_t    p2_comp_rob_idx;
     rob_epoch_t  p2_comp_epoch;
@@ -1500,6 +1563,28 @@ module fursoy_s1_lsu_queues
             p2_comp_is_sc     = st_is_sc;
             p2_comp_is_amo    = st_is_amo;
             sc_ok             = store_sc_ok;
+
+            if (byp0_elig) begin
+                p3_comp_valid     = 1'b1;
+                p3_comp_rob_idx   = byp0_rob_idx;
+                p3_comp_epoch     = byp0_epoch;
+                p3_comp_preg      = byp0_preg;
+                p3_comp_data      = byp0_data;
+                p3_comp_is_fp     = byp0_is_fp;
+                p3_comp_prd_fp    = byp0_prd_fp;
+                p3_clear_lq       = 1'b1;
+                p3_cleared_lq_idx = l1d_load0_rsp_lq_idx_i;
+            end else if (byp1_elig) begin
+                p3_comp_valid     = 1'b1;
+                p3_comp_rob_idx   = byp1_rob_idx;
+                p3_comp_epoch     = byp1_epoch;
+                p3_comp_preg      = byp1_preg;
+                p3_comp_data      = byp1_data;
+                p3_comp_is_fp     = byp1_is_fp;
+                p3_comp_prd_fp    = byp1_prd_fp;
+                p3_clear_lq       = 1'b1;
+                p3_cleared_lq_idx = l1d_load1_rsp_lq_idx_i;
+            end
         end else if (has_l0 && has_l1) begin
             p2_comp_valid     = 1'b1;
             p2_comp_rob_idx   = l0_rob_idx;
@@ -1545,6 +1630,60 @@ module fursoy_s1_lsu_queues
             p2_comp_size      = l0_size;
             p2_clear_lq       = 1'b1;
             p2_cleared_lq_idx = cand_l0;
+
+            if (byp0_elig) begin
+                p3_comp_valid     = 1'b1;
+                p3_comp_rob_idx   = byp0_rob_idx;
+                p3_comp_epoch     = byp0_epoch;
+                p3_comp_preg      = byp0_preg;
+                p3_comp_data      = byp0_data;
+                p3_comp_is_fp     = byp0_is_fp;
+                p3_comp_prd_fp    = byp0_prd_fp;
+                p3_clear_lq       = 1'b1;
+                p3_cleared_lq_idx = l1d_load0_rsp_lq_idx_i;
+            end else if (byp1_elig) begin
+                p3_comp_valid     = 1'b1;
+                p3_comp_rob_idx   = byp1_rob_idx;
+                p3_comp_epoch     = byp1_epoch;
+                p3_comp_preg      = byp1_preg;
+                p3_comp_data      = byp1_data;
+                p3_comp_is_fp     = byp1_is_fp;
+                p3_comp_prd_fp    = byp1_prd_fp;
+                p3_clear_lq       = 1'b1;
+                p3_cleared_lq_idx = l1d_load1_rsp_lq_idx_i;
+            end
+        end else if (byp0_elig) begin
+            p2_comp_valid     = 1'b1;
+            p2_comp_rob_idx   = byp0_rob_idx;
+            p2_comp_epoch     = byp0_epoch;
+            p2_comp_preg      = byp0_preg;
+            p2_comp_data      = byp0_data;
+            p2_comp_is_fp     = byp0_is_fp;
+            p2_comp_prd_fp    = byp0_prd_fp;
+            p2_clear_lq       = 1'b1;
+            p2_cleared_lq_idx = l1d_load0_rsp_lq_idx_i;
+
+            if (byp1_elig) begin
+                p3_comp_valid     = 1'b1;
+                p3_comp_rob_idx   = byp1_rob_idx;
+                p3_comp_epoch     = byp1_epoch;
+                p3_comp_preg      = byp1_preg;
+                p3_comp_data      = byp1_data;
+                p3_comp_is_fp     = byp1_is_fp;
+                p3_comp_prd_fp    = byp1_prd_fp;
+                p3_clear_lq       = 1'b1;
+                p3_cleared_lq_idx = l1d_load1_rsp_lq_idx_i;
+            end
+        end else if (byp1_elig) begin
+            p2_comp_valid     = 1'b1;
+            p2_comp_rob_idx   = byp1_rob_idx;
+            p2_comp_epoch     = byp1_epoch;
+            p2_comp_preg      = byp1_preg;
+            p2_comp_data      = byp1_data;
+            p2_comp_is_fp     = byp1_is_fp;
+            p2_comp_prd_fp    = byp1_prd_fp;
+            p2_clear_lq       = 1'b1;
+            p2_cleared_lq_idx = l1d_load1_rsp_lq_idx_i;
         end
     end
 
@@ -1577,8 +1716,9 @@ module fursoy_s1_lsu_queues
     assign p3_fp_wb_paddr_o    = p3_comp_prd_fp;
     assign p3_fp_wb_data_o     = p3_comp_data;
 
-    wire p2_fp_wb_fire = p2_comp_valid && !flush_valid_i && p2_comp_is_fp && !p2_comp_exception;
-    wire p3_fp_wb_fire = p3_comp_valid && !flush_valid_i && p3_comp_is_fp && !p3_comp_exception;
+    // S3A-M1b P2-2 Handoff: gate internal FP load-to-store snoop capture with comp_ack
+    wire p2_fp_wb_fire = p2_comp_valid && comp_ack_i    && !flush_valid_i && p2_comp_is_fp && !p2_comp_exception;
+    wire p3_fp_wb_fire = p3_comp_valid && p3_comp_ack_i && !flush_valid_i && p3_comp_is_fp && !p3_comp_exception;
 
     // =========================================================================
     // 10. TRT Delivery, MSHR Refill & Stage M2 Dual-CAM Disambiguation
@@ -1852,11 +1992,11 @@ module fursoy_s1_lsu_queues
         .agu1_va_idx_i      (agu1_lq_idx_i),
         .agu1_va_data_i     (agu1_va_i),
 
-        .l1d_rsp0_we_i      (l1d_load0_rsp_valid_i && l1d_load0_rsp_hit_i && !amo_cand_ready && !flush_valid_i),
+        .l1d_rsp0_we_i      (load0_rsp_normal_hit && !flush_valid_i),
         .l1d_rsp0_idx_i     (l1d_load0_rsp_lq_idx_i),
         .l1d_rsp0_data_i    (l1d_load0_rsp_data_i),
 
-        .l1d_rsp1_we_i      (l1d_load1_rsp_valid_i && l1d_load1_rsp_hit_i && !flush_valid_i),
+        .l1d_rsp1_we_i      (load1_rsp_normal_hit && !flush_valid_i),
         .l1d_rsp1_idx_i     (l1d_load1_rsp_lq_idx_i),
         .l1d_rsp1_data_i    (l1d_load1_rsp_data_i),
 
@@ -1968,11 +2108,18 @@ module fursoy_s1_lsu_queues
     wire [LQ_DEPTH-1:0] lq_mmio_comp_oh = (mmio_comp_valid && !mmio_is_store_q)              ? dec16(mmio_lq_idx_q) : 16'd0;
 
     wire [LQ_DEPTH-1:0] lq_rsp_comp_oh =
-        ((l1d_load0_rsp_valid_i && l1d_load0_rsp_hit_i && !amo_cand_ready && !flush_valid_i) ? dec16(l1d_load0_rsp_lq_idx_i) : 16'd0) |
-        ((l1d_load1_rsp_valid_i && l1d_load1_rsp_hit_i && !flush_valid_i)                    ? dec16(l1d_load1_rsp_lq_idx_i) : 16'd0) |
+        ((load0_rsp_normal_hit && !flush_valid_i) ? l1d0_rsp_oh : 16'd0) |
+        ((load1_rsp_normal_hit && !flush_valid_i) ? l1d1_rsp_oh : 16'd0) |
         (mshr_lq_match    ? dec16(mshr_refill_lq_idx_i) : 16'd0) |
         (fwd0_pend_commit ? dec16(fwd0_pend_lq_idx_q)   : 16'd0) |
         (fwd1_pend_commit ? dec16(fwd1_pend_lq_idx_q)   : 16'd0);
+
+    wire [LQ_DEPTH-1:0] lq_l1d_issue_oh   = (l1d0_issue_fire ? cand0_oh : 16'd0) |
+                                            (l1d1_issue_fire ? cand1_oh : 16'd0);
+    wire [LQ_DEPTH-1:0] lq_l1d_rsp_clr_oh = ((load0_rsp_normal && !flush_valid_i)      ? l1d0_rsp_oh : 16'd0) |
+                                            ((l1d_load1_rsp_valid_i && !flush_valid_i) ? l1d1_rsp_oh : 16'd0);
+    wire [LQ_DEPTH-1:0] lq_l1d_retry_oh   = ((load0_rsp_normal_retry && !flush_valid_i) ? l1d0_rsp_oh : 16'd0) |
+                                            ((load1_rsp_normal_retry && !flush_valid_i) ? l1d1_rsp_oh : 16'd0);
 
     wire [LQ_DEPTH-1:0] lq_wb_done_oh =
         (!flush_valid_i && p2_comp_valid && comp_ack_i && p2_clear_lq    ? dec16(p2_cleared_lq_idx) : 16'd0) |
@@ -1980,12 +2127,13 @@ module fursoy_s1_lsu_queues
 
     wire [LQ_DEPTH-1:0] lq_viol_set_oh = flush_valid_i ? 16'd0 : (
         ((m2_agu_active || m2_trt_active) ? (cam_match & ~lq_recover_squash) : 16'd0) |
-        (snoop_chk_valid                  ? (snoop_lq_match | snoop_inflight_match) : 16'd0)
+        (snoop_chk_valid                  ? snoop_lq_match : 16'd0) |
+        snoop_inflight_match
     );
 
     assign sq_any_wakeup = (|sq_dealloc_comb) || (|sq_snoop_we) ||
                            agu_store_resolve || trt_store_resolve ||
-                           (p2_comp_valid && comp_ack_i && p2_clear_sq) ||
+                           sq_comp_wakeup_q ||
                            flush_valid_i || recover_valid_i;
 
     // Mask of SQ slots that should be cleared from LQ sq_older_mask / sq_unres_mask
@@ -2000,11 +2148,7 @@ module fursoy_s1_lsu_queues
     wire [LQ_DEPTH-1:0] lq_fwd_stall_oh  = ((load_issue_en && c0_fwd_stall) ? cand0_oh : 16'd0) |
                                            ((load_issue_en && c1_fwd_stall) ? cand1_oh : 16'd0);
 
-    wire sc_fail_backoff_load = SMP_COHERENCE_EN && !flush_valid_i &&
-                                p2_comp_valid && comp_ack_i && p2_clear_sq && p2_comp_is_sc &&
-                                !sc_ok && (sc_fail_streak_q >= 4'd3);
-    wire sc_backoff_ok_next   = !SMP_COHERENCE_EN ||
-                                (!sc_fail_backoff_load && (sc_backoff_cnt_q <= 4'd1));
+    wire sc_backoff_ok_next   = !SMP_COHERENCE_EN || (sc_backoff_cnt_q <= 4'd1);
 
     genvar l;
     generate
@@ -2121,7 +2265,7 @@ module fursoy_s1_lsu_queues
             wire l_can_spec_n  = !l_mm_n && !lq_is_lr_q[l] && !lq_replay_safe_q[l] && !l_pf_n && !l_ac_n && !l_af_n;
             // Pre-SLF base readiness (zero SLF dependency -> feeds u_slf_cam.lq_pre_ready_q!)
             // On alloc l_pv_n == 0 so lq_base_ready_n_vec[l] == 0.
-            assign lq_base_ready_n_vec[l] = !lq_kill_oh[l] && lq_valid_q[l] && l_pv_n && !l_cp_n && !lq_issued_q[l] && !l_af_n && !l_mm_n &&
+            assign lq_base_ready_n_vec[l] = !lq_kill_oh[l] && lq_valid_q[l] && l_pv_n && !l_cp_n && !(lq_issued_q[l] && !lq_l1d_retry_oh[l]) && !l_af_n && !l_mm_n &&
                                             (sq_any_wakeup || !lq_fwd_blocked_q[l]) &&
                                             (!lq_is_lr_q[l] || (l_rob_head_eq && sc_backoff_ok_next)) &&
                                             !l_fnc_n && (l_can_spec_n || !l_unr_n);
@@ -2139,6 +2283,7 @@ module fursoy_s1_lsu_queues
                     lq_page_fault_q[l]      <= 1'b0;
                     lq_access_fault_q[l]    <= 1'b0;
                     lq_issued_q[l]          <= 1'b0;
+                    lq_in_l1d_m2_q[l]       <= 1'b0;
                     lq_forwarded_q[l]       <= 1'b0;
                     lq_completed_q[l]       <= 1'b0;
                     lq_fwd_blocked_q[l]     <= 1'b0;
@@ -2159,7 +2304,9 @@ module fursoy_s1_lsu_queues
                     lq_has_unres_pa_q[l]    <= l_unr_n;
                     lq_wb_done_q[l]         <= lq_mmio_comp_oh[l] || (!lq_alloc_any_oh[l] && (lq_wb_done_q[l] || lq_wb_done_oh[l]));
                     lq_violated_q[l]        <= lq_viol_set_oh[l]  || (!lq_alloc_any_oh[l] && lq_violated_q[l]);
-                    lq_issued_q[l]          <= !lq_alloc_any_oh[l] && (lq_issued_q[l] || lq_issue_fire_oh[l]);
+                    lq_issued_q[l]          <= !lq_alloc_any_oh[l] && !lq_l1d_retry_oh[l] && (lq_issued_q[l] || lq_issue_fire_oh[l]);
+                    lq_in_l1d_m2_q[l]       <= !lq_alloc_any_oh[l] && !lq_kill_oh[l] &&
+                                               (lq_l1d_issue_oh[l] || (lq_in_l1d_m2_q[l] && !lq_l1d_rsp_clr_oh[l]));
                     lq_forwarded_q[l]       <= !lq_alloc_any_oh[l] && (lq_forwarded_q[l] || lq_fwd_fire_oh[l]);
                     lq_is_spec_q[l]         <= lq_alloc_any_oh[l] ? 1'b0 : (lq_issued_q[l] ? lq_is_spec_q[l] : (|l_unres_now));
                     lq_fwd_blocked_q[l]     <= (lq_alloc_any_oh[l] || sq_any_wakeup) ? 1'b0 : (lq_fwd_blocked_q[l] || lq_fwd_stall_oh[l]);
@@ -2258,6 +2405,7 @@ module fursoy_s1_lsu_queues
             event_load_fwd_exact_q   <= 1'b0;
             event_load_fwd_partial_q <= 1'b0;
             event_load_speculative_q <= 1'b0;
+            sq_comp_wakeup_q         <= 1'b0;
             p2_fp_snoop_valid_q      <= 1'b0;
             p3_fp_snoop_valid_q      <= 1'b0;
         end else begin
@@ -2266,6 +2414,7 @@ module fursoy_s1_lsu_queues
             // Registered internal FP load-to-store snoop valid bits
             p2_fp_snoop_valid_q <= p2_fp_wb_fire;
             p3_fp_snoop_valid_q <= p3_fp_wb_fire;
+            sq_comp_wakeup_q    <= p2_comp_valid && comp_ack_i && p2_clear_sq;
 
             // Registered load telemetry pulses
             event_load_fwd_exact_q   <= fwd0_issue_fire || fwd1_issue_fire;
@@ -2333,14 +2482,21 @@ module fursoy_s1_lsu_queues
                 p3_dtlb_retry_q <= 1'b0;
             end
 
-            // AMO FSM (with registered AMO_COMPUTE stage for 500 MHz timing closure)
+            // AMO FSM (S3A-M2b [P0-1]: explicit AMO_WAIT_HIT stage for M1->M2 sync-SRAM L1D)
             if (flush_valid_i) begin
                 amo_state_q <= AMO_IDLE;
             end else begin
                 case (amo_state_q)
                     AMO_IDLE: begin
-                        if (amo_cand_ready && l1d_load0_rsp_valid_i) begin
-                            if (l1d_load0_rsp_hit_i) begin
+                        if (amo_cand_ready && l1d_load0_req_ready_i) begin
+                            amo_state_q <= AMO_WAIT_HIT;
+                        end
+                    end
+                    AMO_WAIT_HIT: begin
+                        if (l1d_load0_rsp_valid_i && l1d_load0_rsp_is_amo_i) begin
+                            if (l1d_load0_rsp_retry_i) begin
+                                amo_state_q <= AMO_IDLE;
+                            end else if (l1d_load0_rsp_hit_i) begin
                                 amo_old_val_q <= l1d_load0_rsp_data_i;
                                 amo_rs2_val_q <= sq_drain_data;
                                 amo_sub_op_q  <= sq_hd_sub_op;

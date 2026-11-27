@@ -268,8 +268,10 @@ module fursoy_s1_lsu
     input  logic              snoop_rsp_ready_i,
     output logic              snoop_rsp_ack_only_o,
 
-    // Hardware PTW Coherent Dirty-Line Snoop (Read-Only, Non-Destructive)
+    // Hardware PTW Coherent Dirty-Line Snoop (1-Cycle Sync-SRAM Handshake)
+    input  logic              ptw_snoop_req_valid_i,
     input  logic [55:0]       ptw_snoop_pa_i,
+    output logic              ptw_snoop_rsp_valid_o,
     output logic              ptw_snoop_dirty_hit_o,
     output logic [63:0]       ptw_snoop_data_o,
 
@@ -737,6 +739,9 @@ module fursoy_s1_lsu
     logic        l1d_load0_rsp_hit;
     logic [63:0] l1d_load0_rsp_data;
     mshr_idx_t   l1d_load0_rsp_mshr_id;
+    logic        l1d_load0_rsp_is_amo;
+    logic        l1d_load0_rsp_snoop_killed;
+    logic        l1d_load0_rsp_retry;
 
     logic        l1d_load1_req_valid;
     lq_idx_t     l1d_load1_req_lq_idx;
@@ -753,6 +758,8 @@ module fursoy_s1_lsu
     logic        l1d_load1_rsp_hit;
     logic [63:0] l1d_load1_rsp_data;
     mshr_idx_t   l1d_load1_rsp_mshr_id;
+    logic        l1d_load1_rsp_snoop_killed;
+    logic        l1d_load1_rsp_retry;
 
     logic        refill_comp_valid;
     lq_idx_t     refill_comp_lq_idx;
@@ -807,6 +814,9 @@ module fursoy_s1_lsu
         .load0_rsp_hit_o            (l1d_load0_rsp_hit),
         .load0_rsp_data_o           (l1d_load0_rsp_data),
         .load0_rsp_mshr_id_o        (l1d_load0_rsp_mshr_id),
+        .load0_rsp_is_amo_o         (l1d_load0_rsp_is_amo),
+        .load0_rsp_snoop_killed_o   (l1d_load0_rsp_snoop_killed),
+        .load0_rsp_retry_o          (l1d_load0_rsp_retry),
 
         .load1_req_valid_i          (l1d_load1_req_valid),
         .load1_req_lq_idx_i         (l1d_load1_req_lq_idx),
@@ -823,6 +833,8 @@ module fursoy_s1_lsu
         .load1_rsp_hit_o            (l1d_load1_rsp_hit),
         .load1_rsp_data_o           (l1d_load1_rsp_data),
         .load1_rsp_mshr_id_o        (l1d_load1_rsp_mshr_id),
+        .load1_rsp_snoop_killed_o   (l1d_load1_rsp_snoop_killed),
+        .load1_rsp_retry_o          (l1d_load1_rsp_retry),
 
         .store_drain_valid_i        (vmem_active ? (vmem_state_q == VMEM_L1D_ST_WAIT) : l1d_store_drain_valid),
         .store_drain_sq_idx_i       (vmem_active ? 4'd0       : l1d_store_drain_sq_idx),
@@ -901,7 +913,9 @@ module fursoy_s1_lsu
         .snoop_s0_addr_o            (l1d_snoop_s0_addr),
         .snoop_s0_do_inv_o          (l1d_snoop_s0_do_inv),
 
+        .ptw_snoop_req_valid_i      (ptw_snoop_req_valid_i),
         .ptw_snoop_pa_i             (ptw_snoop_pa_i),
+        .ptw_snoop_rsp_valid_o      (ptw_snoop_rsp_valid_o),
         .ptw_snoop_dirty_hit_o      (ptw_snoop_dirty_hit_o),
         .ptw_snoop_data_o           (ptw_snoop_data_o)
     );
@@ -1054,6 +1068,9 @@ module fursoy_s1_lsu
         .l1d_load0_rsp_hit_i        (l1d_load0_rsp_hit),
         .l1d_load0_rsp_data_i       (l1d_load0_rsp_data),
         .l1d_load0_rsp_mshr_id_i    (l1d_load0_rsp_mshr_id),
+        .l1d_load0_rsp_is_amo_i     (l1d_load0_rsp_is_amo),
+        .l1d_load0_rsp_snoop_killed_i(l1d_load0_rsp_snoop_killed),
+        .l1d_load0_rsp_retry_i      (l1d_load0_rsp_retry),
 
         .l1d_load1_req_valid_o      (l1d_load1_req_valid),
         .l1d_load1_req_lq_idx_o     (l1d_load1_req_lq_idx),
@@ -1070,6 +1087,8 @@ module fursoy_s1_lsu
         .l1d_load1_rsp_hit_i        (l1d_load1_rsp_hit),
         .l1d_load1_rsp_data_i       (l1d_load1_rsp_data),
         .l1d_load1_rsp_mshr_id_i    (l1d_load1_rsp_mshr_id),
+        .l1d_load1_rsp_snoop_killed_i(l1d_load1_rsp_snoop_killed),
+        .l1d_load1_rsp_retry_i      (l1d_load1_rsp_retry),
 
         .mshr_refill_valid_i        (vmem_active ? 1'b0 : refill_comp_valid),
         .mshr_refill_lq_idx_i       (refill_comp_lq_idx),
@@ -1241,18 +1260,20 @@ module fursoy_s1_lsu
 
                 VMEM_L1D_LD_REQ: begin
                     if (l1d_load0_req_ready) begin
-                        if (l1d_load0_rsp_valid && l1d_load0_rsp_hit) begin
-                            vec_mem_rsp_valid_o <= 1'b1;
-                            vec_mem_rsp_rdata_o <= l1d_load0_rsp_data;
-                            vmem_state_q        <= VMEM_IDLE;
-                        end else begin
-                            vmem_state_q <= VMEM_L1D_LD_WAIT;
-                        end
+                        vmem_state_q <= VMEM_L1D_LD_WAIT;
                     end
                 end
 
                 VMEM_L1D_LD_WAIT: begin
-                    if (refill_comp_valid &&
+                    if (l1d_load0_rsp_valid) begin
+                        if (l1d_load0_rsp_retry || l1d_load0_rsp_snoop_killed) begin
+                            vmem_state_q <= VMEM_L1D_LD_REQ;
+                        end else if (l1d_load0_rsp_hit) begin
+                            vec_mem_rsp_valid_o <= 1'b1;
+                            vec_mem_rsp_rdata_o <= l1d_load0_rsp_data;
+                            vmem_state_q        <= VMEM_IDLE;
+                        end
+                    end else if (refill_comp_valid &&
                         (refill_comp_rob_idx == vec_mem_req_rob_idx_i) &&
                         (refill_comp_rob_epoch == vec_mem_req_rob_epoch_i)) begin
                         vec_mem_rsp_valid_o <= 1'b1;

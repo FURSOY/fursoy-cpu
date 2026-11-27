@@ -721,29 +721,48 @@ module fursoy_s1_core
     logic         fe_ptw_mem_rsp_valid;
     logic [63:0]  fe_ptw_mem_rsp_data;
     logic         fe_ptw_mem_rsp_error;
+    logic         ptw_snoop_req_valid;
+    logic         ptw_snoop_rsp_valid;
     logic         ptw_snoop_dirty_hit;
     logic [63:0]  ptw_snoop_data;
     logic         ptw_l1d_rsp_valid_q;
     logic [63:0]  ptw_l1d_rsp_data_q;
+    logic         ptw_snoop_miss_ok_q;
+    logic [55:0]  ptw_snoop_miss_addr_q;
+
+    wire ptw_snoop_miss_match = ptw_snoop_miss_ok_q && (ptw_snoop_miss_addr_q == fe_ptw_mem_req_addr);
+    assign ptw_snoop_req_valid = fe_ptw_mem_req_valid && backend_sq_empty &&
+                                 !ptw_l1d_rsp_valid_q && !ptw_snoop_miss_match;
 
     always_ff @(posedge clk_i) begin
         if (rst_i || !frontend_en_i) begin
-            ptw_l1d_rsp_valid_q <= 1'b0;
-            ptw_l1d_rsp_data_q  <= 64'd0;
+            ptw_l1d_rsp_valid_q   <= 1'b0;
+            ptw_l1d_rsp_data_q    <= 64'd0;
+            ptw_snoop_miss_ok_q   <= 1'b0;
+            ptw_snoop_miss_addr_q <= 56'd0;
         end else begin
-            if (fe_ptw_mem_req_valid && backend_sq_empty && !ptw_l1d_rsp_valid_q && ptw_snoop_dirty_hit) begin
-                ptw_l1d_rsp_valid_q <= 1'b1;
-                ptw_l1d_rsp_data_q  <= ptw_snoop_data;
-            end else begin
-                ptw_l1d_rsp_valid_q <= 1'b0;
+            ptw_l1d_rsp_valid_q <= 1'b0;
+            if (!fe_ptw_mem_req_valid || (ptw_mem_req_valid_o && ptw_mem_req_ready_i)) begin
+                ptw_snoop_miss_ok_q <= 1'b0;
+            end
+            if (fe_ptw_mem_req_valid && backend_sq_empty && !ptw_l1d_rsp_valid_q &&
+                !ptw_snoop_miss_match && ptw_snoop_rsp_valid) begin
+                if (ptw_snoop_dirty_hit) begin
+                    ptw_l1d_rsp_valid_q <= 1'b1;
+                    ptw_l1d_rsp_data_q  <= ptw_snoop_data;
+                    ptw_snoop_miss_ok_q <= 1'b0;
+                end else begin
+                    ptw_snoop_miss_ok_q   <= 1'b1;
+                    ptw_snoop_miss_addr_q <= fe_ptw_mem_req_addr;
+                end
             end
         end
     end
 
-    assign ptw_mem_req_valid_o  = fe_ptw_mem_req_valid && backend_sq_empty && !ptw_l1d_rsp_valid_q && !ptw_snoop_dirty_hit;
+    assign ptw_mem_req_valid_o  = fe_ptw_mem_req_valid && backend_sq_empty && !ptw_l1d_rsp_valid_q && ptw_snoop_miss_match;
     assign ptw_mem_req_addr_o   = fe_ptw_mem_req_addr;
     assign fe_ptw_mem_req_ready = backend_sq_empty && !ptw_l1d_rsp_valid_q &&
-                                  (ptw_snoop_dirty_hit ? 1'b1 : ptw_mem_req_ready_i);
+                                  (ptw_snoop_miss_match ? ptw_mem_req_ready_i : (ptw_snoop_rsp_valid && ptw_snoop_dirty_hit));
     assign fe_ptw_mem_rsp_valid = ptw_l1d_rsp_valid_q || ptw_mem_rsp_valid_i;
     assign fe_ptw_mem_rsp_data  = ptw_l1d_rsp_valid_q ? ptw_l1d_rsp_data_q : ptw_mem_rsp_data_i;
     assign fe_ptw_mem_rsp_error = ptw_l1d_rsp_valid_q ? 1'b0 : ptw_mem_rsp_error_i;
@@ -1382,7 +1401,9 @@ module fursoy_s1_core
         .snoop_rsp_ready_i       (snoop_rsp_ready_i),
         .snoop_rsp_ack_only_o    (snoop_rsp_ack_only_o),
 
+        .ptw_snoop_req_valid_i   (ptw_snoop_req_valid),
         .ptw_snoop_pa_i          (fe_ptw_mem_req_addr),
+        .ptw_snoop_rsp_valid_o   (ptw_snoop_rsp_valid),
         .ptw_snoop_dirty_hit_o   (ptw_snoop_dirty_hit),
         .ptw_snoop_data_o        (ptw_snoop_data),
 
