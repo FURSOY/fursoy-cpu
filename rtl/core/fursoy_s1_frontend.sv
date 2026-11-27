@@ -259,7 +259,14 @@ module fursoy_s1_frontend
     wire [63:0] fence_i_redirect_target;
     wire        fence_i_event_done;
 
-    // BPU Prediction signals
+    // BPU Prediction signals (F0 uBTB + F1 Sync-SRAM Override)
+    wire        bpu_ubtb_redirect;
+    wire [63:0] bpu_ubtb_target;
+    wire        bpu_ubtb_slot;
+    wire        bpu_f1_override;
+    wire [63:0] bpu_f1_override_target;
+    wire        bpu_f1_pred_valid;
+
     wire        bpu_pred_redirect;
     wire [63:0] bpu_pred_target;
     wire        bpu_pred_slot;
@@ -320,11 +327,12 @@ module fursoy_s1_frontend
     wire        ptw_to_itlb_rsp_access_fault;
 
     // L1I signals
-    wire        l1i_ready;
-    wire        f3_valid;
-    wire [63:0] f3_pc;
-    wire [63:0] f3_data;
-    wire        f3_exception_valid;
+    wire         l1i_ready;
+    wire         f3_valid;
+    wire [63:0]  f3_pc;
+    wire [63:0]  f3_data;
+    wire [127:0] f3_data_128;
+    wire         f3_exception_valid;
     wire [4:0]  f3_exception_cause;
     wire [63:0] f3_fault_addr;
 
@@ -396,8 +404,13 @@ module fursoy_s1_frontend
         end else if (wfi_sleep_i) begin
             next_fetch_pc    = f0_pc_q;
             next_fetch_valid = 1'b0;
-        end else if (bpu_pred_redirect && !f2_stall_f0 && (bpu_pred_target != 64'd0)) begin
-            next_fetch_pc    = bpu_pred_target;
+        end else if (bpu_f1_override && (bpu_f1_override_target != 64'd0)) begin
+            // Priority 6b: 1-cycle F1 Sync-SRAM BPU override (disagreement with F0 uBTB)
+            next_fetch_pc    = bpu_f1_override_target;
+            next_fetch_valid = 1'b1;
+        end else if (bpu_ubtb_redirect && bpu_lookup_valid && !f2_stall_f0 && (bpu_ubtb_target != 64'd0)) begin
+            // Priority 7: 0-cycle F0 Flop uBTB redirect
+            next_fetch_pc    = bpu_ubtb_target;
             next_fetch_valid = 1'b1;
         end else if (!f2_stall_f0 && !sfence_active_i && itlb_rsp_valid && l1i_ready && !f3_exception_valid) begin
             next_fetch_pc    = seq_next_pc;
@@ -424,7 +437,7 @@ module fursoy_s1_frontend
     // =========================================================================
     // 2. Stage F1: Memory Request & ITLB Lookup
     // =========================================================================
-    wire f1_fire = f0_valid_q && !wfi_sleep_i && !sfence_active_i && !f2_stall_f1 && !itlb_busy && l1i_ready && !f3_exception_valid && !any_redirect;
+    wire f1_fire = f0_valid_q && !wfi_sleep_i && !sfence_active_i && !f2_stall_f1 && !itlb_busy && l1i_ready && !f3_exception_valid && !any_redirect && !bpu_f1_override;
 
     /* verilator lint_off PINCONNECTEMPTY */
     // ITLB & Persistent ITRT
@@ -443,7 +456,7 @@ module fursoy_s1_frontend
         .trans_rsp_access_fault_o (itlb_rsp_access_fault),
         .trans_busy_o             (itlb_busy),
 
-        .redirect_flush_i         (any_redirect || fence_i_frontend_purge),
+        .redirect_flush_i         (any_redirect || fence_i_frontend_purge || bpu_f1_override),
 
         .sfence_vma_valid_i       (sfence_vma_valid_i),
         .sfence_vma_va_i          (sfence_vma_va_i),
@@ -520,10 +533,10 @@ module fursoy_s1_frontend
         .diag_grants_since_itlb_o (diag_grants_since_itlb_o)
     );
 
-    wire f1_to_l1i_valid = f0_valid_q && !wfi_sleep_i && !sfence_active_i && itlb_rsp_valid && !f2_stall_f1 && l1i_ready && !f3_exception_valid && !any_redirect;
+    wire f1_to_l1i_valid = f0_valid_q && !wfi_sleep_i && !sfence_active_i && itlb_rsp_valid && !f2_stall_f1 && l1i_ready && !f3_exception_valid && !any_redirect && !bpu_f1_override;
     wire bpu_lookup_valid = f1_to_l1i_valid && !itlb_rsp_page_fault && !itlb_rsp_access_fault;
 
-    // Dynamic Branch Prediction Subsystem (BPU)
+    // Dynamic Branch Prediction Subsystem (BPU — F0 uBTB + F1 Sync-SRAM BTB/TAGE)
     fursoy_s1_bpu #(
         .INDEXED_RAS_CHKPT        (1'b1)
     ) u_bpu (
@@ -532,6 +545,14 @@ module fursoy_s1_frontend
 
         .fetch_pc_i               (f0_pc_q),
         .fetch_lookup_valid_i     (bpu_lookup_valid),
+        .bpu_pipe_flush_i         (any_redirect || fence_i_frontend_purge),
+
+        .ubtb_redirect_o          (bpu_ubtb_redirect),
+        .ubtb_target_o            (bpu_ubtb_target),
+        .ubtb_slot_o              (bpu_ubtb_slot),
+        .f1_override_valid_o      (bpu_f1_override),
+        .f1_override_target_o     (bpu_f1_override_target),
+        .f1_pred_valid_o          (bpu_f1_pred_valid),
 
         .pred_redirect_o          (bpu_pred_redirect),
         .pred_target_o            (bpu_pred_target),
@@ -642,26 +663,47 @@ module fursoy_s1_frontend
     logic [2:0]      bpu_fifo_tail_q;
     logic [3:0]      bpu_fifo_count_q;
 
-    wire bpu_fifo_push = f1_to_l1i_valid && (bpu_fifo_count_q < 4'd8);
-    wire bpu_fifo_pop  = f3_valid && !stall_downstream && (bpu_fifo_count_q != 4'd0);
+    // 1-cycle alignment pipeline matching sync-SRAM BPU F1 output to L1I F2 stage
+    logic        bpu_pipe_valid_q;
+    logic        bpu_pipe_en_q;
+    logic [63:0] bpu_pipe_pc_q;
+
+    always_ff @(posedge clk_i) begin
+        if (rst_i || !frontend_en_i || any_redirect || fence_i_frontend_purge) begin
+            bpu_pipe_valid_q <= 1'b0;
+            bpu_pipe_en_q    <= 1'b0;
+            bpu_pipe_pc_q    <= 64'd0;
+        end else begin
+            bpu_pipe_valid_q <= f1_to_l1i_valid;
+            bpu_pipe_en_q    <= bpu_lookup_valid;
+            bpu_pipe_pc_q    <= f0_pc_q;
+        end
+    end
+
+    wire bpu_fifo_push = bpu_pipe_valid_q && (bpu_fifo_count_q < 4'd8);
+    wire bpu_fifo_pop  = f3_valid && !stall_downstream && ((bpu_fifo_count_q != 4'd0) || bpu_fifo_push);
+    wire bpu_cutthrough = (bpu_fifo_count_q == 4'd0) && bpu_fifo_push && bpu_fifo_pop;
 
     bpu_meta_entry_t bpu_push_entry;
     always_comb begin
-        bpu_push_entry.pc                = f0_pc_q;
-        bpu_push_entry.slot0_btb_hit     = slot0_btb_hit;
-        bpu_push_entry.slot0_pred_taken  = slot0_pred_taken;
-        bpu_push_entry.slot0_pred_target = slot0_pred_target;
-        bpu_push_entry.slot0_br_type     = slot0_br_type;
-        bpu_push_entry.slot0_pre_ghr     = slot0_pre_ghr;
-        bpu_push_entry.slot0_ras_chkpt   = slot0_ras_chkpt;
-        bpu_push_entry.slot0_csr_chkpt   = slot0_csr_chkpt;
-        bpu_push_entry.slot1_btb_hit     = slot1_btb_hit;
-        bpu_push_entry.slot1_pred_taken  = slot1_pred_taken;
-        bpu_push_entry.slot1_pred_target = slot1_pred_target;
-        bpu_push_entry.slot1_br_type     = slot1_br_type;
-        bpu_push_entry.slot1_pre_ghr     = slot1_pre_ghr;
-        bpu_push_entry.slot1_ras_chkpt   = slot1_ras_chkpt;
-        bpu_push_entry.slot1_csr_chkpt   = slot1_csr_chkpt;
+        bpu_push_entry    = '0;
+        bpu_push_entry.pc = bpu_pipe_pc_q;
+        if (bpu_pipe_en_q) begin
+            bpu_push_entry.slot0_btb_hit     = slot0_btb_hit;
+            bpu_push_entry.slot0_pred_taken  = slot0_pred_taken;
+            bpu_push_entry.slot0_pred_target = slot0_pred_target;
+            bpu_push_entry.slot0_br_type     = slot0_br_type;
+            bpu_push_entry.slot0_pre_ghr     = slot0_pre_ghr;
+            bpu_push_entry.slot0_ras_chkpt   = slot0_ras_chkpt;
+            bpu_push_entry.slot0_csr_chkpt   = slot0_csr_chkpt;
+            bpu_push_entry.slot1_btb_hit     = slot1_btb_hit;
+            bpu_push_entry.slot1_pred_taken  = slot1_pred_taken;
+            bpu_push_entry.slot1_pred_target = slot1_pred_target;
+            bpu_push_entry.slot1_br_type     = slot1_br_type;
+            bpu_push_entry.slot1_pre_ghr     = slot1_pre_ghr;
+            bpu_push_entry.slot1_ras_chkpt   = slot1_ras_chkpt;
+            bpu_push_entry.slot1_csr_chkpt   = slot1_csr_chkpt;
+        end
     end
 
     always_ff @(posedge clk_i) begin
@@ -669,7 +711,7 @@ module fursoy_s1_frontend
             bpu_fifo_head_q  <= 3'd0;
             bpu_fifo_tail_q  <= 3'd0;
             bpu_fifo_count_q <= 4'd0;
-        end else begin
+        end else if (!bpu_cutthrough) begin
             case ({bpu_fifo_push, bpu_fifo_pop})
                 2'b10: begin
                     bpu_fifo_q[bpu_fifo_tail_q] <= bpu_push_entry;
@@ -691,14 +733,15 @@ module fursoy_s1_frontend
     end
 
     bpu_meta_entry_t f3_bpu_meta;
-    assign f3_bpu_meta = (bpu_fifo_count_q != 4'd0) ? bpu_fifo_q[bpu_fifo_head_q] : '0;
+    assign f3_bpu_meta = (bpu_fifo_count_q != 4'd0) ? bpu_fifo_q[bpu_fifo_head_q] :
+                         (bpu_fifo_push ? bpu_push_entry : '0);
 
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i) begin
         if (!rst_i && frontend_en_i && f3_valid && !stall_downstream && !backend_flush) begin
-            if ((bpu_fifo_count_q == 4'd0) || (f3_bpu_meta.pc != f3_pc)) begin
-                $fatal(1, "[FRONTEND ASSERTION FAILED] BPU FIFO PC mismatch: count=%0d meta_pc=0x%h f3_pc=0x%h",
-                       bpu_fifo_count_q, f3_bpu_meta.pc, f3_pc);
+            if (((bpu_fifo_count_q == 4'd0) && !bpu_fifo_push) || (f3_bpu_meta.pc != f3_pc)) begin
+                $fatal(1, "[FRONTEND ASSERTION FAILED] BPU FIFO PC mismatch: count=%0d push=%0d meta_pc=0x%h f3_pc=0x%h",
+                       bpu_fifo_count_q, bpu_fifo_push, f3_bpu_meta.pc, f3_pc);
             end
         end
     end
@@ -745,6 +788,7 @@ module fursoy_s1_frontend
         .f3_valid_o               (f3_valid),
         .f3_pc_o                  (f3_pc),
         .f3_data_o                (f3_data),
+        .f3_data_128_o            (f3_data_128),
         .f3_exception_valid_o     (f3_exception_valid),
         .f3_exception_cause_o     (f3_exception_cause),
         .f3_fault_addr_o          (f3_fault_addr),

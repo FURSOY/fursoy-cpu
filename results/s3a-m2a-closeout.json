@@ -1,0 +1,287 @@
+{
+  "milestone": "S3A-M2a",
+  "status": "PASS",
+  "generated_utc": "2026-11-27T10:58:47Z",
+  "rtl_sha256": "aba9ca0c50cec63b261d3f8c606bc08b041f9c7135325c0d2177b42cd51dcb22",
+  "toolchain": {
+    "yosys": "Yosys 0.33 (git sha1 2584903a060)",
+    "opensta": "3.1.0",
+    "sv2v": "sv2v v0.0.13",
+    "liberty": "Nangate45 Typical (size=6692032 bytes)"
+  },
+  "constraints": {
+    "stdcell_library": "NangateOpenCellLibrary_typical.lib",
+    "sram_library": "tools/synth/lib/fursoy_s3_sram_sync.lib",
+    "sram_tcq_ns": 1.0,
+    "sram_tsetup_ns": 0.2,
+    "sram_thold_ns": 0.05,
+    "sram_comb_read_arcs": 0,
+    "target_period_ns": 2.0,
+    "target_freq_mhz": 500.0,
+    "clock_uncertainty_ns": 0.05,
+    "io_delay_ns": 0.2,
+    "false_paths": 0,
+    "multicycle_paths": 0
+  },
+  "summary": {
+    "s3a_m2a_blocks_met_500mhz": 3,
+    "s3a_m2a_blocks_total": 3,
+    "combined_core_leaf_met_500mhz": 38,
+    "combined_core_leaf_total": 38,
+    "remaining_yosys_timeouts": [],
+    "max_peak_rss_mib": 1690.4,
+    "total_warning_1216": 0,
+    "total_warning_441": 0,
+    "unexpected_blackboxes_total": 0,
+    "s3a_m1_frozen_commits": [
+      "528461a",
+      "30f7205"
+    ]
+  },
+  "modules": {
+    "fursoy_s1_vrf": {
+      "name": "fursoy_s1_vrf",
+      "description": "64x256b Vector Register File (4 banks x 4 mirrored 1R1W 64x64b sync SRAMs)",
+      "sv_path": "rtl/core/fursoy_s1_vrf.sv",
+      "sv_sha256": "cfe9b5f45b30f4e061c2995265b2f9e3ecc5e1bdb2dd35b66d9f868d1f7a9345",
+      "pkg_sha256": "7fc4c8850ba70aba4a4acbdcf1571c32be3443bdf5a41c7358b2f0c54436c0d9",
+      "sram_sv_sha256": "9223edb07bfd2edead0fbe821bcd66dce0e256dedf2ba20215838e8cee1da1f4",
+      "sram_lib_sha256": "09442e51002c767369c9c2e0201de9c67327a0731b392420cfc90c4ce2e8c641",
+      "status": "ok",
+      "mapping_mode": "abc_d500_w60",
+      "synth_seconds": 2.5,
+      "sta_seconds": 0.5,
+      "total_runtime_seconds": 3.0,
+      "peak_rss_kib": 44728,
+      "peak_rss_mib": 43.7,
+      "baseline_s25_m4": {
+        "kge": 332.37,
+        "dffs": 16384,
+        "note": "S2.5-M4 flop-array VRF"
+      },
+      "yosys": {
+        "cell_count": 5072,
+        "dff_count": 360,
+        "total_area_um2": 41300.17,
+        "sram_macro_area_um2": 33600.0,
+        "logic_area_um2": 7700.17,
+        "logic_kge": 9.65,
+        "total_kge_incl_sram": 51.75
+      },
+      "sta": {
+        "wns_ns": 0.707,
+        "tns_ns": 0.0,
+        "max_delay_ns": 1.043,
+        "startpoint": "gen_bank[0].gen_port[0].u_vrf_sram",
+        "endpoint": "rdata0_v_o[0] (output port clocked by clk)"
+      },
+      "sram_launch_path": {
+        "startpoint": "gen_bank[0].gen_port[0].u_vrf_sram",
+        "endpoint": "rdata0_v_o[0] (output port clocked by clk)",
+        "arrival_ns": 1.043,
+        "slack_ns": 0.707,
+        "status": "MET"
+      },
+      "sram_capture_path": {
+        "startpoint": "w0_paddr_i[1] (input port clocked by clk)",
+        "endpoint": "gen_bank[2].gen_port[0].u_vrf_sram",
+        "arrival_ns": 0.722,
+        "slack_ns": 1.028,
+        "status": "MET"
+      },
+      "sta_sram_cell_count": 16,
+      "est_fmax_mhz": 773.4,
+      "timing_met_500mhz": true,
+      "warning_1216_count": 0,
+      "warning_441_count": 0,
+      "yosys_mul_cells": 0,
+      "yosys_div_cells": 0,
+      "yosys_mod_cells": 0,
+      "sram_macro_counts": {
+        "fursoy_sram_1r1w_64x64_bm8": 16
+      },
+      "sram_total_instances": 16,
+      "sram_instance_names": [
+        "\\gen_bank[0].gen_port[0].u_vrf_sram",
+        "\\gen_bank[0].gen_port[1].u_vrf_sram",
+        "\\gen_bank[0].gen_port[2].u_vrf_sram",
+        "\\gen_bank[0].gen_port[3].u_vrf_sram",
+        "\\gen_bank[1].gen_port[0].u_vrf_sram",
+        "\\gen_bank[1].gen_port[1].u_vrf_sram",
+        "\\gen_bank[1].gen_port[2].u_vrf_sram",
+        "\\gen_bank[1].gen_port[3].u_vrf_sram",
+        "\\gen_bank[2].gen_port[0].u_vrf_sram",
+        "\\gen_bank[2].gen_port[1].u_vrf_sram",
+        "\\gen_bank[2].gen_port[2].u_vrf_sram",
+        "\\gen_bank[2].gen_port[3].u_vrf_sram",
+        "\\gen_bank[3].gen_port[0].u_vrf_sram",
+        "\\gen_bank[3].gen_port[1].u_vrf_sram",
+        "\\gen_bank[3].gen_port[2].u_vrf_sram",
+        "\\gen_bank[3].gen_port[3].u_vrf_sram"
+      ],
+      "unexpected_blackboxes": [],
+      "generated_utc": "2026-11-27T09:00:40Z"
+    },
+    "fursoy_s1_l1i": {
+      "name": "fursoy_s1_l1i",
+      "description": "16 KiB 4-Way VIPT L1I (F1-launch 1R1W sync tag+8-bank 128b RVC-ready data SRAMs)",
+      "sv_path": "rtl/core/fursoy_s1_l1i.sv",
+      "sv_sha256": "18ef2b55216fb0d7117c7496cf22bfb2d6bbab376885e74b9c7931a58aed79d6",
+      "pkg_sha256": "7fc4c8850ba70aba4a4acbdcf1571c32be3443bdf5a41c7358b2f0c54436c0d9",
+      "sram_sv_sha256": "9223edb07bfd2edead0fbe821bcd66dce0e256dedf2ba20215838e8cee1da1f4",
+      "sram_lib_sha256": "09442e51002c767369c9c2e0201de9c67327a0731b392420cfc90c4ce2e8c641",
+      "status": "ok",
+      "mapping_mode": "abc_d500_w60",
+      "synth_seconds": 32.82,
+      "sta_seconds": 2.01,
+      "total_runtime_seconds": 34.83,
+      "peak_rss_kib": 162920,
+      "peak_rss_mib": 159.1,
+      "baseline_s25_m4": {
+        "kge": 1805.03,
+        "dffs": 143354,
+        "note": "S2.5-M4 flop-array L1I"
+      },
+      "yosys": {
+        "cell_count": 23815,
+        "dff_count": 2067,
+        "total_area_um2": 91519.44,
+        "sram_macro_area_um2": 54800.0,
+        "logic_area_um2": 36719.44,
+        "logic_kge": 46.01,
+        "total_kge_incl_sram": 114.69
+      },
+      "sta": {
+        "wns_ns": 0.086,
+        "tns_ns": 0.0,
+        "max_delay_ns": 1.664,
+        "startpoint": "u_tag_sram_dem (rising edge-triggered flip-flop clocked by clk)",
+        "endpoint": "f3_fault_addr_o[10] (output port clocked by clk)"
+      },
+      "sram_launch_path": {
+        "startpoint": "u_tag_sram_dem (rising edge-triggered flip-flop clocked by clk)",
+        "endpoint": "f3_fault_addr_o[10] (output port clocked by clk)",
+        "arrival_ns": 1.664,
+        "slack_ns": 0.086,
+        "status": "MET"
+      },
+      "sram_capture_path": {
+        "startpoint": "bus_rd_rsp_tag_i[0] (input port clocked by clk)",
+        "endpoint": "gen_data_bank[0].u_data_sram",
+        "arrival_ns": 0.978,
+        "slack_ns": 0.772,
+        "status": "MET"
+      },
+      "sta_sram_cell_count": 10,
+      "est_fmax_mhz": 522.5,
+      "timing_met_500mhz": true,
+      "warning_1216_count": 0,
+      "warning_441_count": 0,
+      "yosys_mul_cells": 0,
+      "yosys_div_cells": 0,
+      "yosys_mod_cells": 0,
+      "sram_macro_counts": {
+        "fursoy_sram_1r1w_64x176": 2,
+        "fursoy_sram_1r1w_64x256": 8
+      },
+      "sram_total_instances": 10,
+      "sram_instance_names": [
+        "u_tag_sram_aux",
+        "u_tag_sram_dem",
+        "\\gen_data_bank[0].u_data_sram",
+        "\\gen_data_bank[1].u_data_sram",
+        "\\gen_data_bank[2].u_data_sram",
+        "\\gen_data_bank[3].u_data_sram",
+        "\\gen_data_bank[4].u_data_sram",
+        "\\gen_data_bank[5].u_data_sram",
+        "\\gen_data_bank[6].u_data_sram",
+        "\\gen_data_bank[7].u_data_sram"
+      ],
+      "unexpected_blackboxes": [],
+      "generated_utc": "2026-11-27T09:51:23Z"
+    },
+    "fursoy_s1_bpu": {
+      "name": "fursoy_s1_bpu",
+      "description": "Sync-SRAM BTB+TAGE+IBP + 16-entry 2-way flop uBTB + Linked-Node Pointer-RAS + RVC hooks",
+      "sv_path": "rtl/core/fursoy_s1_bpu.sv",
+      "sv_sha256": "6af75ada1bc5e0c70f51b7b196f4f1365c01d25a8edffcfb40d08e79abad10a7",
+      "pkg_sha256": "7fc4c8850ba70aba4a4acbdcf1571c32be3443bdf5a41c7358b2f0c54436c0d9",
+      "sram_sv_sha256": "9223edb07bfd2edead0fbe821bcd66dce0e256dedf2ba20215838e8cee1da1f4",
+      "sram_lib_sha256": "09442e51002c767369c9c2e0201de9c67327a0731b392420cfc90c4ce2e8c641",
+      "status": "ok",
+      "mapping_mode": "abc_d500_w60",
+      "synth_seconds": 123.08,
+      "sta_seconds": 6.51,
+      "total_runtime_seconds": 129.59,
+      "peak_rss_kib": 1730988,
+      "peak_rss_mib": 1690.4,
+      "baseline_s25_m4": {
+        "kge": null,
+        "dffs": null,
+        "note": "S2.5-M4 Yosys OOM/timeout (15.1 GiB RSS)"
+      },
+      "yosys": {
+        "cell_count": 101551,
+        "dff_count": 15364,
+        "total_area_um2": 283316.98,
+        "sram_macro_area_um2": 70800.0,
+        "logic_area_um2": 212516.98,
+        "logic_kge": 266.31,
+        "total_kge_incl_sram": 355.03
+      },
+      "sta": {
+        "wns_ns": 0.006,
+        "tns_ns": 0.0,
+        "max_delay_ns": 1.744,
+        "startpoint": "u_btb_fetch (rising edge-triggered flip-flop clocked by clk)",
+        "endpoint": "slot0_pred_target_o[39] (output port clocked by clk)"
+      },
+      "sram_launch_path": {
+        "startpoint": "u_btb_fetch (rising edge-triggered flip-flop clocked by clk)",
+        "endpoint": "slot0_pred_target_o[39] (output port clocked by clk)",
+        "arrival_ns": 1.744,
+        "slack_ns": 0.006,
+        "status": "MET"
+      },
+      "sram_capture_path": {
+        "startpoint": "train_ghr_i[1] (input port clocked by clk)",
+        "endpoint": "u_t4_train (rising edge-triggered flip-flop clocked by clk)",
+        "arrival_ns": 0.825,
+        "slack_ns": 0.925,
+        "status": "MET"
+      },
+      "sta_sram_cell_count": 13,
+      "est_fmax_mhz": 501.5,
+      "timing_met_500mhz": true,
+      "warning_1216_count": 0,
+      "warning_441_count": 0,
+      "yosys_mul_cells": 0,
+      "yosys_div_cells": 0,
+      "yosys_mod_cells": 0,
+      "sram_macro_counts": {
+        "fursoy_sram_1r1w_1024x4": 2,
+        "fursoy_sram_1r1w_256x256": 2,
+        "fursoy_sram_1r1w_256x32": 8,
+        "fursoy_sram_1r1w_64x80": 1
+      },
+      "sram_total_instances": 13,
+      "sram_instance_names": [
+        "u_t0_fetch",
+        "u_t0_train",
+        "u_btb_fetch",
+        "u_btb_train",
+        "u_t1_fetch",
+        "u_t1_train",
+        "u_t2_fetch",
+        "u_t2_train",
+        "u_t3_fetch",
+        "u_t3_train",
+        "u_t4_fetch",
+        "u_t4_train",
+        "u_ibp_fetch"
+      ],
+      "unexpected_blackboxes": [],
+      "generated_utc": "2026-11-27T09:23:24Z"
+    }
+  }
+}

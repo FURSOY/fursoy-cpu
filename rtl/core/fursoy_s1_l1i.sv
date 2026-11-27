@@ -2,33 +2,27 @@
 `define FURSOY_S1_L1I_SV
 
 // =============================================================================
-// Fursoy Slice-1 Non-Blocking Level-1 Instruction Cache (L1I) — Milestone 6 Phase C
+// Fursoy Slice-3A Non-Blocking Level-1 Instruction Cache (L1I) — Sync SRAM
 // =============================================================================
 // Features:
 // - 16 KiB 4-Way Set-Associative (64 Sets, 4 Ways, 64-Byte Lines, VIPT-Safe).
-// - Tree Pseudo-LRU Replacement Policy per Set.
-// - Conservative VIPT-Safe Next-Line Instruction Prefetcher (L1I NLP):
-//   * Dual Instruction MSHRs (IMSHR_DEPTH = 2: MSHR0 and MSHR1).
-//   * MSHR0 is strictly reserved for authoritative demand instruction misses.
-//   * MSHR1 is utilized for speculative next-line prefetching (Line_N+1 = Line_demand + 1).
-// - Gating Invariants:
-//   1. MSHR1 is completely idle (!imshr_q[1].valid);
-//   2. MSHR0 is either idle or has already completed its request handshake;
-//   3. Fetch Queue capacity is available (fq_free_count >= 2);
-//   4. Strict Same-Page Invariant: demand_paddr[11:6] != 6'b111111 (line 63 silent abort);
-//   5. Candidate line must miss in L1I tag directory (!tag_hit) before emitting bus read.
-// - Demand Collision & Promotion Invariant (§7.2, Rule P2-5):
-//   * Demand fetch matching in-flight MSHR1 promotes MSHR1 to demand without duplicate bus read.
-//   * Forwards returning DRAM burst data directly to Stage F3 / Fetch Queue upon arrival.
-// - Pipeline Redirect & Flush Safety (§7.2):
-//   * Redirect flush marks in-flight prefetch as dead refill (suppresses F3 push; installs to L1I).
-//   * FENCE.I immediately purges all I-MSHR tracking and flash-invalidates L1I tags.
-//   * SFENCE.VMA / satp CSR writes invalidate active prefetch tracking cleanly.
-//   * Shared PTW walk requests take strict priority over prefetch bus requests.
-// Reference: docs/architecture/slice1-m6-frontend-opt-v1.md Section 7 & Section 10
+// - F1-launch 1-cycle synchronous 1R1W SRAMs (Invariant I1):
+//   * u_tag_sram_dem : fursoy_sram_1r1w_64x176 (demand VIPT lookup, 64x4x44b)
+//   * u_tag_sram_aux : fursoy_sram_1r1w_64x176 (snoop inval + NLP probe)
+//   * u_data_bank[8] : 8 x fursoy_sram_1r1w_64x256 (64 sets x 4 ways x 64b/bank)
+// - RVC-ready 128-bit fetch block delivery (Invariant I4): f3_data_128_o
+//   delivers 2 consecutive 64-bit doublewords ({word_{w+1}, word_w}) per cycle
+//   via interleaved even/odd bank muxes; f3_data_o = f3_data_128_o[63:0].
+// - F2 stall hold-registers (f2_hold_tags_q / f2_hold_data_q) preserve sync
+//   SRAM outputs across arbitrary multi-cycle F2 backpressure stalls.
+// - 1-cycle registered refill-to-read bypass eliminates SRAM R/W collision deps.
+// - Pipelined 1-cycle tag compare for coherent single-line l1i_inval_line.
+// - Dual I-MSHRs (MSHR0 demand, MSHR1 conservative same-page NLP prefetch).
+// Reference: docs/architecture/slice3-v1.md §2 (I1, I4, I6), §3.2.2
 // =============================================================================
 
 `include "fursoy_s1_pkg.sv"
+`include "fursoy_s3_sram_macros.sv"
 
 /* verilator lint_off UNUSEDSIGNAL */
 module fursoy_s1_l1i
@@ -42,7 +36,7 @@ module fursoy_s1_l1i
     input  logic              rst_i,
 
     // -------------------------------------------------------------------------
-    // Stage F1 Request Interface (from GenPC & ITLB)
+    // Stage F1 Request Interface (from GenPC & ITLB; VIPT index = f1_req_pc_i[11:6])
     // -------------------------------------------------------------------------
     input  logic              f1_req_valid_i,
     input  logic [63:0]       f1_req_pc_i,          // 64-bit fetch PC
@@ -66,7 +60,8 @@ module fursoy_s1_l1i
     // -------------------------------------------------------------------------
     output logic              f3_valid_o,
     output logic [63:0]       f3_pc_o,
-    output logic [63:0]       f3_data_o,            // 64-bit fetch block (two 32-bit instructions)
+    output logic [63:0]       f3_data_o,            // Active 64-bit fetch block (f3_data_128_o[63:0])
+    output logic [127:0]      f3_data_128_o,        // RVC-ready 128-bit aligned fetch block (I4)
     output logic              f3_exception_valid_o,
     output logic [4:0]        f3_exception_cause_o,
     output logic [63:0]       f3_fault_addr_o,
@@ -103,19 +98,11 @@ module fursoy_s1_l1i
 );
 
     // =========================================================================
-    // 1. Cache Storage Arrays (16 KiB 4-Way: 64 Sets, 4 Ways, 64-Byte Line)
+    // 1. Metadata Flop Arrays (Valid + PLRU) & Helpers
     // =========================================================================
-    // Physical Tag: PA[55:12] (44 bits)
-    // Set Index:   PA[11:6]  (6 bits)
-    // Line Offset: PA[5:0]   (6 bits)
-    logic [43:0]  tag_array   [L1I_SETS][L1I_WAYS];
-    logic         valid_array [L1I_SETS][L1I_WAYS];
-    logic [511:0] data_array  [L1I_SETS][L1I_WAYS];
-    logic [L1I_SETS-1:0][2:0] plru_array;
+    logic [L1I_WAYS-1:0] valid_array_q [L1I_SETS];
+    logic [2:0] plru_array [L1I_SETS];
 
-    // -------------------------------------------------------------------------
-    // 3-bit Tree-PLRU Helper Functions
-    // -------------------------------------------------------------------------
     function automatic logic [1:0] plru_victim(input logic [2:0] plru, input logic [3:0] valids);
         for (int w = 0; w < 4; w++) begin
             if (!valids[w]) return 2'(w);
@@ -136,47 +123,41 @@ module fursoy_s1_l1i
         return next_plru;
     endfunction
 
-    // F1 Pipeline Registers (F1 -> F2 synchronous lookup)
-    logic        f2_valid_q;
-    logic [63:0] f2_pc_q;
-    logic [55:0] f2_pa_q;
-    logic        f2_page_fault_q;
-    logic        f2_access_fault_q;
+    // Balanced 4-level tree 44-bit equality comparator (avoids 18-level Yosys ripple chain)
+    function automatic logic eq44_tree(input logic [43:0] a, input logic [43:0] b);
+        logic [43:0] x;
+        logic [10:0] g1;
+        logic [2:0]  g2;
+        x = ~(a ^ b);
+        for (int i = 0; i < 11; i++) g1[i] = &x[i*4 +: 4];
+        g2[0] = &g1[3:0];
+        g2[1] = &g1[7:4];
+        g2[2] = &g1[10:8];
+        return &g2;
+    endfunction
 
-    wire [5:0]  f2_set       = f2_pa_q[11:6];
-    wire [43:0] f2_tag       = f2_pa_q[55:12];
-    wire [2:0]  f2_word_idx  = f2_pa_q[5:3]; // 64-bit word index within 512-bit cache line
-    wire [49:0] f2_line_addr = f2_pa_q[55:6];
-
-    // Tag comparison across all 4 ways for Stage F2 access
-    logic [L1I_WAYS-1:0] way_hit;
-    always_comb begin
-        for (int w = 0; w < L1I_WAYS; w++) begin
-            way_hit[w] = valid_array[f2_set][w] && (tag_array[f2_set][w] == f2_tag);
-        end
-    end
-
-    wire cache_hit = |way_hit;
-    logic [1:0] hit_way;
-    always_comb begin
-        hit_way = 2'd0;
-        for (int w = 0; w < L1I_WAYS; w++) begin
-            if (way_hit[w]) hit_way = 2'(w);
-        end
-    end
-
-    // Extract 64-bit instruction block from 512-bit cache line
-    function automatic logic [63:0] extract_fetch_block(
+    // Extract 128-bit fetch block ({word_{idx+1}, word_idx}) from a 512-bit line (zero-padded at word 7)
+    function automatic logic [127:0] extract_fetch_block_128(
         input logic [511:0] line_data,
         input logic [2:0]   word_idx
     );
-        return line_data[word_idx*64 +: 64];
+        logic [63:0] lo_dw;
+        logic [63:0] hi_dw;
+        case (word_idx)
+            3'd0: begin lo_dw = line_data[63:0];    hi_dw = line_data[127:64];  end
+            3'd1: begin lo_dw = line_data[127:64];  hi_dw = line_data[191:128]; end
+            3'd2: begin lo_dw = line_data[191:128]; hi_dw = line_data[255:192]; end
+            3'd3: begin lo_dw = line_data[255:192]; hi_dw = line_data[319:256]; end
+            3'd4: begin lo_dw = line_data[319:256]; hi_dw = line_data[383:320]; end
+            3'd5: begin lo_dw = line_data[383:320]; hi_dw = line_data[447:384]; end
+            3'd6: begin lo_dw = line_data[447:384]; hi_dw = line_data[511:448]; end
+            3'd7: begin lo_dw = line_data[511:448]; hi_dw = 64'd0;              end
+        endcase
+        return {hi_dw, lo_dw};
     endfunction
 
-    wire [63:0] hit_data = extract_fetch_block(data_array[f2_set][hit_way], f2_word_idx);
-
     // =========================================================================
-    // 2. Dual Instruction MSHRs (2 Entries) & NLP Arbitration — Section 7.2
+    // 2. Dual Instruction MSHRs & Refill Write Control
     // =========================================================================
     typedef struct packed {
         logic        valid;
@@ -197,66 +178,281 @@ module fursoy_s1_l1i
 
     assign imshr_occ_o = (imshr_q[0].valid ? 2'd1 : 2'd0) + (imshr_q[1].valid ? 2'd1 : 2'd0);
 
-    // Matching in-flight I-MSHR evaluation for Stage F2 access
+    // Refill install evaluation (shared across SRAMs, valid_array_q, bypasses)
+    wire       rsp_slot = bus_rd_rsp_tag_i[0];
+    wire       rsp_mshr_accept = bus_rd_rsp_valid_i && imshr_q[rsp_slot].valid &&
+                                 (imshr_discard_cnt_q[rsp_slot] == 2'd0) &&
+                                 !l1i_inval_all_i &&
+                                 !(sfence_vma_i && (rsp_slot == 1'b1) && imshr_q[1].is_prefetch);
+    wire       rsp_line_inv_hit = imshr_line_inval_q[rsp_slot] ||
+                                  (l1i_inval_line_valid_i && (l1i_inval_line_addr_i == imshr_q[rsp_slot].line_addr));
+    wire       refill_install_en = rsp_mshr_accept && !bus_rd_rsp_error_i && !rsp_line_inv_hit;
+    wire [5:0] refill_set        = imshr_q[rsp_slot].set_idx;
+    wire [43:0] refill_tag       = imshr_q[rsp_slot].tag;
+    wire [1:0] refill_victim_way = plru_victim(plru_array[refill_set], valid_array_q[refill_set]);
+
+    logic [3:0] refill_wmask;
+    always_comb begin
+        refill_wmask = 4'b0000;
+        case (refill_victim_way)
+            2'd0: refill_wmask = 4'b0001;
+            2'd1: refill_wmask = 4'b0010;
+            2'd2: refill_wmask = 4'b0100;
+            2'd3: refill_wmask = 4'b1000;
+        endcase
+    end
+
+    // =========================================================================
+    // 3. Stage F1 -> F2 Pipeline & Synchronous 1R1W SRAM Macros (I1, I4)
+    // =========================================================================
+    logic        f2_valid_q;
+    logic [63:0] f2_pc_q;
+    logic [55:0] f2_pa_q;
+    logic        f2_page_fault_q;
+    logic        f2_access_fault_q;
+
+    wire [5:0]  f1_set       = f1_req_pc_i[11:6];
+    wire [2:0]  f1_word_idx  = f1_req_pc_i[5:3];
+
+    wire [5:0]  f2_set       = f2_pa_q[11:6];
+    wire [43:0] f2_tag       = f2_pa_q[55:12];
+    wire [2:0]  f2_word_idx  = f2_pa_q[5:3];
+    wire [49:0] f2_line_addr = f2_pa_q[55:6];
+
+    // Demand Tag SRAM (64 sets x 4 ways x 44b)
+    logic [175:0] dem_tag_sram_q;
+    fursoy_sram_1r1w_64x176 u_tag_sram_dem (
+        .clk_i   (clk_i),
+        .ren_i   (1'b1),
+        .raddr_i (f1_set),
+        .rdata_o (dem_tag_sram_q),
+        .wen_i   (refill_install_en),
+        .waddr_i (refill_set),
+        .wmask_i (refill_wmask),
+        .wdata_i ({4{refill_tag}})
+    );
+
+    // 8 Banked Data SRAMs (word 0..7, each 64 sets x 4 ways x 64b) -> 16 KiB exact
+    logic [255:0] data_bank_sram_q [8];
+    generate
+        for (genvar b = 0; b < 8; b++) begin : gen_data_bank
+            fursoy_sram_1r1w_64x256 u_data_sram (
+                .clk_i   (clk_i),
+                .ren_i   (1'b1),
+                .raddr_i (f1_set),
+                .rdata_o (data_bank_sram_q[b]),
+                .wen_i   (refill_install_en),
+                .waddr_i (refill_set),
+                .wmask_i (refill_wmask),
+                .wdata_i ({4{bus_rd_rsp_data_i[b*64 +: 64]}})
+            );
+        end
+    endgenerate
+
+    // Auxiliary Tag SRAM (shared: priority 1 = coherent l1i_inval_line, priority 2 = NLP tag probe)
+    logic        inval_s1_valid_q;
+    logic [49:0] inval_s1_addr_q;
+    logic        inval_s1_refill_byp_q;
+    logic [1:0]  inval_s1_refill_way_q;
+    logic [43:0] inval_s1_refill_tag_q;
+
+    logic        nlp_probe_valid_q;
+    logic [5:0]  nlp_probe_set_q;
+
+    // Forward declarations for F2 hold & NLP candidate set (aux_raddr decoupled from dem tag SRAM!)
+    logic        f2_hold;
+    logic [5:0]  cand_set;
+    logic        any_waiter_pending;
+    logic        f2_skid_valid_w;
+
+    wire [5:0] aux_raddr = l1i_inval_line_valid_i ? l1i_inval_line_addr_i[5:0] :
+                           (imshr_q[0].valid && imshr_q[0].req_sent) ? (imshr_q[0].set_idx + 6'd1) :
+                           (!f2_skid_valid_w && !any_waiter_pending && f1_req_valid_i) ? (f1_set + 6'd1) :
+                           (f2_set + 6'd1);
+
+    logic [175:0] aux_tag_sram_q;
+    fursoy_sram_1r1w_64x176 u_tag_sram_aux (
+        .clk_i   (clk_i),
+        .ren_i   (1'b1),
+        .raddr_i (aux_raddr),
+        .rdata_o (aux_tag_sram_q),
+        .wen_i   (refill_install_en),
+        .waddr_i (refill_set),
+        .wmask_i (refill_wmask),
+        .wdata_i ({4{refill_tag}})
+    );
+
+    // -------------------------------------------------------------------------
+    // F2 SRAM Output Hold-Registers & Same-Cycle Refill Bypass
+    // -------------------------------------------------------------------------
+    logic         f2_sram_hold_valid_q;
+    logic [43:0]  f2_hold_tags_q [L1I_WAYS];
+    logic [127:0] f2_hold_data_q [L1I_WAYS];
+
+    logic         f2_refill_byp_valid_q;
+    logic [1:0]   f2_refill_byp_way_q;
+    logic [43:0]  f2_refill_byp_tag_q;
+    logic [127:0] f2_refill_byp_data_q;
+
+    // Even/Odd Bank 4:1 Mux -> RVC-ready 128-bit per-way extraction from sync SRAMs
+    wire [1:0] f2_even_sel = f2_word_idx[0] ? (f2_word_idx[2:1] + 2'd1) : f2_word_idx[2:1];
+    wire [1:0] f2_odd_sel  = f2_word_idx[2:1];
+
+    logic [255:0] sram_even_ways;
+    logic [255:0] sram_odd_ways;
+    always_comb begin
+        case (f2_even_sel)
+            2'd0: sram_even_ways = data_bank_sram_q[0];
+            2'd1: sram_even_ways = data_bank_sram_q[2];
+            2'd2: sram_even_ways = data_bank_sram_q[4];
+            2'd3: sram_even_ways = data_bank_sram_q[6];
+        endcase
+        case (f2_odd_sel)
+            2'd0: sram_odd_ways = data_bank_sram_q[1];
+            2'd1: sram_odd_ways = data_bank_sram_q[3];
+            2'd2: sram_odd_ways = data_bank_sram_q[5];
+            2'd3: sram_odd_ways = data_bank_sram_q[7];
+        endcase
+    end
+
+    logic [43:0]  eff_f2_tags [L1I_WAYS];
+    logic [127:0] eff_f2_data [L1I_WAYS];
+    always_comb begin
+        for (int w = 0; w < L1I_WAYS; w++) begin
+            logic [63:0]  ev_dw, od_dw, lo_dw, hi_dw;
+            logic [43:0]  live_tag;
+            logic [127:0] live_data;
+
+            ev_dw = sram_even_ways[w*64 +: 64];
+            od_dw = sram_odd_ways[w*64 +: 64];
+            lo_dw = f2_word_idx[0] ? od_dw : ev_dw;
+            hi_dw = (f2_word_idx == 3'd7) ? 64'd0 : (f2_word_idx[0] ? ev_dw : od_dw);
+
+            live_tag  = (f2_refill_byp_valid_q && (f2_refill_byp_way_q == 2'(w)))
+                      ? f2_refill_byp_tag_q
+                      : dem_tag_sram_q[w*44 +: 44];
+            live_data = (f2_refill_byp_valid_q && (f2_refill_byp_way_q == 2'(w)))
+                      ? f2_refill_byp_data_q
+                      : {hi_dw, lo_dw};
+
+            eff_f2_tags[w] = f2_sram_hold_valid_q ? f2_hold_tags_q[w] : live_tag;
+            eff_f2_data[w] = f2_sram_hold_valid_q ? f2_hold_data_q[w] : live_data;
+        end
+    end
+
+    // Suppress hit if F2 line is concurrently being invalidated by coherent snoop
+    wire f2_inval_kill = (l1i_inval_line_valid_i && (f2_line_addr == l1i_inval_line_addr_i)) ||
+                         (inval_s1_valid_q && (f2_line_addr == inval_s1_addr_q));
+
+    // Direct SRAM 44-bit tag compare with balanced 3-level (* keep *) tree (bypass & hold muxed AFTER eq44!)
+    (* keep *) logic [3:0][10:0] dem_eq_g1;
+    (* keep *) logic [3:0][2:0]  dem_eq_g2;
+    logic [L1I_WAYS-1:0]         dem_sram_tag_eq;
+    always_comb begin
+        for (int w = 0; w < L1I_WAYS; w++) begin
+            logic [43:0] x;
+            x = ~(dem_tag_sram_q[w*44 +: 44] ^ f2_tag);
+            for (int i = 0; i < 11; i++) begin
+                dem_eq_g1[w][i] = &x[i*4 +: 4];
+            end
+            dem_eq_g2[w][0]    = &dem_eq_g1[w][3:0];
+            dem_eq_g2[w][1]    = &dem_eq_g1[w][7:4];
+            dem_eq_g2[w][2]    = &dem_eq_g1[w][10:8];
+            dem_sram_tag_eq[w] = &dem_eq_g2[w];
+        end
+    end
+
+    wire f2_refill_byp_tag_eq = eq44_tree(f2_refill_byp_tag_q, f2_tag);
+
+    (* keep *) logic [L1I_WAYS-1:0] way_hit;
+    always_comb begin
+        for (int w = 0; w < L1I_WAYS; w++) begin
+            logic tag_eq_live, tag_eq_eff;
+            tag_eq_live = (f2_refill_byp_valid_q && (f2_refill_byp_way_q == 2'(w)))
+                        ? f2_refill_byp_tag_eq
+                        : dem_sram_tag_eq[w];
+            tag_eq_eff  = f2_sram_hold_valid_q
+                        ? eq44_tree(f2_hold_tags_q[w], f2_tag)
+                        : tag_eq_live;
+            way_hit[w]  = !f2_inval_kill && valid_array_q[f2_set][w] && tag_eq_eff;
+        end
+    end
+
+    (* keep *) wire cache_hit = |way_hit;
+    logic [1:0] hit_way;
+    always_comb begin
+        hit_way = 2'd0;
+        for (int w = 0; w < L1I_WAYS; w++) begin
+            if (way_hit[w]) hit_way = 2'(w);
+        end
+    end
+
+    // 1-hot 4-way AND-OR (tags are unique per set -> 2-gate AOI22+NAND2 vs 4-level priority mux!)
+    wire [127:0] hit_data_128 = ({128{way_hit[0]}} & eff_f2_data[0]) |
+                                ({128{way_hit[1]}} & eff_f2_data[1]) |
+                                ({128{way_hit[2]}} & eff_f2_data[2]) |
+                                ({128{way_hit[3]}} & eff_f2_data[3]);
+
+    // =========================================================================
+    // 4. MSHR Matching, Skid Buffer & NLP Candidate Evaluation
+    // =========================================================================
     wire mshr0_match = imshr_q[0].valid && (imshr_q[0].line_addr == f2_line_addr);
     wire mshr1_match = imshr_q[1].valid && (imshr_q[1].line_addr == f2_line_addr);
 
     wire f2_miss = f2_valid_q && !cache_hit && !f2_page_fault_q && !f2_access_fault_q;
     wire mshr1_collision = f2_miss && mshr1_match;
 
-    // Stage F2 Synchronous Skid Buffer (Section 3.2 & 17)
     typedef struct packed {
-        logic        valid;
-        logic [63:0] pc;
-        logic [63:0] data;
-        logic        exception_valid;
-        logic [4:0]  exception_cause;
-        logic [63:0] fault_addr;
+        logic         valid;
+        logic [63:0]  pc;
+        logic [127:0] data_128;
+        logic         exception_valid;
+        logic [4:0]   exception_cause;
+        logic [63:0]  fault_addr;
     } skid_entry_t;
 
     skid_entry_t f2_skid_q;
+    assign f2_skid_valid_w      = f2_skid_q.valid;
     assign diag_f2_skid_valid_o = f2_skid_q.valid;
 
-    // Active demand waiters in MSHRs (enforce strict in-order F3 delivery)
     wire mshr0_has_waiter   = imshr_q[0].valid && imshr_q[0].waiter_valid;
     wire mshr1_has_waiter   = imshr_q[1].valid && imshr_q[1].waiter_valid && !imshr_q[1].suppress_push;
-    wire any_waiter_pending = mshr0_has_waiter || mshr1_has_waiter;
+    assign any_waiter_pending = mshr0_has_waiter || mshr1_has_waiter;
 
     wire mshr1_rsp_arriving = bus_rd_rsp_valid_i && (bus_rd_rsp_tag_i[0] == 1'b1);
 
-    // -------------------------------------------------------------------------
     // Next-Line Prefetch Candidate Evaluation (§7.1, §7.2, §7.3)
-    // -------------------------------------------------------------------------
-    // Base line address for next-line prefetch: either in-flight MSHR0 demand miss or active F2 demand access
     wire [49:0] nlp_base_line_addr = (imshr_q[0].valid && imshr_q[0].req_sent) ? imshr_q[0].line_addr : f2_line_addr;
     wire        nlp_trigger_valid  = (imshr_q[0].valid && imshr_q[0].req_sent) || (f2_valid_q && !f2_page_fault_q && !f2_access_fault_q);
 
-    // Strict same-page boundary: line 63 of 4 KiB page aborts silently (§7.3)
     wire nlp_page_boundary_abort = (nlp_base_line_addr[5:0] == 6'b111111);
 
-    wire [49:0] cand_line_addr = nlp_base_line_addr + 50'd1;
-    wire [5:0]  cand_set       = cand_line_addr[5:0];
-    wire [43:0] cand_tag       = cand_line_addr[49:6]; // Same tag within same page!
+    // Same-page NLP candidate: page_boundary_abort gates all uses when [5:0]==6'h3F,
+    // so cand_tag == nlp_base_line_addr[49:6] identically (eliminates 50-bit ripple adder!).
+    wire [5:0]  cand_set_next  = nlp_base_line_addr[5:0] + 6'd1;
+    wire [49:0] cand_line_addr = {nlp_base_line_addr[49:6], cand_set_next};
+    assign      cand_set       = cand_set_next;
+    wire [43:0] cand_tag       = nlp_base_line_addr[49:6];
 
-    // Check candidate residency in L1I tag array
-    logic cand_tag_hit;
+    // Check candidate residency via sync aux tag SRAM (when probe aligns with cand_set)
+    wire nlp_probe_ready = nlp_probe_valid_q && (nlp_probe_set_q == cand_set) &&
+                           !inval_s1_valid_q && !l1i_inval_line_valid_i;
+
+    logic [L1I_WAYS-1:0] cand_way_hit;
     always_comb begin
-        cand_tag_hit = 1'b0;
         for (int w = 0; w < L1I_WAYS; w++) begin
-            if (valid_array[cand_set][w] && (tag_array[cand_set][w] == cand_tag)) begin
-                cand_tag_hit = 1'b1;
-            end
+            cand_way_hit[w] = nlp_probe_ready && valid_array_q[nlp_probe_set_q][w] &&
+                              eq44_tree(aux_tag_sram_q[w*44 +: 44], cand_tag);
         end
     end
+    wire cand_tag_hit = |cand_way_hit;
 
     wire cand_mshr0_match = imshr_q[0].valid && (imshr_q[0].line_addr == cand_line_addr);
     wire cand_mshr1_match = imshr_q[1].valid && (imshr_q[1].line_addr == cand_line_addr);
     wire cand_already_resident = cand_tag_hit || cand_mshr0_match || cand_mshr1_match;
 
-    // Gating conditions for MSHR1 prefetch allocation (§7.2)
     wire mshr0_idle_or_sent = !imshr_q[0].valid || imshr_q[0].req_sent;
 
-    // Bus request triggers & MSHR ownership transfer
     wire mshr0_fresh_req   = !redirect_flush_i && !l1i_inval_all_i && !f2_skid_q.valid && !mshr1_has_waiter &&
                              f2_miss && !mshr0_match && !mshr1_match && !imshr_q[0].valid &&
                              (imshr_discard_cnt_q[0] == 2'd0);
@@ -266,7 +462,7 @@ module fursoy_s1_l1i
                              mshr1_collision && imshr_q[1].is_prefetch && !imshr_q[1].waiter_valid &&
                              !mshr1_rsp_arriving && !mshr0_has_waiter;
 
-    wire nlp_alloc_eligible = nlp_trigger_valid &&
+    wire nlp_alloc_eligible = nlp_trigger_valid && nlp_probe_ready &&
                               !nlp_page_boundary_abort && !cand_already_resident &&
                               !imshr_q[1].valid && (imshr_discard_cnt_q[1] == 2'd0) && mshr0_idle_or_sent &&
                               (fq_free_count_i >= 5'd2) &&
@@ -279,34 +475,19 @@ module fursoy_s1_l1i
 
     // -------------------------------------------------------------------------
     // External Bus Read Request Arbitration (Strict Demand Prioritization)
+    // Pre-select DFF-only retry path so SRAM cache_hit drives only a single 2:1 mux!
     // -------------------------------------------------------------------------
-    logic        bus_req_valid;
-    logic [49:0] bus_req_addr;
-    logic [1:0]  bus_req_tag;
+    wire        mshr1_retry_cand  = !redirect_flush_i && !l1i_inval_all_i && !sfence_vma_i &&
+                                    imshr_q[1].valid && !imshr_q[1].req_sent && !ptw_req_active_i && !mshr0_retry_req;
+    wire        retry_req_valid   = mshr0_retry_req || mshr1_retry_cand;
+    wire [49:0] retry_req_addr    = mshr0_retry_req ? imshr_q[0].line_addr
+                                  : mshr1_retry_cand ? imshr_q[1].line_addr : 50'd0;
+    wire [1:0]  retry_req_tag     = mshr0_retry_req ? 2'd0 : (mshr1_retry_cand ? 2'd1 : 2'd0);
 
-    always_comb begin
-        bus_req_valid = 1'b0;
-        bus_req_addr  = '0;
-        bus_req_tag   = 2'd0;
-
-        if (mshr0_fresh_req) begin
-            bus_req_valid = 1'b1;
-            bus_req_addr  = f2_line_addr;
-            bus_req_tag   = 2'd0;
-        end else if (mshr0_retry_req) begin
-            bus_req_valid = 1'b1;
-            bus_req_addr  = imshr_q[0].line_addr;
-            bus_req_tag   = 2'd0;
-        end else if (mshr1_retry_req) begin
-            bus_req_valid = 1'b1;
-            bus_req_addr  = imshr_q[1].line_addr;
-            bus_req_tag   = 2'd1;
-        end else if (mshr1_fresh_req) begin
-            bus_req_valid = 1'b1;
-            bus_req_addr  = cand_line_addr;
-            bus_req_tag   = 2'd1;
-        end
-    end
+    (* keep *) wire mshr0_fresh_sel = mshr0_fresh_req;
+    wire        bus_req_valid = mshr0_fresh_sel || retry_req_valid;
+    wire [49:0] bus_req_addr  = mshr0_fresh_sel ? f2_line_addr : retry_req_addr;
+    wire [1:0]  bus_req_tag   = mshr0_fresh_sel ? 2'd0         : retry_req_tag;
 
     assign bus_rd_req_valid_o = bus_req_valid;
     assign bus_rd_req_addr_o  = bus_req_addr;
@@ -320,7 +501,7 @@ module fursoy_s1_l1i
     wire f2_consumed        = f2_direct_deliver || mshr0_fresh_req || mshr1_can_promote;
     wire f2_stall_condition = f2_valid_q && !f2_consumed;
 
-    wire f2_hold           = f2_skid_q.valid || f2_stall_condition;
+    assign f2_hold         = f2_skid_q.valid || f2_stall_condition;
     wire f2_stall_upstream = f2_skid_q.valid || stall_f3_i || f2_stall_condition || any_waiter_pending;
     assign f2_stall_f0_o   = f2_stall_upstream;
     assign f2_stall_f1_o   = f2_stall_upstream;
@@ -328,43 +509,40 @@ module fursoy_s1_l1i
     assign l1i_ready_o     = !f2_stall_upstream;
 
     // Delivery Candidate: mutually exclusive between F2 direct delivery and MSHR demand waiter return
-    logic        emerging_valid;
-    logic [63:0] emerging_pc;
-    logic [63:0] emerging_data;
-    logic        emerging_exc_valid;
-    logic [4:0]  emerging_exc_cause;
-    logic [63:0] emerging_fault_addr;
+    logic         emerging_valid;
+    logic [63:0]  emerging_pc;
+    logic [127:0] emerging_data_128;
+    logic         emerging_exc_valid;
+    logic [4:0]   emerging_exc_cause;
+    logic [63:0]  emerging_fault_addr;
 
     always_comb begin
         emerging_valid      = 1'b0;
         emerging_pc         = '0;
-        emerging_data       = '0;
+        emerging_data_128   = '0;
         emerging_exc_valid  = 1'b0;
         emerging_exc_cause  = 5'd0;
         emerging_fault_addr = '0;
 
         if (f2_direct_deliver) begin
             if (f2_page_fault_q) begin
-                // Instruction Page Fault (Cause 12)
                 emerging_valid      = 1'b1;
                 emerging_pc         = f2_pc_q;
-                emerging_data       = 64'd0;
+                emerging_data_128   = 128'd0;
                 emerging_exc_valid  = 1'b1;
                 emerging_exc_cause  = 5'd12;
                 emerging_fault_addr = f2_pc_q;
             end else if (f2_access_fault_q) begin
-                // Instruction Access Fault (Cause 1)
                 emerging_valid      = 1'b1;
                 emerging_pc         = f2_pc_q;
-                emerging_data       = 64'd0;
+                emerging_data_128   = 128'd0;
                 emerging_exc_valid  = 1'b1;
                 emerging_exc_cause  = 5'd1;
                 emerging_fault_addr = f2_pc_q;
             end else if (cache_hit) begin
-                // Cache hit
                 emerging_valid      = 1'b1;
                 emerging_pc         = f2_pc_q;
-                emerging_data       = hit_data;
+                emerging_data_128   = hit_data_128;
                 emerging_exc_valid  = 1'b0;
                 emerging_exc_cause  = 5'd0;
                 emerging_fault_addr = 64'd0;
@@ -372,14 +550,14 @@ module fursoy_s1_l1i
         end else if (bus_rd_rsp_valid_i && (bus_rd_rsp_tag_i[0] == 1'b0) && mshr0_has_waiter) begin
             emerging_valid      = 1'b1;
             emerging_pc         = imshr_q[0].orig_pc;
-            emerging_data       = extract_fetch_block(bus_rd_rsp_data_i, imshr_q[0].word_idx);
+            emerging_data_128   = extract_fetch_block_128(bus_rd_rsp_data_i, imshr_q[0].word_idx);
             emerging_exc_valid  = bus_rd_rsp_error_i;
             emerging_exc_cause  = bus_rd_rsp_error_i ? 5'd1 : 5'd0;
             emerging_fault_addr = imshr_q[0].orig_pc;
         end else if (bus_rd_rsp_valid_i && (bus_rd_rsp_tag_i[0] == 1'b1) && mshr1_has_waiter) begin
             emerging_valid      = 1'b1;
             emerging_pc         = imshr_q[1].orig_pc;
-            emerging_data       = extract_fetch_block(bus_rd_rsp_data_i, imshr_q[1].word_idx);
+            emerging_data_128   = extract_fetch_block_128(bus_rd_rsp_data_i, imshr_q[1].word_idx);
             emerging_exc_valid  = bus_rd_rsp_error_i;
             emerging_exc_cause  = bus_rd_rsp_error_i ? 5'd1 : 5'd0;
             emerging_fault_addr = imshr_q[1].orig_pc;
@@ -391,19 +569,21 @@ module fursoy_s1_l1i
         if (f2_skid_q.valid) begin
             f3_valid_o           = 1'b1;
             f3_pc_o              = f2_skid_q.pc;
-            f3_data_o            = f2_skid_q.data;
+            f3_data_128_o        = f2_skid_q.data_128;
             f3_exception_valid_o = f2_skid_q.exception_valid;
             f3_exception_cause_o = f2_skid_q.exception_cause;
             f3_fault_addr_o      = f2_skid_q.fault_addr;
         end else begin
             f3_valid_o           = emerging_valid;
             f3_pc_o              = emerging_pc;
-            f3_data_o            = emerging_data;
+            f3_data_128_o        = emerging_data_128;
             f3_exception_valid_o = emerging_exc_valid;
             f3_exception_cause_o = emerging_exc_cause;
             f3_fault_addr_o      = emerging_fault_addr;
         end
     end
+
+    assign f3_data_o = f3_data_128_o[63:0];
 
     // Observability & Diagnostics
     assign event_l1i_hit_o          = f2_direct_deliver && cache_hit && !f2_page_fault_q && !f2_access_fault_q;
@@ -412,27 +592,42 @@ module fursoy_s1_l1i
     assign diag_nlp_hit_o           = event_l1i_hit_o;
     assign diag_nlp_promote_o       = mshr1_can_promote;
     assign diag_nlp_abort_page_o    = nlp_trigger_valid && nlp_page_boundary_abort && !imshr_q[1].valid;
-    assign diag_nlp_drop_resident_o = nlp_trigger_valid && !nlp_page_boundary_abort && cand_already_resident && !imshr_q[1].valid;
+    assign diag_nlp_drop_resident_o = nlp_trigger_valid && nlp_probe_ready && !nlp_page_boundary_abort && cand_already_resident && !imshr_q[1].valid;
 
     // =========================================================================
-    // 4. Sequential State Management (Arrays, MSHRs, Skid Buffer)
+    // 5. Sequential State Management (Valid, PLRU, MSHRs, Skid, Hold, Snoop)
     // =========================================================================
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
-            f2_valid_q        <= 1'b0;
-            f2_pc_q           <= '0;
-            f2_pa_q           <= '0;
-            f2_page_fault_q   <= 1'b0;
-            f2_access_fault_q <= 1'b0;
-            f2_skid_q         <= '0;
-            plru_array        <= '0;
+            f2_valid_q            <= 1'b0;
+            f2_pc_q               <= '0;
+            f2_pa_q               <= '0;
+            f2_page_fault_q       <= 1'b0;
+            f2_access_fault_q     <= 1'b0;
+            f2_skid_q             <= '0;
+            for (int s = 0; s < L1I_SETS; s++) begin
+                plru_array[s] <= 3'd0;
+            end
+            f2_sram_hold_valid_q  <= 1'b0;
+            f2_refill_byp_valid_q <= 1'b0;
+            f2_refill_byp_way_q   <= 2'd0;
+            f2_refill_byp_tag_q   <= '0;
+            f2_refill_byp_data_q  <= '0;
+            inval_s1_valid_q      <= 1'b0;
+            inval_s1_addr_q       <= '0;
+            inval_s1_refill_byp_q <= 1'b0;
+            inval_s1_refill_way_q <= 2'd0;
+            inval_s1_refill_tag_q <= '0;
+            nlp_probe_valid_q     <= 1'b0;
+            nlp_probe_set_q       <= 6'd0;
+
+            for (int w = 0; w < L1I_WAYS; w++) begin
+                f2_hold_tags_q[w] <= '0;
+                f2_hold_data_q[w] <= '0;
+            end
 
             for (int s = 0; s < L1I_SETS; s++) begin
-                for (int w = 0; w < L1I_WAYS; w++) begin
-                    valid_array[s][w] <= 1'b0;
-                    tag_array[s][w]   <= '0;
-                    data_array[s][w]  <= '0;
-                end
+                valid_array_q[s] <= '0;
             end
 
             for (int i = 0; i < IMSHR_DEPTH; i++) begin
@@ -460,34 +655,58 @@ module fursoy_s1_l1i
             end
 
             // -----------------------------------------------------------------
-            // A. FENCE.I Flash Invalidation & SFENCE.VMA Translation Purge
+            // A. FENCE.I Flash Invalidation, Coherent Pipelined Snoop & SFENCE
             // -----------------------------------------------------------------
             if (l1i_inval_all_i) begin
                 for (int s = 0; s < L1I_SETS; s++) begin
-                    for (int w = 0; w < L1I_WAYS; w++) begin
-                        valid_array[s][w] <= 1'b0;
-                    end
+                    valid_array_q[s] <= '0;
                 end
                 imshr_q[0].valid      <= 1'b0;
                 imshr_q[1].valid      <= 1'b0;
                 imshr_line_inval_q[0] <= 1'b0;
                 imshr_line_inval_q[1] <= 1'b0;
+                inval_s1_valid_q      <= 1'b0;
+                nlp_probe_valid_q     <= 1'b0;
             end else begin
-                if (l1i_inval_line_valid_i) begin
+                // Resolve Stage-1 pipelined single-line coherent invalidation
+                if (inval_s1_valid_q) begin
                     for (int w = 0; w < L1I_WAYS; w++) begin
-                        if (valid_array[l1i_inval_line_addr_i[5:0]][w] &&
-                            (tag_array[l1i_inval_line_addr_i[5:0]][w] == l1i_inval_line_addr_i[49:6])) begin
-                            valid_array[l1i_inval_line_addr_i[5:0]][w] <= 1'b0;
+                        logic [43:0] snoop_cmp_tag;
+                        snoop_cmp_tag = (inval_s1_refill_byp_q && (inval_s1_refill_way_q == 2'(w)))
+                                      ? inval_s1_refill_tag_q
+                                      : aux_tag_sram_q[w*44 +: 44];
+                        if (valid_array_q[inval_s1_addr_q[5:0]][w] && (snoop_cmp_tag == inval_s1_addr_q[49:6])) begin
+                            valid_array_q[inval_s1_addr_q[5:0]][w] <= 1'b0;
                         end
                     end
+                end
+
+                // Launch next single-line coherent invalidation or NLP probe on aux SRAM
+                if (l1i_inval_line_valid_i) begin
+                    inval_s1_valid_q      <= 1'b1;
+                    inval_s1_addr_q       <= l1i_inval_line_addr_i;
+                    inval_s1_refill_byp_q <= refill_install_en && (refill_set == l1i_inval_line_addr_i[5:0]);
+                    inval_s1_refill_way_q <= refill_victim_way;
+                    inval_s1_refill_tag_q <= refill_tag;
+                    nlp_probe_valid_q     <= 1'b0;
                     for (int i = 0; i < IMSHR_DEPTH; i++) begin
                         if (imshr_q[i].valid && (imshr_q[i].line_addr == l1i_inval_line_addr_i)) begin
                             imshr_line_inval_q[i] <= 1'b1;
                         end
                     end
+                end else begin
+                    inval_s1_valid_q      <= 1'b0;
+                    inval_s1_refill_byp_q <= 1'b0;
+                    // Track aux tag SRAM NLP probe residency
+                    if (refill_install_en && (refill_set == aux_raddr)) begin
+                        nlp_probe_valid_q <= 1'b0;
+                    end else begin
+                        nlp_probe_valid_q <= 1'b1;
+                        nlp_probe_set_q   <= aux_raddr;
+                    end
                 end
+
                 if (sfence_vma_i) begin
-                    // SFENCE.VMA purges active speculative prefetch tracking (§7.4)
                     if (imshr_q[1].valid && imshr_q[1].is_prefetch) begin
                         imshr_q[1].valid <= 1'b0;
                     end
@@ -508,7 +727,7 @@ module fursoy_s1_l1i
                 if (emerging_valid && !f2_skid_q.valid) begin
                     f2_skid_q.valid           <= 1'b1;
                     f2_skid_q.pc              <= emerging_pc;
-                    f2_skid_q.data            <= emerging_data;
+                    f2_skid_q.data_128        <= emerging_data_128;
                     f2_skid_q.exception_valid <= emerging_exc_valid;
                     f2_skid_q.exception_cause <= emerging_exc_cause;
                     f2_skid_q.fault_addr      <= emerging_fault_addr;
@@ -518,20 +737,48 @@ module fursoy_s1_l1i
             end
 
             // -----------------------------------------------------------------
-            // C. F1 -> F2 Pipeline Register Advance
+            // C. F1 -> F2 Pipeline Register Advance & F2 SRAM Hold Latch
             // -----------------------------------------------------------------
             if (redirect_flush_i) begin
-                f2_valid_q        <= 1'b0;
-                f2_pc_q           <= '0;
-                f2_pa_q           <= '0;
-                f2_page_fault_q   <= 1'b0;
-                f2_access_fault_q <= 1'b0;
+                f2_valid_q            <= 1'b0;
+                f2_pc_q               <= '0;
+                f2_pa_q               <= '0;
+                f2_page_fault_q       <= 1'b0;
+                f2_access_fault_q     <= 1'b0;
+                f2_sram_hold_valid_q  <= 1'b0;
+                f2_refill_byp_valid_q <= 1'b0;
             end else if (!f2_hold) begin
-                f2_valid_q        <= f1_req_valid_i;
-                f2_pc_q           <= f1_req_pc_i;
-                f2_pa_q           <= f1_req_pa_i;
-                f2_page_fault_q   <= f1_req_page_fault_i;
-                f2_access_fault_q <= f1_req_access_fault_i;
+                f2_valid_q            <= f1_req_valid_i;
+                f2_pc_q               <= f1_req_pc_i;
+                f2_pa_q               <= f1_req_pa_i;
+                f2_page_fault_q       <= f1_req_page_fault_i;
+                f2_access_fault_q     <= f1_req_access_fault_i;
+                f2_sram_hold_valid_q  <= 1'b0;
+                f2_refill_byp_valid_q <= refill_install_en && (refill_set == f1_set);
+                f2_refill_byp_way_q   <= refill_victim_way;
+                f2_refill_byp_tag_q   <= refill_tag;
+                f2_refill_byp_data_q  <= extract_fetch_block_128(bus_rd_rsp_data_i, f1_word_idx);
+            end else begin
+                // Holding F2 across backpressure: only 1-bit hold valid depends on f2_hold!
+                f2_refill_byp_valid_q <= 1'b0;
+                f2_sram_hold_valid_q  <= 1'b1;
+            end
+
+            // Decoupled F2 SRAM hold payload capture (independent of f2_hold / cache_hit!)
+            if (!f2_sram_hold_valid_q) begin
+                for (int w = 0; w < L1I_WAYS; w++) begin
+                    if (refill_install_en && (refill_set == f2_set) && (refill_victim_way == 2'(w))) begin
+                        f2_hold_tags_q[w] <= refill_tag;
+                        f2_hold_data_q[w] <= extract_fetch_block_128(bus_rd_rsp_data_i, f2_word_idx);
+                    end else begin
+                        f2_hold_tags_q[w] <= eff_f2_tags[w];
+                        f2_hold_data_q[w] <= eff_f2_data[w];
+                    end
+                end
+            end else if (refill_install_en && (refill_set == f2_set)) begin
+                // Coherent update of held F2 set on refill arrival
+                f2_hold_tags_q[refill_victim_way] <= refill_tag;
+                f2_hold_data_q[refill_victim_way] <= extract_fetch_block_128(bus_rd_rsp_data_i, f2_word_idx);
             end
 
             // -----------------------------------------------------------------
@@ -557,12 +804,14 @@ module fursoy_s1_l1i
             // E. MSHR1 Allocation, Handshake, & Demand Promotion (NLP Prefetch)
             // -----------------------------------------------------------------
             if (mshr1_can_promote) begin
-                // Demand Miss Collision: promote speculative prefetch to demand status (§7.2, Rule P2-5)
                 imshr_q[1].is_prefetch   <= 1'b0;
                 imshr_q[1].suppress_push <= 1'b0;
                 imshr_q[1].waiter_valid  <= 1'b1;
                 imshr_q[1].orig_pc       <= f2_pc_q;
                 imshr_q[1].word_idx      <= f2_word_idx;
+                if (mshr1_retry_req && bus_rd_req_ready_i) begin
+                    imshr_q[1].req_sent  <= 1'b1;
+                end
             end else if (mshr1_fresh_req) begin
                 imshr_q[1].valid         <= 1'b1;
                 imshr_q[1].line_addr     <= cand_line_addr;
@@ -571,7 +820,7 @@ module fursoy_s1_l1i
                 imshr_q[1].word_idx      <= 3'd0;
                 imshr_q[1].set_idx       <= cand_set;
                 imshr_q[1].tag           <= cand_tag;
-                imshr_q[1].req_sent      <= bus_rd_req_ready_i;
+                imshr_q[1].req_sent      <= 1'b0; // Registered 1-cycle NLP bus launch via mshr1_retry_req
                 imshr_q[1].is_prefetch   <= 1'b1;
                 imshr_q[1].suppress_push <= 1'b1;
                 imshr_line_inval_q[1]    <= 1'b0;
@@ -580,32 +829,15 @@ module fursoy_s1_l1i
             end
 
             // -----------------------------------------------------------------
-            // F. Handle Memory Refill Arrival
+            // F. Handle Memory Refill Arrival (Valid & PLRU Update; SRAM writes above)
             // -----------------------------------------------------------------
-            if (bus_rd_rsp_valid_i && imshr_q[bus_rd_rsp_tag_i[0]].valid &&
-                (imshr_discard_cnt_q[bus_rd_rsp_tag_i[0]] == 2'd0) &&
-                !l1i_inval_all_i &&
-                !(sfence_vma_i && (bus_rd_rsp_tag_i[0] == 1'b1) && imshr_q[1].is_prefetch)) begin
-                logic rsp_line_inv_hit;
-                rsp_line_inv_hit = imshr_line_inval_q[bus_rd_rsp_tag_i[0]] ||
-                                   (l1i_inval_line_valid_i && (l1i_inval_line_addr_i == imshr_q[bus_rd_rsp_tag_i[0]].line_addr));
-                imshr_q[bus_rd_rsp_tag_i[0]].valid    <= 1'b0; // Deallocate MSHR
-                imshr_line_inval_q[bus_rd_rsp_tag_i[0]] <= 1'b0;
+            if (rsp_mshr_accept) begin
+                imshr_q[rsp_slot].valid      <= 1'b0;
+                imshr_line_inval_q[rsp_slot] <= 1'b0;
 
                 if (!bus_rd_rsp_error_i && !rsp_line_inv_hit) begin
-                    // Install line into L1I Cache Array using 3-bit Tree-PLRU
-                    logic [1:0] victim_way;
-                    logic [3:0] valids;
-                    for (int w = 0; w < L1I_WAYS; w++) begin
-                        valids[w] = valid_array[imshr_q[bus_rd_rsp_tag_i[0]].set_idx][w];
-                    end
-                    victim_way = plru_victim(plru_array[imshr_q[bus_rd_rsp_tag_i[0]].set_idx], valids);
-
-                    valid_array[imshr_q[bus_rd_rsp_tag_i[0]].set_idx][victim_way] <= 1'b1;
-                    tag_array[imshr_q[bus_rd_rsp_tag_i[0]].set_idx][victim_way]   <= imshr_q[bus_rd_rsp_tag_i[0]].tag;
-                    data_array[imshr_q[bus_rd_rsp_tag_i[0]].set_idx][victim_way]  <= bus_rd_rsp_data_i;
-
-                    plru_array[imshr_q[bus_rd_rsp_tag_i[0]].set_idx] <= plru_update(plru_array[imshr_q[bus_rd_rsp_tag_i[0]].set_idx], victim_way);
+                    valid_array_q[refill_set][refill_victim_way] <= 1'b1;
+                    plru_array[refill_set] <= plru_update(plru_array[refill_set], refill_victim_way);
                 end
             end
 
@@ -615,6 +847,18 @@ module fursoy_s1_l1i
             end
         end
     end
+
+`ifndef SYNTHESIS
+    // Verify VIPT index equivalence on every valid non-faulting F1 launch
+    always_ff @(posedge clk_i) begin
+        if (!rst_i && f1_req_valid_i && !f1_req_page_fault_i && !f1_req_access_fault_i && !redirect_flush_i) begin
+            if (f1_req_pc_i[11:6] != f1_req_pa_i[11:6]) begin
+                $fatal(1, "[L1I VIPT ASSERTION FAILED] f1_req_pc[11:6]=0x%02x != f1_req_pa[11:6]=0x%02x",
+                       f1_req_pc_i[11:6], f1_req_pa_i[11:6]);
+            end
+        end
+    end
+`endif
 
 endmodule
 

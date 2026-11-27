@@ -2264,7 +2264,13 @@ module fursoy_s1_core
         vec_src_boff     = vec_src_byte_abs[4:0];
     end
 
-    // VRF Read Address Driver (4 independent read ports: vs2, vs1, v0, old_vd)
+    // VRF Read Address Driver (4 independent 1-cycle synchronous read ports: vs2, vs1, v0, old_vd)
+    logic  vec_vrf_rd_valid_q;
+    vreg_t vec_vrf_last_raddr0_q;
+    vreg_t vec_vrf_last_raddr1_q;
+    vreg_t vec_vrf_last_raddr2_q;
+    vreg_t vec_vrf_last_raddr3_q;
+
     always_comb begin
         vec_vrf_raddr0 = 6'd0;
         vec_vrf_raddr1 = 6'd0;
@@ -2275,6 +2281,19 @@ module fursoy_s1_core
         vec_vrf_ren2   = 4'd0;
         vec_vrf_ren3   = 4'd0;
         case (vec_state_q)
+            VEC_IDLE: begin
+                // Pre-launch VRF SRAM reads on issue so VEC_INIT has data ready on next cycle (0 added latency)
+                if (viq_issue_valid && vec_unit_idle && !vec_viq_issue_squashed) begin
+                    vec_vrf_raddr0 = viq_issue_vs2_map[0];
+                    vec_vrf_raddr1 = viq_issue_vs1_map[0];
+                    vec_vrf_raddr2 = viq_issue_vm_preg;
+                    vec_vrf_raddr3 = viq_issue_old_vd_map[0];
+                    vec_vrf_ren0   = 4'b1111;
+                    vec_vrf_ren1   = 4'b1111;
+                    vec_vrf_ren2   = 4'b1111;
+                    vec_vrf_ren3   = 4'b1111;
+                end
+            end
             VEC_INIT: begin
                 vec_vrf_raddr0 = vec_exec_q.vs2_map_flat[5:0];
                 vec_vrf_raddr1 = vec_exec_q.vs1_map_flat[5:0];
@@ -2321,6 +2340,23 @@ module fursoy_s1_core
         endcase
     end
 
+    // Synchronous 1-cycle VRF read readiness: true iff all active read ports
+    // match the addresses latched on the previous posedge (and no active same-reg WB)
+    wire vec_vrf_any_ren = vec_vrf_ren0[0] || vec_vrf_ren1[0] || vec_vrf_ren2[0] || vec_vrf_ren3[0];
+    wire vec_vrf_wb_hazard = vec_w0_valid_q && (
+        (vec_vrf_ren0[0] && (vec_vrf_raddr0 == vec_w0_paddr_q)) ||
+        (vec_vrf_ren1[0] && (vec_vrf_raddr1 == vec_w0_paddr_q)) ||
+        (vec_vrf_ren2[0] && (vec_vrf_raddr2 == vec_w0_paddr_q)) ||
+        (vec_vrf_ren3[0] && (vec_vrf_raddr3 == vec_w0_paddr_q))
+    );
+    wire vec_vrf_ready = !vec_vrf_any_ren || (
+        vec_vrf_rd_valid_q && !vec_vrf_wb_hazard &&
+        (!vec_vrf_ren0[0] || (vec_vrf_raddr0 == vec_vrf_last_raddr0_q)) &&
+        (!vec_vrf_ren1[0] || (vec_vrf_raddr1 == vec_vrf_last_raddr1_q)) &&
+        (!vec_vrf_ren2[0] || (vec_vrf_raddr2 == vec_vrf_last_raddr2_q)) &&
+        (!vec_vrf_ren3[0] || (vec_vrf_raddr3 == vec_vrf_last_raddr3_q))
+    );
+
     // Registered VRF Writeback Channel
     assign vec_vrf_w0_valid     = vec_w0_valid_q;
     assign vec_vrf_w0_paddr     = vec_w0_paddr_q;
@@ -2339,7 +2375,7 @@ module fursoy_s1_core
     logic         vec_div_busy;
     logic         vec_div_done;
     logic [63:0]  vec_div_result;
-    wire          vec_div_start = (vec_state_q == VEC_EXEC_ELEM) && vec_is_div &&
+    wire          vec_div_start = (vec_state_q == VEC_EXEC_ELEM) && vec_vrf_ready && vec_is_div &&
                                   vec_elem_mask_en && !vec_div_busy && !vec_div_done &&
                                   !vec_exec_squashed && !vec_completing_q;
 
@@ -2361,7 +2397,7 @@ module fursoy_s1_core
     logic         vec_mul_busy;
     logic         vec_mul_done;
     logic [63:0]  vec_mul_result;
-    wire          vec_mul_start = (vec_state_q == VEC_EXEC_ELEM) && vec_is_mul &&
+    wire          vec_mul_start = (vec_state_q == VEC_EXEC_ELEM) && vec_vrf_ready && vec_is_mul &&
                                   vec_elem_mask_en && !vec_mul_busy && !vec_mul_done &&
                                   !vec_exec_squashed && !vec_completing_q;
 
@@ -2456,7 +2492,7 @@ module fursoy_s1_core
 
             VEC_MEM_STEP: begin
                 vec_mem_req_wdata = vec_get_elem(vec_vrf_rdata1, vec_cur_boff, vec_exec_sew);
-                if (vec_elem_mask_en && !vec_mem_rsp_valid) begin
+                if (vec_vrf_ready && vec_elem_mask_en && !vec_mem_rsp_valid) begin
                     vec_mem_req_valid = 1'b1;
                 end
             end
@@ -2495,11 +2531,29 @@ module fursoy_s1_core
             vec_fof_fault_elem    <= 64'd0;
             vec_vstart_inflight_q <= 1'b0;
             vec_vstart_rob_idx_q  <= '0;
+            vec_vrf_rd_valid_q    <= 1'b0;
+            vec_vrf_last_raddr0_q <= 6'd0;
+            vec_vrf_last_raddr1_q <= 6'd0;
+            vec_vrf_last_raddr2_q <= 6'd0;
+            vec_vrf_last_raddr3_q <= 6'd0;
         end else begin
             vec_w0_valid_q      <= 1'b0;
             vec_wb_mask_q       <= '0;
             vec_fof_fault_valid <= 1'b0;
             vec_fof_fault_elem  <= 64'd0;
+
+            // Track addresses latched into 1-cycle synchronous VRF SRAMs on this posedge
+            if (vec_exec_squashed || (vec_completing_q && !vec_w0_valid_q)) begin
+                vec_vrf_rd_valid_q <= 1'b0;
+            end else if (vec_vrf_any_ren) begin
+                vec_vrf_rd_valid_q    <= 1'b1;
+                vec_vrf_last_raddr0_q <= vec_vrf_raddr0;
+                vec_vrf_last_raddr1_q <= vec_vrf_raddr1;
+                vec_vrf_last_raddr2_q <= vec_vrf_raddr2;
+                vec_vrf_last_raddr3_q <= vec_vrf_raddr3;
+            end else begin
+                vec_vrf_rd_valid_q <= 1'b0;
+            end
 
             // Track single active non-zero vstart vector op at dispatch
             if ((retire_valid_o[0] && sub_retire_is_vec[0]) ||
@@ -2558,6 +2612,7 @@ module fursoy_s1_core
                     end
 
                     VEC_INIT: begin
+                        if (vec_vrf_ready) begin
                         vec_rs1_q      <= vec_rs1_data;
                         vec_rs2_q      <= vec_rs2_data;
                         // S3A-M1a: zero behavioral '*' on vstart * stride.
@@ -2614,6 +2669,7 @@ module fursoy_s1_core
                             vec_elem_idx_q <= vec_exec_q.vstart;
                             vec_state_q    <= VEC_EXEC_ELEM;
                         end
+                        end
                     end
 
                     VEC_INIT_STRIDE: begin
@@ -2635,6 +2691,7 @@ module fursoy_s1_core
                     end
 
                     VEC_COPY_OLD: begin
+                        if (vec_vrf_ready) begin
                         vec_w0_valid_q <= 1'b1;
                         vec_w0_paddr_q <= vec_exec_q.vd_map_flat[vec_copy_idx_q[2:0]*6 +: 6];
                         vec_w0_bmask_q <= 32'hFFFF_FFFF;
@@ -2657,9 +2714,11 @@ module fursoy_s1_core
                         end else begin
                             vec_copy_idx_q <= vec_copy_idx_q + 4'd1;
                         end
+                        end
                     end
 
                     VEC_EXEC_SIMD: begin
+                        if (vec_vrf_ready) begin
                         vec_w0_valid_q <= 1'b1;
                         vec_w0_paddr_q <= vec_exec_q.vd_map_flat[vec_beat_idx_q[3:1]*6 +: 6];
                         if (vec_total_beats_q == 5'd1) begin
@@ -2679,9 +2738,11 @@ module fursoy_s1_core
                         end else begin
                             vec_beat_idx_q <= vec_beat_idx_q + 5'd1;
                         end
+                        end
                     end
 
                     VEC_EXEC_ELEM: begin
+                        if (vec_vrf_ready) begin
                         if (vec_is_div) begin
                             if (!vec_elem_mask_en) begin
                                 if ((vec_elem_idx_q + 9'd1) >= vec_exec_q.vl) begin
@@ -2768,6 +2829,7 @@ module fursoy_s1_core
                                 vec_elem_idx_q <= vec_elem_idx_q + 9'd1;
                             end
                         end
+                        end
                     end
 
                     VEC_MASK_WB,
@@ -2779,6 +2841,7 @@ module fursoy_s1_core
                     VEC_MEM_STEP: begin : blk_vmem_step
                         logic [63:0] step_stride;
                         step_stride = vec_is_strided ? vec_rs2_q : (64'd1 << vec_exec_sew);
+                        if (vec_vrf_ready) begin
                         if (!vec_elem_mask_en) begin
                             vec_va_q <= vec_va_q + step_stride;
                             if ((vec_elem_idx_q + 9'd1) >= vec_exec_q.vl) begin
@@ -2817,6 +2880,7 @@ module fursoy_s1_core
                                     vec_elem_idx_q <= vec_elem_idx_q + 9'd1;
                                 end
                             end
+                        end
                         end
                     end
 
