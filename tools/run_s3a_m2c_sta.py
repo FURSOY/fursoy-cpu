@@ -218,35 +218,41 @@ def ensure_sync_sram_lib() -> Path:
     return SRAM_LIB_PATH
 
 
-def audit_netlist_and_log(synth_log: Path, net_file: Path, top_name: str) -> dict[str, Any]:
+def audit_netlist_and_log(synth_log: Path, net_file: Path, top_name: str, allow_sram: bool = True) -> dict[str, Any]:
     txt = synth_log.read_text(errors="ignore")
     mul_cells = len(re.findall(r"\$mul\b", txt))
     div_cells = len(re.findall(r"\$div\b", txt))
     mod_cells = len(re.findall(r"\$mod\b", txt))
-    memwr_cells = len(re.findall(r"\$memwr\b|\$mem2bits\b", txt))
 
     net_txt = net_file.read_text(errors="ignore") if net_file.exists() else ""
     macro_counts: dict[str, int] = {}
     sram_inst_names: list[str] = []
-    for mname in sorted(ALLOWED_SRAM_MACROS):
-        matches = re.findall(rf"^\s*{re.escape(mname)}\s+([^\s(]+)\s*\(", net_txt, flags=re.M)
-        if matches:
-            macro_counts[mname] = len(matches)
-            sram_inst_names.extend(matches)
+    if allow_sram:
+        for mname in sorted(ALLOWED_SRAM_MACROS):
+            matches = re.findall(rf"^\s*{re.escape(mname)}\s+([^\s(]+)\s*\(", net_txt, flags=re.M)
+            if matches:
+                macro_counts[mname] = len(matches)
+                sram_inst_names.extend(matches)
 
     stat_idx = txt.rfind("Printing statistics.")
+    stat_tail = txt[stat_idx:] if stat_idx >= 0 else ""
+    if "=== design hierarchy ===" in stat_tail:
+        stat_tail = stat_tail.split("=== design hierarchy ===")[-1]
+    # Scope $memwr/$mem2bits check strictly to post-synthesis statistics & gate netlist
+    memwr_cells = len(re.findall(r"\$memwr\b|\$mem2bits\b", stat_tail)) + len(
+        re.findall(r"\$memwr\b|\$mem2bits\b", net_txt)
+    )
+
     unexpected_bb: list[str] = []
     if stat_idx >= 0:
-        tail = txt[stat_idx:]
-        if "=== design hierarchy ===" in tail:
-            tail = tail.split("=== design hierarchy ===")[-1]
-        for line in tail.splitlines():
+        for line in stat_tail.splitlines():
             m = re.match(r"^\s*([A-Za-z0-9_$.]+)\s+\d+\s*$", line)
             if not m:
                 continue
             cname = m.group(1)
-            if cname.startswith("fursoy_") and cname != top_name and cname not in ALLOWED_SRAM_MACROS:
-                unexpected_bb.append(cname)
+            if cname.startswith("fursoy_") and cname != top_name:
+                if not allow_sram or cname not in ALLOWED_SRAM_MACROS:
+                    unexpected_bb.append(cname)
 
     return {
         "yosys_mul_cells": mul_cells,
@@ -322,9 +328,12 @@ def run_sync_sram_block(
         try:
             old = json.loads(meta_file.read_text(encoding="utf-8"))
             if old.get("input_shas") == input_shas and old.get("status") == "ok":
+                if synth_log.exists() and net_file.exists():
+                    old.update(audit_netlist_and_log(synth_log, net_file, name, allow_sram=True))
+                    meta_file.write_text(json.dumps(old, indent=2) + "\n", encoding="utf-8")
                 print(
                     f"  [CACHED] {name:24s} | logic={old['yosys']['logic_kge']:7.2f}kGE | "
-                    f"WNS={old['sta']['wns_ns']:+.3f}ns",
+                    f"WNS={old['sta']['wns_ns']:+.3f}ns | memwr={old.get('yosys_memwr_cells')}",
                     flush=True,
                 )
                 return old
@@ -484,10 +493,142 @@ exit
     return res
 
 
+def run_uart_block(timeout_s: int = 180, force: bool = False) -> dict[str, Any]:
+    """Synthesize and time fursoy_s0_uart under canonical Nangate45 500 MHz constraints."""
+    name = "fursoy_s0_uart"
+    sv_path = ROOT / "rtl/platform/fursoy_s0_uart.sv"
+    mdir = BUILD_DIR / "modules" / name
+    mdir.mkdir(parents=True, exist_ok=True)
+    v_file = mdir / f"{name}.v"
+    net_file = mdir / f"{name}_netlist.v"
+    synth_log = mdir / f"{name}_synth.log"
+    sta_tcl = mdir / f"{name}_sta.tcl"
+    sta_log = mdir / f"{name}_sta.log"
+    meta_file = mdir / f"{name}_meta.json"
+
+    input_shas = {sv_path.name: s25.sha256_file(sv_path)}
+    if not force and meta_file.exists():
+        try:
+            old = json.loads(meta_file.read_text(encoding="utf-8"))
+            if old.get("input_shas") == input_shas and old.get("status") == "ok":
+                if synth_log.exists() and net_file.exists():
+                    old.update(audit_netlist_and_log(synth_log, net_file, name, allow_sram=False))
+                    meta_file.write_text(json.dumps(old, indent=2) + "\n", encoding="utf-8")
+                print(
+                    f"  [CACHED] {name:24s} | logic={old['yosys']['logic_kge']:7.2f}kGE | "
+                    f"WNS={old['sta']['wns_ns']:+.3f}ns | memwr={old.get('yosys_memwr_cells')}",
+                    flush=True,
+                )
+                return old
+        except Exception:
+            pass
+
+    sv2v_bin = shutil.which("sv2v") or "sv2v"
+    sv_res = subprocess.run(
+        [
+            sv2v_bin,
+            "-DSYNTHESIS",
+            f"-I{ROOT / 'rtl/core'}",
+            f"-I{ROOT / 'rtl/platform'}",
+            str(sv_path),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=True,
+        timeout=120,
+    )
+    v_file.write_text(normalize_comb_sensitivity(sv_res.stdout), encoding="utf-8")
+
+    abc_script = (
+        "+strash;balance;&get,-n;&nf,-D,1000;&put;"
+        "buffer,-N,32,-S,90;upsize,-D,1000;stime,-p"
+    )
+    ys_cmd = (
+        f"read_liberty -lib {LIB_PATH}; "
+        f"read_verilog -defer {v_file}; "
+        f"hierarchy -check -top {name}; "
+        f"synth -top {name} -noabc -noshare; "
+        f"dfflibmap -liberty {LIB_PATH}; "
+        f"abc -constr {CONSTR_PATH} -liberty {LIB_PATH} -script {abc_script}; "
+        f"opt_clean -purge; "
+        f"write_verilog -noattr -noexpr {net_file}; "
+        f"stat -liberty {LIB_PATH}"
+    )
+
+    print(f"  [SYNTH] {name:24s} (default BASE_ADDR, abc_d1000, 0 blackboxes)...", flush=True)
+    rc, to, synth_s, peak_kib = s25.run_monitored(["yosys", "-p", ys_cmd], synth_log, timeout_s=timeout_s)
+    if to or rc != 0 or not net_file.exists():
+        raise RuntimeError(f"Yosys failed/timed out on {name} (rc={rc}, to={to})")
+
+    audit = audit_netlist_and_log(synth_log, net_file, name, allow_sram=False)
+    yosys_stats = parse_yosys_stats_custom(synth_log)
+
+    tcl = f"""read_liberty {LIB_PATH}
+read_verilog {net_file}
+link_design {name}
+create_clock -name clk -period {s25.TARGET_PERIOD_NS} [get_ports clk_i]
+set_clock_uncertainty {s25.CLK_UNCERTAINTY_NS} [get_clocks clk]
+set_input_delay -clock clk {s25.IO_DELAY_NS} [all_inputs -no_clocks]
+set_output_delay -clock clk {s25.IO_DELAY_NS} [all_outputs]
+report_checks -path_delay max -fields {{slew cap input_pins fanout}} -digits 3
+report_wns
+report_tns
+exit
+"""
+    sta_tcl.write_text(tcl, encoding="utf-8")
+    rc_sta, to_sta, sta_s, _ = s25.run_monitored(
+        [str(STA_BIN), "-no_init", "-exit", str(sta_tcl)], sta_log, timeout_s=120
+    )
+    if to_sta or rc_sta != 0:
+        raise RuntimeError(f"OpenSTA failed on {name} (rc={rc_sta}, to={to_sta})")
+
+    sta_stats = s25.parse_sta_log(sta_log)
+    w1216, w441 = s25.sta_warning_counts(sta_log)
+    wns = sta_stats["wns_ns"]
+    tns = sta_stats["tns_ns"]
+    fmax = s25.est_fmax_from_wns(wns)
+    timing_met = wns is not None and wns >= 0.0 and tns is not None and tns >= 0.0
+
+    res = {
+        "name": name,
+        "params": {"BASE_ADDR": "64'h0000_0000_1000_0000"},
+        "description": "Lite-16550A MMIO UART (4 KiB aperture, DLAB latches, THRE IRQ)",
+        "sv_path": str(sv_path.relative_to(ROOT)),
+        "input_shas": input_shas,
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": round(synth_s, 2),
+        "sta_seconds": round(sta_s, 2),
+        "total_runtime_seconds": round(synth_s + sta_s, 2),
+        "peak_rss_kib": int(peak_kib),
+        "peak_rss_mib": round(peak_kib / 1024.0, 1),
+        "yosys": yosys_stats,
+        "sta": sta_stats,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": fmax,
+        "timing_met_500mhz": timing_met,
+        "warning_1216_count": w1216,
+        "warning_441_count": w441,
+        **audit,
+        "generated_utc": utc_now_iso(),
+    }
+    meta_file.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"  [DONE]  {name:24s} | abc_d1000  | logic={yosys_stats['logic_kge']:7.2f}kGE | "
+        f"tot={yosys_stats['total_kge_incl_sram']:7.2f}kGE | DFFs={yosys_stats['dff_count']:6d} | "
+        f"WNS={wns:+.3f}ns | SL=    N/A | SC=    N/A | Fmax={fmax:6.1f}MHz | "
+        f"Time={res['total_runtime_seconds']:5.1f}s | RSS={res['peak_rss_mib']:6.1f}MiB | "
+        f"SRAMs=0 | W1216={w1216} W441={w441}",
+        flush=True,
+    )
+    return res
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--only", default="", help="l2,cmgr")
+    ap.add_argument("--only", default="", help="l2,cmgr,uart")
     ap.add_argument("--timeout", type=int, default=720)
     ap.add_argument("--litmus-json", type=Path, default=None, help="Optional 10k litmus JSON to embed")
     ap.add_argument("--stream-json", type=Path, default=None, help="Optional STREAM sanity JSON to embed")
@@ -499,11 +640,12 @@ def main() -> int:
     only_set = {x.strip() for x in args.only.split(",") if x.strip()}
 
     print("=" * 140)
-    print("Fursoy S3A-M2c Canonical 500 MHz OpenSTA (fursoy_s2_l2 + fursoy_s2_coherence_mgr 1-Cycle Sync SRAM)")
+    print("Fursoy S3A-M2c Canonical 500 MHz OpenSTA (fursoy_s2_l2 + fursoy_s2_coherence_mgr Sync-SRAM + fursoy_s0_uart)")
     print("=" * 140)
 
     l2_res: dict[str, Any] | None = None
     cmgr_res: dict[str, Any] | None = None
+    uart_res: dict[str, Any] | None = None
 
     if not only_set or "l2" in only_set:
         l2_res = run_sync_sram_block(
@@ -546,11 +688,18 @@ def main() -> int:
         if mf.exists():
             cmgr_res = json.loads(mf.read_text(encoding="utf-8"))
 
-    if not l2_res or not cmgr_res:
+    if not only_set or "uart" in only_set:
+        uart_res = run_uart_block(timeout_s=min(args.timeout, 180), force=args.force)
+    else:
+        mf = BUILD_DIR / "modules/fursoy_s0_uart/fursoy_s0_uart_meta.json"
+        if mf.exists():
+            uart_res = json.loads(mf.read_text(encoding="utf-8"))
+
+    if not l2_res or not cmgr_res or not uart_res:
         print("Partial run completed (--only); skipping full closeout report.")
         return 0
 
-    def _check_block(r: dict[str, Any], max_logic_kge: float | None = None) -> bool:
+    def _check_block(r: dict[str, Any], expected_srams: int, max_logic_kge: float | None = None) -> bool:
         ok = (
             r["timing_met_500mhz"]
             and r["warning_1216_count"] == 0
@@ -558,21 +707,23 @@ def main() -> int:
             and r["yosys_mul_cells"] == 0
             and r["yosys_div_cells"] == 0
             and r["yosys_mod_cells"] == 0
+            and r["yosys_memwr_cells"] == 0
             and len(r["unexpected_blackboxes"]) == 0
-            and r["sta_sram_cell_count"] == 19
+            and r["sta_sram_cell_count"] == expected_srams
             and r["peak_rss_mib"] < 8192.0
         )
         if max_logic_kge is not None:
             ok = ok and (r["yosys"]["logic_kge"] <= max_logic_kge)
         return ok
 
-    l2_ok = _check_block(l2_res)
-    cmgr_ok = _check_block(cmgr_res, max_logic_kge=950.0)
+    l2_ok = _check_block(l2_res, expected_srams=19)
+    cmgr_ok = _check_block(cmgr_res, expected_srams=19, max_logic_kge=950.0)
+    uart_ok = _check_block(uart_res, expected_srams=0)
 
     m2b_close = json.loads((ROOT / "results/s3a-m2b-closeout.json").read_text(encoding="utf-8"))
     core_summary = m2b_close["summary"]
 
-    all_ok = l2_ok and cmgr_ok
+    all_ok = l2_ok and cmgr_ok and uart_ok
 
     print("\n" + "=" * 145)
     print(
@@ -580,7 +731,7 @@ def main() -> int:
         f"{'Blk WNS':>8s} {'SL WNS':>8s} {'SC WNS':>8s} {'Fmax':>8s} {'Time(s)':>8s} {'RSS(MiB)':>9s} {'SRAMs':>6s} {'W1216/441':>9s} {'Gate':>6s}"
     )
     print("-" * 145)
-    for r, ok in [(l2_res, l2_ok), (cmgr_res, cmgr_ok)]:
+    for r, ok in [(l2_res, l2_ok), (cmgr_res, cmgr_ok), (uart_res, uart_ok)]:
         y = r["yosys"]
         st = r["sta"]
         sl = r.get("sram_launch_path", {}).get("slack_ns") if r.get("sram_launch_path") else None
@@ -598,9 +749,11 @@ def main() -> int:
     l2_delta_pct = round(100.0 * (l2_res["yosys"]["logic_kge"] - 3269.96) / 3269.96, 2)
     print(
         f"fursoy_s2_l2 logic_kge={l2_res['yosys']['logic_kge']:.2f} kGE ({l2_delta_pct:+.2f}% vs 3,269.96 kGE) | "
-        f"fursoy_s2_coherence_mgr inclusive logic_kge={cmgr_res['yosys']['logic_kge']:.2f} kGE ({cmgr_delta_pct:+.2f}% vs 3,831.60 kGE; gate <= 950.00 kGE)"
+        f"fursoy_s2_coherence_mgr inclusive logic_kge={cmgr_res['yosys']['logic_kge']:.2f} kGE ({cmgr_delta_pct:+.2f}% vs 3,831.60 kGE; gate <= 950.00 kGE) | "
+        f"fursoy_s0_uart logic_kge={uart_res['yosys']['logic_kge']:.2f} kGE (WNS={uart_res['sta']['wns_ns']:+.3f} ns)"
     )
 
+    uncore_met = 3 + int(l2_ok) + int(cmgr_ok) + int(uart_ok)
     report: dict[str, Any] = {
         "milestone": "S3A-M2c",
         "status": "PASS" if all_ok else "FAIL",
@@ -625,6 +778,7 @@ def main() -> int:
         "summary": {
             "l2_sync_sram_met_500mhz": l2_ok,
             "coherence_mgr_sync_sram_met_500mhz": cmgr_ok,
+            "uart_met_500mhz": uart_ok,
             "coherence_mgr_inclusive_logic_kge": cmgr_res["yosys"]["logic_kge"],
             "coherence_mgr_inclusive_total_kge_incl_sram": cmgr_res["yosys"]["total_kge_incl_sram"],
             "coherence_mgr_inclusive_gate_kge": 950.0,
@@ -632,14 +786,19 @@ def main() -> int:
             "coherence_mgr_logic_reduction_pct": cmgr_delta_pct,
             "l2_logic_kge": l2_res["yosys"]["logic_kge"],
             "l2_logic_reduction_pct": l2_delta_pct,
-            "max_peak_rss_mib": max(l2_res["peak_rss_mib"], cmgr_res["peak_rss_mib"]),
+            "uart_logic_kge": uart_res["yosys"]["logic_kge"],
+            "max_peak_rss_mib": max(l2_res["peak_rss_mib"], cmgr_res["peak_rss_mib"], uart_res["peak_rss_mib"]),
             "peak_rss_gate_mib": 8192.0,
-            "total_warning_1216": l2_res["warning_1216_count"] + cmgr_res["warning_1216_count"],
-            "total_warning_441": l2_res["warning_441_count"] + cmgr_res["warning_441_count"],
-            "unexpected_blackboxes_total": len(l2_res["unexpected_blackboxes"]) + len(cmgr_res["unexpected_blackboxes"]),
+            "total_warning_1216": l2_res["warning_1216_count"] + cmgr_res["warning_1216_count"] + uart_res["warning_1216_count"],
+            "total_warning_441": l2_res["warning_441_count"] + cmgr_res["warning_441_count"] + uart_res["warning_441_count"],
+            "unexpected_blackboxes_total": (
+                len(l2_res["unexpected_blackboxes"])
+                + len(cmgr_res["unexpected_blackboxes"])
+                + len(uart_res["unexpected_blackboxes"])
+            ),
             "combined_core_leaf_met_500mhz": core_summary["combined_core_leaf_met_500mhz"],
             "combined_core_leaf_total": core_summary["combined_core_leaf_total"],
-            "combined_uncore_platform_met_500mhz": 6 if all_ok else 4,
+            "combined_uncore_platform_met_500mhz": uncore_met,
             "combined_uncore_platform_total": 6,
             "uncore_platform_blocks": [
                 "fursoy_s2_clint",
@@ -656,6 +815,7 @@ def main() -> int:
         "modules": {
             "fursoy_s2_l2": l2_res,
             "fursoy_s2_coherence_mgr": cmgr_res,
+            "fursoy_s0_uart": uart_res,
         },
     }
 
