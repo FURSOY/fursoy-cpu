@@ -440,5 +440,165 @@ module fursoy_sram_1r1w_64x256_bm32 (
 endmodule
 `endif
 
+// -----------------------------------------------------------------------------
+// 9. fursoy_sram_1r1w_512x256 — L2 Data Half-Line SRAM (512 sets x 256b)
+//    16 instances (8 ways x 2 halves) implement the 256 KiB shared L2 data array.
+// -----------------------------------------------------------------------------
+`ifdef FURSOY_SYNTH_SRAM_BB
+(* blackbox *)
+module fursoy_sram_1r1w_512x256 (
+    input  logic         clk_i,
+    input  logic         ren_i,
+    input  logic [8:0]   raddr_i,
+    output logic [255:0] rdata_o,
+    input  logic         wen_i,
+    input  logic [8:0]   waddr_i,
+    input  logic [255:0] wdata_i
+);
+endmodule
+`else
+module fursoy_sram_1r1w_512x256 (
+    input  logic         clk_i,
+    input  logic         ren_i,
+    input  logic [8:0]   raddr_i,
+    output logic [255:0] rdata_o,
+    input  logic         wen_i,
+    input  logic [8:0]   waddr_i,
+    input  logic [255:0] wdata_i
+);
+    logic [255:0] mem [0:511];
+    logic [255:0] rdata_q;
+
+    initial begin
+        for (int i = 0; i < 512; i++) begin
+            mem[i] = 256'd0;
+        end
+        rdata_q = 256'd0;
+    end
+
+    always_ff @(posedge clk_i) begin
+        if (ren_i) begin
+            rdata_q <= mem[raddr_i];
+        end
+        if (wen_i) begin
+            mem[waddr_i] <= wdata_i;
+        end
+    end
+
+    assign rdata_o = rdata_q;
+endmodule
+`endif
+
+// -----------------------------------------------------------------------------
+// 10. fursoy_sram_1r1w_512x164 — L2 Tag SRAM (512 sets x 4 ways x 41b tag)
+//     2 instances implement 8-way L2 tags; wmask_i[3:0] selects 41b ways.
+// -----------------------------------------------------------------------------
+`ifdef FURSOY_SYNTH_SRAM_BB
+(* blackbox *)
+module fursoy_sram_1r1w_512x164 (
+    input  logic         clk_i,
+    input  logic         ren_i,
+    input  logic [8:0]   raddr_i,
+    output logic [163:0] rdata_o,
+    input  logic         wen_i,
+    input  logic [8:0]   waddr_i,
+    input  logic [3:0]   wmask_i,
+    input  logic [163:0] wdata_i
+);
+endmodule
+`else
+module fursoy_sram_1r1w_512x164 (
+    input  logic         clk_i,
+    input  logic         ren_i,
+    input  logic [8:0]   raddr_i,
+    output logic [163:0] rdata_o,
+    input  logic         wen_i,
+    input  logic [8:0]   waddr_i,
+    input  logic [3:0]   wmask_i,
+    input  logic [163:0] wdata_i
+);
+    logic [163:0] mem [0:511];
+    logic [163:0] rdata_q;
+
+    initial begin
+        for (int i = 0; i < 512; i++) begin
+            mem[i] = 164'd0;
+        end
+        rdata_q = 164'd0;
+    end
+
+    always_ff @(posedge clk_i) begin
+        if (ren_i) begin
+            rdata_q <= mem[raddr_i];
+        end
+        if (wen_i) begin
+            for (int w = 0; w < 4; w++) begin
+                if (wmask_i[w]) begin
+                    mem[waddr_i][w*41 +: 41] <= wdata_i[w*41 +: 41];
+                end
+            end
+        end
+    end
+
+    assign rdata_o = rdata_q;
+endmodule
+`endif
+
+// -----------------------------------------------------------------------------
+// 11. fursoy_sram_1r1w_512x80_bm8 — L2 Directory/Meta SRAM (512 sets x 8 ways x 10b)
+//     wmask_i[7:0]: 1 write-enable bit per 10-bit way slot
+//     ({1'b0, dirty[0], dir_state[1:0], sharers[3:0], owner[1:0]}).
+// -----------------------------------------------------------------------------
+`ifdef FURSOY_SYNTH_SRAM_BB
+(* blackbox *)
+module fursoy_sram_1r1w_512x80_bm8 (
+    input  logic        clk_i,
+    input  logic        ren_i,
+    input  logic [8:0]  raddr_i,
+    output logic [79:0] rdata_o,
+    input  logic        wen_i,
+    input  logic [8:0]  waddr_i,
+    input  logic [7:0]  wmask_i,
+    input  logic [79:0] wdata_i
+);
+endmodule
+`else
+module fursoy_sram_1r1w_512x80_bm8 (
+    input  logic        clk_i,
+    input  logic        ren_i,
+    input  logic [8:0]  raddr_i,
+    output logic [79:0] rdata_o,
+    input  logic        wen_i,
+    input  logic [8:0]  waddr_i,
+    input  logic [7:0]  wmask_i,
+    input  logic [79:0] wdata_i
+);
+    logic [79:0] mem [0:511];
+    logic [79:0] rdata_q;
+
+    initial begin
+        for (int i = 0; i < 512; i++) begin
+            mem[i] = 80'd0;
+        end
+        rdata_q = 80'd0;
+    end
+
+    always_ff @(posedge clk_i) begin
+        if (ren_i) begin
+            rdata_q <= mem[raddr_i];
+        end
+        if (wen_i) begin
+            for (int w = 0; w < 8; w++) begin
+                if (wmask_i[w]) begin
+                    mem[waddr_i][w*10 +: 10] <= wdata_i[w*10 +: 10];
+                end
+            end
+        end
+    end
+
+    assign rdata_o = rdata_q;
+endmodule
+`endif
+
 /* verilator lint_on DECLFILENAME */
 `endif // FURSOY_S3_SRAM_MACROS_SV

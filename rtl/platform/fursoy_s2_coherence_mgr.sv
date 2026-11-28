@@ -242,6 +242,10 @@ module fursoy_s2_coherence_mgr
     // L2 arrays lookup / update wires
     logic [L2_WAYS-1:0]     l2_pinned_ways;
     logic                   l2_lu_hit;
+    logic [L2_WAYS-1:0]     l2_lu_hit_oh;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [L2_WAYS-1:0][9:0] l2_lu_way_meta;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [WAY_W-1:0]       l2_lu_hit_way;
     logic                   l2_lu_hit_dirty;
     logic [1:0]             l2_lu_hit_dir_state;
@@ -277,16 +281,53 @@ module fursoy_s2_coherence_mgr
     logic [NUM_HARTS-1:0]   l2_upd1_sharers;
     logic [HART_W-1:0]      l2_upd1_owner;
 
+    logic                   l2_upd_en, l2_upd_valid, l2_upd_tag_en, l2_upd_data_en, l2_upd_dirty, l2_upd_plru_en;
+    logic [SET_W-1:0]       l2_upd_set;
+    logic [WAY_W-1:0]       l2_upd_way;
+    logic [TAG_W-1:0]       l2_upd_tag;
+    logic [511:0]           l2_upd_data;
+    logic [1:0]             l2_upd_dir_state;
+    logic [NUM_HARTS-1:0]   l2_upd_sharers;
+    logic [HART_W-1:0]      l2_upd_owner;
+
+    logic                   c0_grant_valid;
+    req_src_t               c0_grant_src;
+    logic [HART_W-1:0]      c0_grant_hart;
+    logic [1:0]             c0_grant_tag;
+    coh_req_op_t            c0_grant_op;
+    logic [49:0]            c0_grant_addr;
+    logic [511:0]           c0_grant_wdata;
+
+    // Arbitrate mutually exclusive Stage C2 (upd0) and DIR_MSHR (upd1) onto 1R1W L2 write port
+    assign l2_upd_en        = l2_upd0_en || l2_upd1_en;
+    assign l2_upd_set       = l2_upd0_en ? l2_upd0_set       : l2_upd1_set;
+    assign l2_upd_way       = l2_upd0_en ? l2_upd0_way       : l2_upd1_way;
+    assign l2_upd_valid     = l2_upd0_en ? l2_upd0_valid     : l2_upd1_valid;
+    assign l2_upd_tag_en    = l2_upd0_en ? l2_upd0_tag_en    : l2_upd1_tag_en;
+    assign l2_upd_tag       = l2_upd0_en ? l2_upd0_tag       : l2_upd1_tag;
+    assign l2_upd_data_en   = l2_upd0_en ? l2_upd0_data_en   : l2_upd1_data_en;
+    assign l2_upd_data      = l2_upd0_en ? l2_upd0_data      : l2_upd1_data;
+    assign l2_upd_dirty     = l2_upd0_en ? l2_upd0_dirty     : l2_upd1_dirty;
+    assign l2_upd_dir_state = l2_upd0_en ? l2_upd0_dir_state : l2_upd1_dir_state;
+    assign l2_upd_sharers   = l2_upd0_en ? l2_upd0_sharers   : l2_upd1_sharers;
+    assign l2_upd_owner     = l2_upd0_en ? l2_upd0_owner     : l2_upd1_owner;
+    assign l2_upd_plru_en   = l2_upd0_en ? l2_upd0_plru_en   : l2_upd1_plru_en;
+
     fursoy_s2_l2 #(
-        .NUM_HARTS (NUM_HARTS),
-        .L2_SETS   (L2_SETS),
-        .L2_WAYS   (L2_WAYS)
+        .NUM_HARTS      (NUM_HARTS),
+        .L2_SETS        (L2_SETS),
+        .L2_WAYS        (L2_WAYS),
+        .ENABLE_RDW_FWD (1'b0)
     ) u_l2 (
         .clk_i              (clk_i),
         .rst_i              (rst_i),
+        .lu_ren_i           (!rst_i && c0_grant_valid),
+        .lu_raddr_i         (c0_grant_addr[SET_W-1:0]),
         .lu_addr_i          (c1_addr_q),
         .lu_pinned_ways_i   (l2_pinned_ways),
         .lu_hit_o           (l2_lu_hit),
+        .lu_hit_oh_o        (l2_lu_hit_oh),
+        .lu_way_meta_o      (l2_lu_way_meta),
         .lu_hit_way_o       (l2_lu_hit_way),
         .lu_hit_dirty_o     (l2_lu_hit_dirty),
         .lu_hit_dir_state_o (l2_lu_hit_dir_state),
@@ -302,33 +343,19 @@ module fursoy_s2_coherence_mgr
         .lu_vic_owner_o     (l2_lu_vic_owner),
         .lu_vic_data_o      (l2_lu_vic_data),
 
-        .upd0_en_i          (l2_upd0_en),
-        .upd0_set_i         (l2_upd0_set),
-        .upd0_way_i         (l2_upd0_way),
-        .upd0_valid_i       (l2_upd0_valid),
-        .upd0_tag_en_i      (l2_upd0_tag_en),
-        .upd0_tag_i         (l2_upd0_tag),
-        .upd0_data_en_i     (l2_upd0_data_en),
-        .upd0_data_i        (l2_upd0_data),
-        .upd0_dirty_i       (l2_upd0_dirty),
-        .upd0_dir_state_i   (l2_upd0_dir_state),
-        .upd0_sharers_i     (l2_upd0_sharers),
-        .upd0_owner_i       (l2_upd0_owner),
-        .upd0_plru_en_i     (l2_upd0_plru_en),
-
-        .upd1_en_i          (l2_upd1_en),
-        .upd1_set_i         (l2_upd1_set),
-        .upd1_way_i         (l2_upd1_way),
-        .upd1_valid_i       (l2_upd1_valid),
-        .upd1_tag_en_i      (l2_upd1_tag_en),
-        .upd1_tag_i         (l2_upd1_tag),
-        .upd1_data_en_i     (l2_upd1_data_en),
-        .upd1_data_i        (l2_upd1_data),
-        .upd1_dirty_i       (l2_upd1_dirty),
-        .upd1_dir_state_i   (l2_upd1_dir_state),
-        .upd1_sharers_i     (l2_upd1_sharers),
-        .upd1_owner_i       (l2_upd1_owner),
-        .upd1_plru_en_i     (l2_upd1_plru_en)
+        .upd_en_i           (l2_upd_en),
+        .upd_set_i          (l2_upd_set),
+        .upd_way_i          (l2_upd_way),
+        .upd_valid_i        (l2_upd_valid),
+        .upd_tag_en_i       (l2_upd_tag_en),
+        .upd_tag_i          (l2_upd_tag),
+        .upd_data_en_i      (l2_upd_data_en),
+        .upd_data_i         (l2_upd_data),
+        .upd_dirty_i        (l2_upd_dirty),
+        .upd_dir_state_i    (l2_upd_dir_state),
+        .upd_sharers_i      (l2_upd_sharers),
+        .upd_owner_i        (l2_upd_owner),
+        .upd_plru_en_i      (l2_upd_plru_en)
     );
 
     // =========================================================================
@@ -393,13 +420,6 @@ module fursoy_s2_coherence_mgr
     // =========================================================================
     // Stage C0: Parallel Per-Requester Hazard Filter & Priority/RR Arbitration
     // =========================================================================
-    logic                   c0_grant_valid;
-    req_src_t               c0_grant_src;
-    logic [HART_W-1:0]      c0_grant_hart;
-    logic [1:0]             c0_grant_tag;
-    coh_req_op_t            c0_grant_op;
-    logic [49:0]            c0_grant_addr;
-    logic [511:0]           c0_grant_wdata;
 
     function automatic logic [HART_W-1:0] wrap_hart(
         input logic [HART_W-1:0] base,
@@ -504,27 +524,43 @@ module fursoy_s2_coherence_mgr
                 c0_grant_hart  = wr_win_hart;
                 c0_grant_tag   = 2'd0;
                 c0_grant_op    = COH_GETM;
-                c0_grant_addr  = l1d_wr_req_addr_i[wr_win_hart];
-                c0_grant_wdata = l1d_wr_req_data_i[wr_win_hart];
+                for (int h = 0; h < NUM_HARTS; h++) begin
+                    if (wr_win_hart == HART_W'(h)) begin
+                        c0_grant_addr  = l1d_wr_req_addr_i[h];
+                        c0_grant_wdata = l1d_wr_req_data_i[h];
+                    end
+                end
             end else if (c0_rd_mshr_avail && rd_win_valid) begin
                 // VC0_RD requires enough free DIR_MSHR slots covering C1/C2 in-flight reads
                 c0_grant_valid = 1'b1;
                 c0_grant_hart  = rd_win_hart;
                 if (rd_win_cls == 2'd0) begin
                     c0_grant_src  = SRC_L1D_RD;
-                    c0_grant_tag  = l1d_rd_req_tag_i[rd_win_hart];
-                    c0_grant_op   = l1d_rd_req_op_i[rd_win_hart];
-                    c0_grant_addr = l1d_rd_req_addr_i[rd_win_hart];
+                    for (int h = 0; h < NUM_HARTS; h++) begin
+                        if (rd_win_hart == HART_W'(h)) begin
+                            c0_grant_tag  = l1d_rd_req_tag_i[h];
+                            c0_grant_op   = l1d_rd_req_op_i[h];
+                            c0_grant_addr = l1d_rd_req_addr_i[h];
+                        end
+                    end
                 end else if (rd_win_cls == 2'd1) begin
                     c0_grant_src  = SRC_L1I_RD;
-                    c0_grant_tag  = l1i_rd_req_tag_i[rd_win_hart];
                     c0_grant_op   = COH_GETS_NC;
-                    c0_grant_addr = l1i_rd_req_addr_i[rd_win_hart];
+                    for (int h = 0; h < NUM_HARTS; h++) begin
+                        if (rd_win_hart == HART_W'(h)) begin
+                            c0_grant_tag  = l1i_rd_req_tag_i[h];
+                            c0_grant_addr = l1i_rd_req_addr_i[h];
+                        end
+                    end
                 end else begin
                     c0_grant_src  = SRC_PTW_RD;
                     c0_grant_tag  = 2'd0;
                     c0_grant_op   = COH_GETS_NC;
-                    c0_grant_addr = ptw_rd_req_addr_i[rd_win_hart];
+                    for (int h = 0; h < NUM_HARTS; h++) begin
+                        if (rd_win_hart == HART_W'(h)) begin
+                            c0_grant_addr = ptw_rd_req_addr_i[h];
+                        end
+                    end
                 end
             end
         end
@@ -562,18 +598,120 @@ module fursoy_s2_coherence_mgr
     logic [HART_W-1:0]      c1_upd0_owner;
     logic                   c1_upd0_plru_en;
 
+    typedef struct packed {
+        logic                 fast_done;
+        logic                 fast_grant_rd;
+        logic                 fast_put_ack;
+        mesi_state_t          fast_grant_state;
+        logic                 fast_grant_has_data;
+        logic                 fast_l1i_inval;
+        logic                 alloc_mshr;
+        dir_mshr_state_t      alloc_state;
+        coh_req_op_t          eff_op;
+        logic                 alloc_grant_has_data;
+        logic [1:0]           alloc_snoop_op;
+        logic [NUM_HARTS-1:0] alloc_snoop_mask;
+        logic                 upd0_en;
+        logic                 upd0_data_en;
+        logic                 upd0_dirty;
+        logic [1:0]           upd0_dir_state;
+        logic [NUM_HARTS-1:0] upd0_sharers;
+        logic [HART_W-1:0]    upd0_owner;
+        logic                 upd0_plru_en;
+    } c1_hit_dec_t;
+
+    function automatic c1_hit_dec_t or_tree8_c1_dec(
+        input c1_hit_dec_t [L2_WAYS-1:0] v
+    );
+        logic [3:0][$bits(c1_hit_dec_t)-1:0] s1;
+        logic [1:0][$bits(c1_hit_dec_t)-1:0] s2;
+        for (int i = 0; i < 4; i++) s1[i] = v[2*i] | v[2*i+1];
+        for (int i = 0; i < 2; i++) s2[i] = s1[2*i] | s1[2*i+1];
+        return c1_hit_dec_t'(s2[0] | s2[1]);
+    endfunction
+
     always_comb begin
         logic [NUM_HARTS-1:0] hart_bit;
-        logic [NUM_HARTS-1:0] sv_others;
-        logic                 owner_is_self;
-        logic                 no_other_sharers;
-        logic                 need_data;
+        logic                 c1_is_wr, c1_is_nc, c1_is_gets, c1_is_getm_upg;
+        c1_hit_dec_t [L2_WAYS-1:0] way_dec_masked;
+        c1_hit_dec_t               hit_dec;
 
-        hart_bit         = (NUM_HARTS'(1) << c1_hart_q);
-        sv_others        = l2_lu_hit_sharers & ~hart_bit;
-        owner_is_self    = (l2_lu_hit_owner == c1_hart_q) && l2_lu_hit_sharers[c1_hart_q];
-        no_other_sharers = (sv_others == '0);
-        need_data        = 1'b0;
+        // Pre-decoded pure-flop C1 controls (ready at t ~ 0.1 ns)
+        hart_bit       = (NUM_HARTS'(1) << c1_hart_q);
+        c1_is_wr       = (c1_src_q == SRC_L1D_WR);
+        c1_is_nc       = !c1_is_wr && (c1_op_q == COH_GETS_NC);
+        c1_is_gets     = !c1_is_wr && (c1_op_q == COH_GETS);
+        c1_is_getm_upg = !c1_is_wr && !c1_is_nc && !c1_is_gets;
+
+        // Pre-decode C1 hit actions per way IN PARALLEL with L2 41-bit tag compare
+        // (u_meta_sram arrives at t=1.000ns, so way_dec finishes ~0.15ns BEFORE l2_lu_hit_oh!)
+        for (int w = 0; w < L2_WAYS; w++) begin
+            logic                 w_dirty;
+            logic [1:0]           w_dir;
+            logic [NUM_HARTS-1:0] w_sharers;
+            logic [HART_W-1:0]    w_owner;
+            logic [NUM_HARTS-1:0] w_sv_others;
+            logic                 w_owner_eq_c1, w_owner_is_self, w_no_other_sharers;
+            logic [NUM_HARTS-1:0] w_owner_bit;
+            logic                 w_dir_i, w_dir_s, w_dir_me;
+            logic                 w_need_data, w_wr_hit_upd;
+            logic                 w_nc_fast, w_gets_fast_e, w_gets_fast_s, w_gets_fast, w_getm_fast;
+            c1_hit_dec_t          wd;
+
+            w_dirty   = l2_lu_way_meta[w][8];
+            w_dir     = l2_lu_way_meta[w][7:6];
+            w_sharers = l2_lu_way_meta[w][2 +: NUM_HARTS];
+            w_owner   = l2_lu_way_meta[w][0 +: HART_W];
+
+            w_sv_others        = w_sharers & ~hart_bit;
+            w_owner_eq_c1      = (w_owner == c1_hart_q);
+            w_owner_is_self    = w_owner_eq_c1 && w_sharers[c1_hart_q];
+            w_no_other_sharers = (w_sv_others == '0);
+            w_owner_bit        = (NUM_HARTS'(1) << w_owner);
+            w_dir_i            = (w_dir == DIR_I);
+            w_dir_s            = (w_dir == DIR_S);
+            w_dir_me           = (w_dir == DIR_M) || (w_dir == DIR_E);
+
+            w_need_data        = (c1_op_q == COH_GETM) || !w_sharers[c1_hart_q];
+            w_wr_hit_upd       = c1_is_wr && w_dir_me && w_owner_is_self;
+            w_nc_fast          = c1_is_nc && (w_dir_i || w_dir_s);
+            w_gets_fast_e      = c1_is_gets && (w_dir_i || (w_dir_me && w_owner_eq_c1));
+            w_gets_fast_s      = c1_is_gets && w_dir_s;
+            w_gets_fast        = w_gets_fast_e || w_gets_fast_s;
+            w_getm_fast        = c1_is_getm_upg && (w_dir_i || (w_dir_s && w_no_other_sharers) || (w_dir_me && w_owner_eq_c1));
+
+            wd.fast_done            = c1_is_wr || w_nc_fast || w_gets_fast || w_getm_fast;
+            wd.fast_put_ack         = c1_is_wr;
+            wd.fast_grant_rd        = w_nc_fast || w_gets_fast || w_getm_fast;
+            wd.fast_grant_state     = w_getm_fast ? MESI_M : (w_gets_fast_e ? MESI_E : MESI_S);
+            wd.fast_grant_has_data  = w_getm_fast ? w_need_data : 1'b1;
+            wd.fast_l1i_inval       = w_wr_hit_upd || w_getm_fast;
+
+            wd.alloc_mshr           = !c1_is_wr && !wd.fast_done;
+            wd.alloc_state          = wd.alloc_mshr ? DMSHR_LINE_SNOOP : DMSHR_IDLE;
+            wd.eff_op               = c1_is_getm_upg ? (w_need_data ? COH_GETM : COH_UPGRADE) : c1_op_q;
+            wd.alloc_grant_has_data = (c1_is_getm_upg && w_dir_s) ? w_need_data : 1'b1;
+            wd.alloc_snoop_op       = wd.alloc_mshr ? (c1_is_getm_upg ? (w_dir_s ? SNOOP_INV : SNOOP_GETM) : SNOOP_GETS) : SNOOP_INV;
+            wd.alloc_snoop_mask     = wd.alloc_mshr ? ((c1_is_getm_upg && w_dir_s) ? w_sv_others : w_owner_bit) : '0;
+
+            wd.upd0_en        = w_wr_hit_upd || w_nc_fast || w_gets_fast || w_getm_fast;
+            wd.upd0_data_en   = w_wr_hit_upd;
+            wd.upd0_dirty     = w_wr_hit_upd ? 1'b1 : w_dirty;
+            wd.upd0_plru_en   = wd.upd0_en;
+            wd.upd0_dir_state = w_wr_hit_upd  ? DIR_I :
+                                w_getm_fast   ? DIR_M :
+                                w_gets_fast_e ? DIR_E :
+                                w_gets_fast_s ? DIR_S : w_dir;
+            wd.upd0_sharers   = w_wr_hit_upd  ? '0 :
+                                (w_getm_fast || w_gets_fast_e) ? hart_bit :
+                                w_gets_fast_s ? (w_sharers | hart_bit) : w_sharers;
+            wd.upd0_owner     = w_wr_hit_upd  ? '0 :
+                                (w_getm_fast || w_gets_fast_e) ? c1_hart_q : w_owner;
+
+            way_dec_masked[w] = l2_lu_hit_oh[w] ? wd : '0;
+        end
+
+        hit_dec = or_tree8_c1_dec(way_dec_masked);
 
         c1_fast_done            = 1'b0;
         c1_fast_grant_rd        = 1'b0;
@@ -588,135 +726,61 @@ module fursoy_s2_coherence_mgr
         c1_alloc_vic_active     = 1'b0;
         c1_alloc_snoop_op       = SNOOP_INV;
         c1_alloc_snoop_mask     = '0;
-
-        c1_upd0_en        = 1'b0;
-        c1_upd0_valid     = 1'b1;
-        c1_upd0_data_en   = 1'b0;
-        c1_upd0_dirty     = l2_lu_hit_dirty;
-        c1_upd0_dir_state = l2_lu_hit_dir_state;
-        c1_upd0_sharers   = l2_lu_hit_sharers;
-        c1_upd0_owner     = l2_lu_hit_owner;
-        c1_upd0_plru_en   = 1'b0;
+        c1_upd0_en              = 1'b0;
+        c1_upd0_valid           = 1'b1;
+        c1_upd0_data_en         = 1'b0;
+        c1_upd0_dirty           = 1'b0;
+        c1_upd0_dir_state       = DIR_I;
+        c1_upd0_sharers         = '0;
+        c1_upd0_owner           = '0;
+        c1_upd0_plru_en         = 1'b0;
 
         if (c1_valid_q) begin
-            if (c1_src_q == SRC_L1D_WR) begin
-                c1_fast_done    = 1'b1;
-                c1_fast_put_ack = 1'b1;
-                if (l2_lu_hit &&
-                    ((l2_lu_hit_dir_state == DIR_M) || (l2_lu_hit_dir_state == DIR_E)) &&
-                    owner_is_self) begin
-                    c1_upd0_en        = 1'b1;
-                    c1_upd0_valid     = 1'b1;
-                    c1_upd0_data_en   = 1'b1;
-                    c1_upd0_dirty     = 1'b1;
-                    c1_upd0_dir_state = DIR_I;
-                    c1_upd0_sharers   = '0;
-                    c1_upd0_owner     = '0;
-                    c1_upd0_plru_en   = 1'b1;
-                    c1_fast_l1i_inval = 1'b1;
-                end
-                // Late PutM (ownership already moved via SnoopRsp): no-op PutAck
+            if (c1_is_wr) begin
+                c1_fast_done      = 1'b1;
+                c1_fast_put_ack   = 1'b1;
+                c1_fast_l1i_inval = hit_dec.fast_l1i_inval;
+                c1_upd0_en        = hit_dec.upd0_en;
+                c1_upd0_valid     = 1'b1;
+                c1_upd0_data_en   = hit_dec.upd0_data_en;
+                c1_upd0_dirty     = hit_dec.upd0_dirty;
+                c1_upd0_dir_state = hit_dec.upd0_dir_state;
+                c1_upd0_sharers   = hit_dec.upd0_sharers;
+                c1_upd0_owner     = hit_dec.upd0_owner;
+                c1_upd0_plru_en   = hit_dec.upd0_plru_en;
             end else if (l2_lu_hit) begin
-                if (c1_op_q == COH_GETS_NC) begin
-                    if ((l2_lu_hit_dir_state == DIR_I) || (l2_lu_hit_dir_state == DIR_S)) begin
-                        c1_fast_done           = 1'b1;
-                        c1_fast_grant_rd       = 1'b1;
-                        c1_fast_grant_state    = MESI_S;
-                        c1_fast_grant_has_data = 1'b1;
-                        c1_upd0_en             = 1'b1;
-                        c1_upd0_plru_en        = 1'b1;
-                    end else begin
-                        c1_alloc_mshr           = 1'b1;
-                        c1_alloc_state          = DMSHR_LINE_SNOOP;
-                        c1_alloc_grant_has_data = 1'b1;
-                        c1_alloc_snoop_op       = SNOOP_GETS;
-                        c1_alloc_snoop_mask     = (NUM_HARTS'(1) << l2_lu_hit_owner);
-                    end
-                end else if (c1_op_q == COH_GETS) begin
-                    if (l2_lu_hit_dir_state == DIR_I) begin
-                        c1_fast_done           = 1'b1;
-                        c1_fast_grant_rd       = 1'b1;
-                        c1_fast_grant_state    = MESI_E;
-                        c1_fast_grant_has_data = 1'b1;
-                        c1_upd0_en             = 1'b1;
-                        c1_upd0_dir_state      = DIR_E;
-                        c1_upd0_sharers        = hart_bit;
-                        c1_upd0_owner          = c1_hart_q;
-                        c1_upd0_plru_en        = 1'b1;
-                    end else if (l2_lu_hit_dir_state == DIR_S) begin
-                        c1_fast_done           = 1'b1;
-                        c1_fast_grant_rd       = 1'b1;
-                        c1_fast_grant_state    = MESI_S;
-                        c1_fast_grant_has_data = 1'b1;
-                        c1_upd0_en             = 1'b1;
-                        c1_upd0_dir_state      = DIR_S;
-                        c1_upd0_sharers        = l2_lu_hit_sharers | hart_bit;
-                        c1_upd0_plru_en        = 1'b1;
-                    end else if (l2_lu_hit_owner == c1_hart_q) begin
-                        // Previous silent E eviction by same hart
-                        c1_fast_done           = 1'b1;
-                        c1_fast_grant_rd       = 1'b1;
-                        c1_fast_grant_state    = MESI_E;
-                        c1_fast_grant_has_data = 1'b1;
-                        c1_upd0_en             = 1'b1;
-                        c1_upd0_dir_state      = DIR_E;
-                        c1_upd0_sharers        = hart_bit;
-                        c1_upd0_owner          = c1_hart_q;
-                        c1_upd0_plru_en        = 1'b1;
-                    end else begin
-                        c1_alloc_mshr           = 1'b1;
-                        c1_alloc_state          = DMSHR_LINE_SNOOP;
-                        c1_alloc_grant_has_data = 1'b1;
-                        c1_alloc_snoop_op       = SNOOP_GETS;
-                        c1_alloc_snoop_mask     = (NUM_HARTS'(1) << l2_lu_hit_owner);
-                    end
-                end else begin
-                    // COH_GETM or COH_UPGRADE
-                    need_data = (c1_op_q == COH_GETM) || !l2_lu_hit_sharers[c1_hart_q];
-                    c1_eff_op = need_data ? COH_GETM : COH_UPGRADE;
-
-                    if ((l2_lu_hit_dir_state == DIR_I) ||
-                        ((l2_lu_hit_dir_state == DIR_S) && no_other_sharers) ||
-                        (((l2_lu_hit_dir_state == DIR_M) || (l2_lu_hit_dir_state == DIR_E)) && (l2_lu_hit_owner == c1_hart_q))) begin
-                        c1_fast_done           = 1'b1;
-                        c1_fast_grant_rd       = 1'b1;
-                        c1_fast_grant_state    = MESI_M;
-                        c1_fast_grant_has_data = need_data;
-                        c1_fast_l1i_inval      = 1'b1;
-                        c1_upd0_en             = 1'b1;
-                        c1_upd0_dir_state      = DIR_M;
-                        c1_upd0_sharers        = hart_bit;
-                        c1_upd0_owner          = c1_hart_q;
-                        c1_upd0_plru_en        = 1'b1;
-                    end else if (l2_lu_hit_dir_state == DIR_S) begin
-                        c1_alloc_mshr           = 1'b1;
-                        c1_alloc_state          = DMSHR_LINE_SNOOP;
-                        c1_alloc_grant_has_data = need_data;
-                        c1_alloc_snoop_op       = SNOOP_INV;
-                        c1_alloc_snoop_mask     = sv_others;
-                    end else begin
-                        c1_alloc_mshr           = 1'b1;
-                        c1_alloc_state          = DMSHR_LINE_SNOOP;
-                        c1_alloc_grant_has_data = 1'b1;
-                        c1_alloc_snoop_op       = SNOOP_GETM;
-                        c1_alloc_snoop_mask     = (NUM_HARTS'(1) << l2_lu_hit_owner);
-                    end
-                end
+                c1_fast_done            = hit_dec.fast_done;
+                c1_fast_grant_rd        = hit_dec.fast_grant_rd;
+                c1_fast_put_ack         = hit_dec.fast_put_ack;
+                c1_fast_grant_state     = hit_dec.fast_grant_state;
+                c1_fast_grant_has_data  = hit_dec.fast_grant_has_data;
+                c1_fast_l1i_inval       = hit_dec.fast_l1i_inval;
+                c1_alloc_mshr           = hit_dec.alloc_mshr;
+                c1_alloc_state          = hit_dec.alloc_state;
+                c1_eff_op               = hit_dec.eff_op;
+                c1_alloc_grant_has_data = hit_dec.alloc_grant_has_data;
+                c1_alloc_vic_active     = 1'b0;
+                c1_alloc_snoop_op       = hit_dec.alloc_snoop_op;
+                c1_alloc_snoop_mask     = hit_dec.alloc_snoop_mask;
+                c1_upd0_en              = hit_dec.upd0_en;
+                c1_upd0_valid           = 1'b1;
+                c1_upd0_data_en         = hit_dec.upd0_data_en;
+                c1_upd0_dirty           = hit_dec.upd0_dirty;
+                c1_upd0_dir_state       = hit_dec.upd0_dir_state;
+                c1_upd0_sharers         = hit_dec.upd0_sharers;
+                c1_upd0_owner           = hit_dec.upd0_owner;
+                c1_upd0_plru_en         = hit_dec.upd0_plru_en;
             end else begin
                 // L2 Miss: Pin victim way (invalidate in L2 in C2; evict/back-inval if needed)
                 c1_alloc_mshr           = 1'b1;
                 c1_alloc_grant_has_data = 1'b1;
                 c1_eff_op               = (c1_op_q == COH_UPGRADE) ? COH_GETM : c1_op_q;
-
-                if (l2_lu_vic_valid) begin
-                    c1_upd0_en        = 1'b1;
-                    c1_upd0_valid     = 1'b0;
-                    c1_upd0_dirty     = 1'b0;
-                    c1_upd0_dir_state = DIR_I;
-                    c1_upd0_sharers   = '0;
-                    c1_upd0_owner     = '0;
-                end
-
+                c1_upd0_en              = l2_lu_vic_valid;
+                c1_upd0_valid           = !l2_lu_vic_valid;
+                c1_upd0_dirty           = 1'b0;
+                c1_upd0_dir_state       = DIR_I;
+                c1_upd0_sharers         = '0;
+                c1_upd0_owner           = '0;
                 if (l2_lu_vic_valid && (l2_lu_vic_sharers != '0)) begin
                     c1_alloc_state      = DMSHR_VIC_SNOOP;
                     c1_alloc_vic_active = 1'b1;
@@ -757,8 +821,8 @@ module fursoy_s2_coherence_mgr
     always_comb begin
         grant_mshr_found = 1'b0;
         grant_mshr_idx   = '0;
-        // Stage C2 fast path wins over DMSHR_GRANT if both active in same cycle
-        if (!(c2_valid_q && c2_fast_done_q)) begin
+        // Stage C2 (fast path or victim invalidation) wins over DMSHR_GRANT so L2 uses strictly 1 write port
+        if (!(c2_valid_q && (c2_fast_done_q || c2_upd0_en_q))) begin
             for (int m = 0; m < DIR_MSHR_DEPTH; m++) begin
                 if (!grant_mshr_found && dir_mshr_q[m].valid && (dir_mshr_q[m].state == DMSHR_GRANT)) begin
                     grant_mshr_found = 1'b1;
@@ -1255,6 +1319,34 @@ module fursoy_s2_coherence_mgr
             end
         end
     end
+
+`ifndef SYNTHESIS
+    // Non-synthesis 1-cycle sync-SRAM & single-port 1R1W invariants
+    logic             dbg_c1_launched_q;
+    logic [SET_W-1:0] dbg_c1_launched_set_q;
+    always_ff @(posedge clk_i) begin
+        if (rst_i) begin
+            dbg_c1_launched_q     <= 1'b0;
+            dbg_c1_launched_set_q <= '0;
+        end else begin
+            if (l2_upd0_en && l2_upd1_en) begin
+                $fatal(1, "fursoy_s2_coherence_mgr: simultaneous l2_upd0_en and l2_upd1_en violates 1R1W L2 write port");
+            end
+            if (c0_grant_valid && l2_upd1_en) begin
+                $fatal(1, "fursoy_s2_coherence_mgr: C0 SRAM read overlaps DMSHR_GRANT write");
+            end
+            if (c0_grant_valid && l2_upd0_en && (c0_grant_addr[SET_W-1:0] == l2_upd0_set)) begin
+                $fatal(1, "fursoy_s2_coherence_mgr: same-set C0 SRAM read collides with C2 upd0 write (set=%0d)", l2_upd0_set);
+            end
+            if (c1_valid_q && (!dbg_c1_launched_q || (c1_addr_q[SET_W-1:0] != dbg_c1_launched_set_q))) begin
+                $fatal(1, "fursoy_s2_coherence_mgr: C1 set %0d misaligned with C0 sync-SRAM read launch (valid=%0b set=%0d)",
+                       c1_addr_q[SET_W-1:0], dbg_c1_launched_q, dbg_c1_launched_set_q);
+            end
+            dbg_c1_launched_q     <= c0_grant_valid;
+            dbg_c1_launched_set_q <= c0_grant_addr[SET_W-1:0];
+        end
+    end
+`endif
 
 endmodule
 
