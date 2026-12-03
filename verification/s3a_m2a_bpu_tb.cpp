@@ -445,8 +445,8 @@ int main() {
         };
 
         tb.reset();
-        // Drain 256-cycle hardware TAGE T1..T4 post-reset scrubber
-        for (int i = 0; i < 262; i++) tb.tick();
+        // Drain 512-cycle hardware TAGE T1..T4 post-reset scrubber
+        for (int i = 0; i < 518; i++) tb.tick();
 
         // --- Part 4A: Back-to-back conditional fetches (uBTB-hit taken AND NT) ---
         // B1 (T0 biased strongly NT): Taken after uBTB-taken A_T -> MUST allocate & hit T1..T4 (prov > 0)!

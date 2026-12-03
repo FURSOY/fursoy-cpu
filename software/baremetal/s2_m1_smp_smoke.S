@@ -108,10 +108,12 @@ _start:
     li   t3, 2
     sub  t3, t3, s1
     addi t3, t3, 1              # target = 1 then 2
-2:  bgeu s11, t3, 3f
+2:  csrci mstatus, 8            # Atomic check-and-WFI (RISC-V Priv Spec §3.3.3)
+    bgeu s11, t3, 3f
     wfi
+    csrsi mstatus, 8
     j    2b
-3:
+3:  csrsi mstatus, 8
     # Secondary harts kick (h+1)%N upon receiving MSIP
     beqz s0, 4f
     addi t0, s0, 1
@@ -156,10 +158,12 @@ _start:
     li   t0, (1 << 7)           # MTIE = bit 7
     csrs mie, t0
 
-1:  bnez s10, 2f
+1:  csrci mstatus, 8
+    bnez s10, 2f
     wfi
+    csrsi mstatus, 8
     j    1b
-2:
+2:  csrsi mstatus, 8
     # Disable MTIE after timer fired
     li   t0, (1 << 7)
     csrc mie, t0
@@ -173,9 +177,11 @@ _start:
     # Execute sequentially per hart via token pass so UART markers & irq_sources_i
     # drive deterministic preemption per hart.
     beqz s0, .L4a_start
-    # Wait for MSIP token from previous hart (MIE already enabled, s11 reset cleanly in sync_barrier)
-1:  bnez s11, .L4a_start
+    # Wait for MSIP token from previous hart (atomic check-and-WFI)
+1:  csrci mstatus, 8
+    bnez s11, .L4a_start
     wfi
+    csrsi mstatus, 8
     j    1b
 
 .L4a_start:
@@ -255,12 +261,13 @@ _start:
 
 .L4a_smode_entry:
     # Wait for both Level-1 (2+h) and Level-2 preempt (6+h) to complete (s9 == 2)
-    csrsi sstatus, 2            # Enable sstatus.SIE
-1:  li   t0, 2
+1:  csrci sstatus, 2            # Atomic check-and-WFI in S-mode
+    li   t0, 2
     beq  s9, t0, 2f
     wfi
+    csrsi sstatus, 2            # Enable sstatus.SIE so pending SEIP is taken
     j    1b
-2:
+2:  csrsi sstatus, 2
     # Return to M-mode via S-ECALL
     ecall
 
@@ -345,8 +352,10 @@ _start:
 
     # Hart 0 waits for token back from Hart N-1
     bnez s0, .L4b_setup
-1:  bnez s11, .L4b_setup
+1:  csrci mstatus, 8
+    bnez s11, .L4b_setup
     wfi
+    csrsi mstatus, 8
     j    1b
 
     # -------------------------------------------------------------------------
@@ -412,8 +421,10 @@ _start:
     j    2b
 
 .L4b_wait_start:
-1:  bnez s11, .L4b_race
+1:  csrci mstatus, 8
+    bnez s11, .L4b_race
     wfi
+    csrsi mstatus, 8
     j    1b
 
 .L4b_race:
@@ -438,8 +449,10 @@ _start:
 .L4b_check_done:
     # Sequentially print "[4B_C<h>=<id>]\n" via daisy chain so TB verifies exactly 1 winner
     beqz s0, .L4b_print_claim
-1:  bnez s11, .L4b_print_claim
+1:  csrci mstatus, 8
+    bnez s11, .L4b_print_claim
     wfi
+    csrsi mstatus, 8
     j    1b
 
 .L4b_print_claim:
@@ -477,8 +490,10 @@ _start:
     sw   t2, 0(t1)
 
     bnez s0, .L4b_sec_next
-1:  bnez s11, .L4b_prim_next
+1:  csrci mstatus, 8
+    bnez s11, .L4b_prim_next
     wfi
+    csrsi mstatus, 8
     j    1b
 
 .L4b_prim_next:
@@ -496,11 +511,14 @@ _start:
     # Final Ordered Pass Report
     # -------------------------------------------------------------------------
     beqz s0, .Lfinal_print
-1:  bnez s11, .Lfinal_print
+1:  csrci mstatus, 8
+    bnez s11, .Lfinal_print
     wfi
+    csrsi mstatus, 8
     j    1b
 
 .Lfinal_print:
+    csrsi mstatus, 8
     la   a0, msg_h_pass
     call uart_puts_tag_hart
 
@@ -545,8 +563,10 @@ sync_barrier:
     # Actually: in Test 3, Hart 0 had shortest deadline (180) and Hart h had (180 + 64*h), so Hart 0 always finishes Test 3 first,
     # Wait: what if Hart 1 finishes Test 3 and enters sync_barrier BEFORE Hart 0 sends? Yes, Hart 0 sends msip[1] at step 2!
     # What if Hart 0 finishes Test 3 AFTER Hart 1? Hart 1 sets s11=0 BEFORE Hart 0 ever reaches step 2, so Hart 0's msip[1] cannot be lost!
-1:  bnez s11, 2f
+1:  csrci mstatus, 8
+    bnez s11, 2f
     wfi
+    csrsi mstatus, 8
     j    1b
 2:
     csrci mstatus, 8
@@ -561,8 +581,10 @@ sync_barrier:
     sw   t2, 0(t1)
     csrsi mstatus, 8
     bnez s0, 4f
-3:  bnez s11, 4f
+3:  csrci mstatus, 8
+    bnez s11, 4f
     wfi
+    csrsi mstatus, 8
     j    3b
 4:
     csrci mstatus, 8

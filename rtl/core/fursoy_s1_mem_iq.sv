@@ -89,6 +89,12 @@ module fursoy_s1_mem_iq
     input  logic              wb3_comp_exception_i,
     input  preg_t             wb3_pnew_i,
 
+    // Slice-3A S3A-M3b Deterministic 1-Cycle Back-to-Back ALU->AGU Wakeup
+    input  logic              rf0_wake_valid_i,
+    input  preg_t             rf0_wake_pnew_i,
+    input  logic              rf1_wake_valid_i,
+    input  preg_t             rf1_wake_pnew_i,
+
     // Port 2 & Port 3 AGU Stall / Hold
     input  logic              port2_busy_i,
     input  logic              port3_busy_i,
@@ -376,27 +382,37 @@ module fursoy_s1_mem_iq
     // Faulting loads do NOT wake dependent uops (Section 3.2, 17.3)
     wire wb2_match = wb2_valid_i && wb2_comp_ack_i && !wb2_comp_exception_i && (wb2_pnew_i != preg_t'(0));
     wire wb3_match = wb3_valid_i && wb3_comp_ack_i && !wb3_comp_exception_i && (wb3_pnew_i != preg_t'(0));
+    wire rf0_match = rf0_wake_valid_i && (rf0_wake_pnew_i != preg_t'(0));
+    wire rf1_match = rf1_wake_valid_i && (rf1_wake_pnew_i != preg_t'(0));
 
     wire uop0_init_prs1_ready = uop0_prs1_ready_i || (uop0_prs1_i == preg_t'(0)) ||
         (wb0_match && (wb0_pnew_i == uop0_prs1_i)) ||
         (wb1_match && (wb1_pnew_i == uop0_prs1_i)) ||
         (wb2_match && (wb2_pnew_i == uop0_prs1_i)) ||
-        (wb3_match && (wb3_pnew_i == uop0_prs1_i));
+        (wb3_match && (wb3_pnew_i == uop0_prs1_i)) ||
+        (rf0_match && (rf0_wake_pnew_i == uop0_prs1_i)) ||
+        (rf1_match && (rf1_wake_pnew_i == uop0_prs1_i));
     wire uop0_init_prs2_ready = uop0_prs2_ready_i || (uop0_prs2_i == preg_t'(0)) ||
         (wb0_match && (wb0_pnew_i == uop0_prs2_i)) ||
         (wb1_match && (wb1_pnew_i == uop0_prs2_i)) ||
         (wb2_match && (wb2_pnew_i == uop0_prs2_i)) ||
-        (wb3_match && (wb3_pnew_i == uop0_prs2_i));
+        (wb3_match && (wb3_pnew_i == uop0_prs2_i)) ||
+        (rf0_match && (rf0_wake_pnew_i == uop0_prs2_i)) ||
+        (rf1_match && (rf1_wake_pnew_i == uop0_prs2_i));
     wire uop1_init_prs1_ready = uop1_prs1_ready_i || (uop1_prs1_i == preg_t'(0)) ||
         (wb0_match && (wb0_pnew_i == uop1_prs1_i)) ||
         (wb1_match && (wb1_pnew_i == uop1_prs1_i)) ||
         (wb2_match && (wb2_pnew_i == uop1_prs1_i)) ||
-        (wb3_match && (wb3_pnew_i == uop1_prs1_i));
+        (wb3_match && (wb3_pnew_i == uop1_prs1_i)) ||
+        (rf0_match && (rf0_wake_pnew_i == uop1_prs1_i)) ||
+        (rf1_match && (rf1_wake_pnew_i == uop1_prs1_i));
     wire uop1_init_prs2_ready = uop1_prs2_ready_i || (uop1_prs2_i == preg_t'(0)) ||
         (wb0_match && (wb0_pnew_i == uop1_prs2_i)) ||
         (wb1_match && (wb1_pnew_i == uop1_prs2_i)) ||
         (wb2_match && (wb2_pnew_i == uop1_prs2_i)) ||
-        (wb3_match && (wb3_pnew_i == uop1_prs2_i));
+        (wb3_match && (wb3_pnew_i == uop1_prs2_i)) ||
+        (rf0_match && (rf0_wake_pnew_i == uop1_prs2_i)) ||
+        (rf1_match && (rf1_wake_pnew_i == uop1_prs2_i));
 
     // Surviving valid mask for age matrix updates
     logic [MEM_IQ_DEPTH-1:0] surv_valid_mask;
@@ -421,11 +437,15 @@ module fursoy_s1_mem_iq
             wire slot_wake_p1 = (wb0_match && (wb0_pnew_i == entries_q[gi].prs1)) ||
                                 (wb1_match && (wb1_pnew_i == entries_q[gi].prs1)) ||
                                 (wb2_match && (wb2_pnew_i == entries_q[gi].prs1)) ||
-                                (wb3_match && (wb3_pnew_i == entries_q[gi].prs1));
+                                (wb3_match && (wb3_pnew_i == entries_q[gi].prs1)) ||
+                                (rf0_match && (rf0_wake_pnew_i == entries_q[gi].prs1)) ||
+                                (rf1_match && (rf1_wake_pnew_i == entries_q[gi].prs1));
             wire slot_wake_p2 = (wb0_match && (wb0_pnew_i == entries_q[gi].prs2)) ||
                                 (wb1_match && (wb1_pnew_i == entries_q[gi].prs2)) ||
                                 (wb2_match && (wb2_pnew_i == entries_q[gi].prs2)) ||
-                                (wb3_match && (wb3_pnew_i == entries_q[gi].prs2));
+                                (wb3_match && (wb3_pnew_i == entries_q[gi].prs2)) ||
+                                (rf0_match && (rf0_wake_pnew_i == entries_q[gi].prs2)) ||
+                                (rf1_match && (rf1_wake_pnew_i == entries_q[gi].prs2));
 
             always_ff @(posedge clk_i) begin
                 if (rst_i || flush_valid_i) begin

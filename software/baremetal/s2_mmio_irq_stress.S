@@ -289,7 +289,10 @@ h1_bombard:
     li      t1, 1
     sw      t1, 0(s1)
 
-    # Advance 8-bit LFSR (poly x^8 + x^6 + x^5 + x^4 + 1) -> delay 4..19 iters
+    # Advance 8-bit LFSR (poly x^8 + x^6 + x^5 + x^4 + 1) -> delay 8..38 cycles
+    # (1-cycle ALU->ALU wakeup runs h1_delay at 1 cyc/iter vs 2 cyc/iter pre-S3A-M3b;
+    # doubling the iteration count preserves the exact cycle-spacing sweep across
+    # Hart 0's MMIO pipeline without 100% MSIP starvation.)
     andi    t2, s2, 1
     srli    s2, s2, 1
     beqz    t2, 1f
@@ -297,6 +300,7 @@ h1_bombard:
 1:
     andi    t3, s2, 15
     addi    t3, t3, 4
+    slli    t3, t3, 1
 h1_delay:
     addi    t3, t3, -1
     bnez    t3, h1_delay

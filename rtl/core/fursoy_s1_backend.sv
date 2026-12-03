@@ -568,6 +568,12 @@ module fursoy_s1_backend
     // -------------------------------------------------------------------------
     logic fconv_fprf_busy;
     logic fconv_prf_busy;
+    logic p1_buf_idle;
+    logic p1_fast_alu_ok;
+    logic rf0_wake_valid;
+    preg_t rf0_wake_pnew;
+    logic rf1_wake_valid;
+    preg_t rf1_wake_pnew;
 
     fursoy_s1_int_iq u_int_iq (
         .clk_i              (clk_i),
@@ -656,6 +662,13 @@ module fursoy_s1_backend
         .can_issue_alu1_i   (can_issue_alu1),
         .can_issue_div_i    (can_issue_div),
         .fconv_fprf_busy_i  (fconv_fprf_busy),
+
+        .early_wake_en_i    (1'b1),
+        .p1_fast_alu_ok_i   (p1_fast_alu_ok),
+        .rf0_wake_valid_i   (rf0_wake_valid),
+        .rf0_wake_pnew_i    (rf0_wake_pnew),
+        .rf1_wake_valid_i   (rf1_wake_valid),
+        .rf1_wake_pnew_i    (rf1_wake_pnew),
 
         .issue0_valid_o     (is0_valid),
         .issue0_uop_o       (is0_uop),
@@ -1293,8 +1306,20 @@ module fursoy_s1_backend
         .wb_pnew_o          (p1_wb_pnew),
         .wb_rob_idx_o       (p1_wb_rob_idx),
         .wb_rob_epoch_o     (p1_wb_rob_epoch),
-        .alu1_wb_stall_o    (event_port1_wb_stall_o)
+        .alu1_wb_stall_o    (event_port1_wb_stall_o),
+        .p1_buf_idle_o      (p1_buf_idle)
     );
+
+    // Slice-3A S3A-M3b Deterministic 1-Cycle Back-to-Back ALU Early Wakeup
+    assign p1_fast_alu_ok = p1_buf_idle && (total_mul_in_flight == 3'd0) &&
+                            !total_divider_busy && !mul_done_valid && !div_done_valid;
+    assign rf0_wake_valid = rf0_valid_q && !ex0_squashed && !flush_valid_i && !rf0_uop_q.exception &&
+                            (rf0_uop_q.uop_class == UOP_ALU_INT) && (rf0_uop_q.pnew != preg_t'(0));
+    assign rf0_wake_pnew  = rf0_uop_q.pnew;
+    assign rf1_wake_valid = rf1_valid_q && !ex1_squashed && !flush_valid_i && !rf1_uop_q.exception &&
+                            (rf1_uop_q.uop_class == UOP_ALU_INT) && (rf1_uop_q.pnew != preg_t'(0)) &&
+                            p1_fast_alu_ok;
+    assign rf1_wake_pnew  = rf1_uop_q.pnew;
 
     // -------------------------------------------------------------------------
     // 5. Load/Store Unit (LSU) Subsystem — Milestone 3
@@ -1464,6 +1489,11 @@ module fursoy_s1_backend
         .dcache_clean_all_req_i  (dcache_clean_all_req_i),
         .dcache_clean_all_done_o (dcache_clean_all_done_o),
         .sq_empty_o              (sq_empty_o),
+
+        .rf0_wake_valid_i        (rf0_wake_valid),
+        .rf0_wake_pnew_i         (rf0_wake_pnew),
+        .rf1_wake_valid_i        (rf1_wake_valid),
+        .rf1_wake_pnew_i         (rf1_wake_pnew),
 
         .event_load_issued_o     (event_load_issued_o),
         .event_load_fwd_exact_o  (event_load_fwd_exact_o),

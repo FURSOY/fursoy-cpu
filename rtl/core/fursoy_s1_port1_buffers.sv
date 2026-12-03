@@ -64,7 +64,8 @@ module fursoy_s1_port1_buffers
     output preg_t             wb_pnew_o,
     output rob_idx_t          wb_rob_idx_o,
     output rob_epoch_t        wb_rob_epoch_o,
-    output logic              alu1_wb_stall_o
+    output logic              alu1_wb_stall_o,
+    output logic              p1_buf_idle_o
 );
 
     typedef struct packed {
@@ -95,14 +96,29 @@ module fursoy_s1_port1_buffers
 
     // -------------------------------------------------------------------------
     // Arbitration & Priority Selection: Divider > Multiplier > ALU1
+    // Slice-3A S3A-M3b: Zero-cycle empty-FIFO bypass when higher-priority queues
+    // and own FIFO head are empty (cuts Port-1 ALU1/MUL/DIV latency by 1 cycle).
     // -------------------------------------------------------------------------
-    wire div_ready  = div_buf_q.valid;
-    wire mul_ready  = mul_q[0].valid;
-    wire alu1_ready = alu1_q[0].valid;
+    wire div_in_squashed = recover_valid_i &&
+        (rob_dist(div_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+    wire mul_in_squashed = recover_valid_i &&
+        (rob_dist(mul_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+    wire alu1_in_squashed = recover_valid_i &&
+        (rob_dist(alu1_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
 
-    assign alu1_wb_stall_o = alu1_ready && (div_ready || mul_ready);
+    wire div_ready   = div_buf_q.valid;
+    wire div_bypass  = !div_ready && div_valid_i && !div_in_squashed;
+    wire mul_ready   = mul_q[0].valid;
+    wire mul_bypass  = !div_ready && !div_bypass && !mul_ready && mul_valid_i && !mul_in_squashed;
+    wire alu1_ready  = alu1_q[0].valid;
+    wire alu1_bypass = !div_ready && !div_bypass && !mul_ready && !mul_bypass && !alu1_ready && alu1_valid_i && !alu1_in_squashed;
+
+    assign p1_buf_idle_o   = !div_buf_q.valid && !mul_q[0].valid && !alu1_q[0].valid;
+    assign alu1_wb_stall_o = (alu1_ready || (alu1_valid_i && !alu1_in_squashed)) &&
+                             (div_ready || div_bypass || mul_ready || mul_bypass);
 
     logic div_pop, mul_pop, alu1_pop;
+    logic div_byp_fire, mul_byp_fire, alu1_byp_fire;
 
     always_comb begin
         wb_valid_o     = 1'b0;
@@ -113,6 +129,9 @@ module fursoy_s1_port1_buffers
         div_pop        = 1'b0;
         mul_pop        = 1'b0;
         alu1_pop       = 1'b0;
+        div_byp_fire   = 1'b0;
+        mul_byp_fire   = 1'b0;
+        alu1_byp_fire  = 1'b0;
 
         if (flush_valid_i) begin
             // Output suppressed during flush
@@ -123,6 +142,13 @@ module fursoy_s1_port1_buffers
             wb_rob_idx_o   = div_buf_q.rob_idx;
             wb_rob_epoch_o = div_buf_q.rob_epoch;
             div_pop        = 1'b1;
+        end else if (div_bypass) begin
+            wb_valid_o     = 1'b1;
+            wb_data_o      = div_data_i;
+            wb_pnew_o      = div_pnew_i;
+            wb_rob_idx_o   = div_rob_idx_i;
+            wb_rob_epoch_o = div_rob_epoch_i;
+            div_byp_fire   = 1'b1;
         end else if (mul_ready) begin
             wb_valid_o     = 1'b1;
             wb_data_o      = mul_q[0].data;
@@ -130,6 +156,13 @@ module fursoy_s1_port1_buffers
             wb_rob_idx_o   = mul_q[0].rob_idx;
             wb_rob_epoch_o = mul_q[0].rob_epoch;
             mul_pop        = 1'b1;
+        end else if (mul_bypass) begin
+            wb_valid_o     = 1'b1;
+            wb_data_o      = mul_data_i;
+            wb_pnew_o      = mul_pnew_i;
+            wb_rob_idx_o   = mul_rob_idx_i;
+            wb_rob_epoch_o = mul_rob_epoch_i;
+            mul_byp_fire   = 1'b1;
         end else if (alu1_ready) begin
             wb_valid_o     = 1'b1;
             wb_data_o      = alu1_q[0].data;
@@ -137,6 +170,13 @@ module fursoy_s1_port1_buffers
             wb_rob_idx_o   = alu1_q[0].rob_idx;
             wb_rob_epoch_o = alu1_q[0].rob_epoch;
             alu1_pop       = 1'b1;
+        end else if (alu1_bypass) begin
+            wb_valid_o     = 1'b1;
+            wb_data_o      = alu1_data_i;
+            wb_pnew_o      = alu1_pnew_i;
+            wb_rob_idx_o   = alu1_rob_idx_i;
+            wb_rob_epoch_o = alu1_rob_epoch_i;
+            alu1_byp_fire  = 1'b1;
         end
     end
 
@@ -169,13 +209,6 @@ module fursoy_s1_port1_buffers
     assign can_issue_alu1_o = (alu1_free_cnt > {1'b0, alu1_in_flight_i}) && !flush_valid_i;
     assign can_issue_div_o  = !divider_busy_i && !div_buf_q.valid && !div_valid_i && !flush_valid_i;
 
-    wire div_in_squashed = recover_valid_i &&
-        (rob_dist(div_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
-    wire mul_in_squashed = recover_valid_i &&
-        (rob_dist(mul_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
-    wire alu1_in_squashed = recover_valid_i &&
-        (rob_dist(alu1_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
-
     // -------------------------------------------------------------------------
     // Divider Buffer Update
     // -------------------------------------------------------------------------
@@ -189,8 +222,8 @@ module fursoy_s1_port1_buffers
                 div_buf_q.valid <= 1'b0;
             end
 
-            // New arrival into div_buf
-            if (div_valid_i) begin
+            // New arrival into div_buf (skip if bypassed directly to WB)
+            if (div_valid_i && !div_byp_fire) begin
                 if (!div_in_squashed) begin
                     div_buf_q.valid     <= 1'b1;
                     div_buf_q.data      <= div_data_i;
@@ -225,8 +258,8 @@ module fursoy_s1_port1_buffers
                 mul_q[2] <= '0;
             end
 
-            // 3. Insert new completed multiplier uop
-            if (mul_valid_i) begin
+            // 3. Insert new completed multiplier uop (skip if bypassed directly to WB)
+            if (mul_valid_i && !mul_byp_fire) begin
                 if (!mul_in_squashed) begin
                     buf_entry_t new_e;
                     new_e.valid     = 1'b1;
@@ -282,8 +315,8 @@ module fursoy_s1_port1_buffers
                 alu1_q[2] <= '0;
             end
 
-            // 3. Insert new completed ALU1 uop
-            if (alu1_valid_i) begin
+            // 3. Insert new completed ALU1 uop (skip if bypassed directly to WB)
+            if (alu1_valid_i && !alu1_byp_fire) begin
                 if (!alu1_in_squashed) begin
                     buf_entry_t new_e;
                     new_e.valid     = 1'b1;

@@ -600,5 +600,106 @@ module fursoy_sram_1r1w_512x80_bm8 (
 endmodule
 `endif
 
+// -----------------------------------------------------------------------------
+// 12. fursoy_sram_1r1w_512x32 — BPU TAGE 6-Table Tagged SRAM (512 sets x 2 slots x 16b)
+//     wmask_i[1:0]: 1 write-enable bit per 16-bit slot (S3A-M3b)
+// -----------------------------------------------------------------------------
+`ifdef FURSOY_SYNTH_SRAM_BB
+(* blackbox *)
+module fursoy_sram_1r1w_512x32 (
+    input  logic        clk_i,
+    input  logic        ren_i,
+    input  logic [8:0]  raddr_i,
+    output logic [31:0] rdata_o,
+    input  logic        wen_i,
+    input  logic [8:0]  waddr_i,
+    input  logic [1:0]  wmask_i,
+    input  logic [31:0] wdata_i
+);
+endmodule
+`else
+module fursoy_sram_1r1w_512x32 (
+    input  logic        clk_i,
+    input  logic        ren_i,
+    input  logic [8:0]  raddr_i,
+    output logic [31:0] rdata_o,
+    input  logic        wen_i,
+    input  logic [8:0]  waddr_i,
+    input  logic [1:0]  wmask_i,
+    input  logic [31:0] wdata_i
+);
+    logic [31:0] mem [0:511];
+    logic [31:0] rdata_q;
+
+    initial begin
+        for (int i = 0; i < 512; i++) begin
+            mem[i] = 32'd0;
+        end
+        rdata_q = 32'd0;
+    end
+
+    always_ff @(posedge clk_i) begin
+        if (ren_i) begin
+            rdata_q <= mem[raddr_i];
+        end
+        if (wen_i) begin
+            if (wmask_i[0]) mem[waddr_i][15:0]  <= wdata_i[15:0];
+            if (wmask_i[1]) mem[waddr_i][31:16] <= wdata_i[31:16];
+        end
+    end
+
+    assign rdata_o = rdata_q;
+endmodule
+`endif
+
+// -----------------------------------------------------------------------------
+// 13. fursoy_sram_1r1w_128x80 — BPU IBP SRAM (128 entries x {tag[15:0], target[63:0]})
+//     S3A-M3b 2x IBP capacity expansion
+// -----------------------------------------------------------------------------
+`ifdef FURSOY_SYNTH_SRAM_BB
+(* blackbox *)
+module fursoy_sram_1r1w_128x80 (
+    input  logic        clk_i,
+    input  logic        ren_i,
+    input  logic [6:0]  raddr_i,
+    output logic [79:0] rdata_o,
+    input  logic        wen_i,
+    input  logic [6:0]  waddr_i,
+    input  logic [79:0] wdata_i
+);
+endmodule
+`else
+module fursoy_sram_1r1w_128x80 (
+    input  logic        clk_i,
+    input  logic        ren_i,
+    input  logic [6:0]  raddr_i,
+    output logic [79:0] rdata_o,
+    input  logic        wen_i,
+    input  logic [6:0]  waddr_i,
+    input  logic [79:0] wdata_i
+);
+    logic [79:0] mem [0:127];
+    logic [79:0] rdata_q;
+
+    initial begin
+        for (int i = 0; i < 128; i++) begin
+            mem[i] = 80'd0;
+        end
+        rdata_q = 80'd0;
+    end
+
+    always_ff @(posedge clk_i) begin
+        if (ren_i) begin
+            rdata_q <= mem[raddr_i];
+        end
+        if (wen_i) begin
+            mem[waddr_i] <= wdata_i;
+        end
+    end
+
+    assign rdata_o = rdata_q;
+endmodule
+`endif
+
 /* verilator lint_on DECLFILENAME */
 `endif // FURSOY_S3_SRAM_MACROS_SV

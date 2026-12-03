@@ -228,6 +228,12 @@ module fursoy_s1_lsu
     output logic              dcache_clean_all_done_o,
     output logic              sq_empty_o,
 
+    // Slice-3A S3A-M3b Deterministic ALU->AGU Early Wakeup
+    input  logic              rf0_wake_valid_i,
+    input  preg_t             rf0_wake_pnew_i,
+    input  logic              rf1_wake_valid_i,
+    input  preg_t             rf1_wake_pnew_i,
+
     // Observability & Telemetry (Milestone 5)
     output logic              event_load_issued_o,
     output logic              event_load_fwd_exact_o,
@@ -473,6 +479,11 @@ module fursoy_s1_lsu
         .wb3_comp_ack_i     (wb3_comp_ack_i),
         .wb3_comp_exception_i(wb3_comp_exception_i),
         .wb3_pnew_i         (wb3_pnew_i),
+
+        .rf0_wake_valid_i   (rf0_wake_valid_i),
+        .rf0_wake_pnew_i    (rf0_wake_pnew_i),
+        .rf1_wake_valid_i   (rf1_wake_valid_i),
+        .rf1_wake_pnew_i    (rf1_wake_pnew_i),
 
         .port2_busy_i       (lsu_queues_port2_busy || vmem_active),
         .port3_busy_i       (lsu_queues_port3_busy || vmem_active),

@@ -938,6 +938,11 @@ void test_core_m7_snoop_wbb_collision(M7TB& tb) {
     }
     tb.write_mem_word(base + code_idx * 4, rv_addi(10, 0, 80));
     code_idx++;
+    // Architecturally order the 4 dirty stores into L1D before issuing the 5th-way load
+    // (otherwise fast 1-cycle ALU->AGU wakeup executes the independent 5th load speculatively
+    // ahead of store drain, so the 4th store evicts the clean 5th line instead of a dirty one).
+    tb.write_mem_word(base + code_idx * 4, 0x0330000FU); // fence rw, rw
+    code_idx++;
 
     // 5th line access to trigger eviction
     uint64_t cur_pc = base + code_idx * 4;
@@ -999,13 +1004,16 @@ void test_core_m7_snoop_speculative_load_replay(M7TB& tb) {
     tb.write_mem_dword(test_addr, 0x5566778899AABBCCULL);
     tb.write_mem_word(base + 0,  rv_auipc(1, (test_addr - base) >> 12));
     tb.write_mem_word(base + 4,  rv_ld(2, 1, 0)); // Warm up
-    tb.write_mem_word(base + 8,  rv_addi(6, 0, 1000));
-    tb.write_mem_word(base + 12, rv_addi(7, 0, 3));
-    tb.write_mem_word(base + 16, rv_div(5, 6, 7)); // DIV x5 = x6 / x7 (32 cycles)
-    tb.write_mem_word(base + 20, rv_ld(8, 1, 0));  // Speculative load in LQ16
-    tb.write_mem_word(base + 24, rv_addi(9, 8, 1));
-    tb.write_mem_word(base + 28, rv_addi(10, 0, 99));
-    tb.write_mem_word(base + 32, rv_jal(0, 0));
+    // Use a full-width 62-bit dividend (0x3FFF_FFFF_FFFF_FFFF / 3 -> 31 Radix-4 cycles even with
+    // S3A-M3b CLZ leading-zero-skip) so the younger speculative ld x8 stays in LQ during SNOOP_INV.
+    tb.write_mem_word(base + 8,  rv_addi(6, 0, -1));
+    tb.write_mem_word(base + 12, 0x00235313U);       // srli x6, x6, 2
+    tb.write_mem_word(base + 16, rv_addi(7, 0, 3));
+    tb.write_mem_word(base + 20, rv_div(5, 6, 7));   // DIV x5 = x6 / x7 (~32 cycles)
+    tb.write_mem_word(base + 24, rv_ld(8, 1, 0));    // Speculative load in LQ16
+    tb.write_mem_word(base + 28, rv_addi(9, 8, 1));
+    tb.write_mem_word(base + 32, rv_addi(10, 0, 99));
+    tb.write_mem_word(base + 36, rv_jal(0, 0));
 
     // Wait until warmup load and div operands retire
     tb.wait_until_retired(2, 1000);

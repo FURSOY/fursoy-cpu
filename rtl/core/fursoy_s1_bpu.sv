@@ -232,18 +232,19 @@ module fursoy_s1_bpu
     ghr_t                     last_s0_cond_ghr_q;
     tage_csr_bundle_t         last_s0_cond_csr_q;
 
-    // Compact Flop Valid / PLRU Bitmaps for BTB & IBP
+    // Compact Flop Valid / PLRU Bitmaps for BTB & 128-Entry IBP
     logic [BTB_SETS-1:0][BTB_WAYS-1:0] btb_valid_q; // 512 DFFs
     logic [BTB_SETS-1:0]               btb_plru_q;  // 256 DFFs
-    logic [63:0]                       ibp_valid_q; // 64 DFFs
+    logic [127:0]                      ibp_valid_q; // 128 DFFs
 
-    // TAGE T1..T4 Hardware Reset Scrubber + Idle-Cycle Useful-Bit Aging (12 DFFs total!)
+    // TAGE T1..T4 Hardware Reset Scrubber (512 sets) + Idle-Cycle Aging + Adaptive use_alt_on_na
     logic        sram_scrub_done_q;
-    logic [7:0]  sram_scrub_idx_q;
+    logic [8:0]  sram_scrub_idx_q;
     logic [18:0] branch_retire_cnt_q;
-    logic [7:0]  aging_set_q;
+    logic [8:0]  aging_set_q;
     logic        aging_pending_q;
     logic        aging_rd_q;
+    logic [3:0]  use_alt_on_na_q; // 4-bit saturating counter (reset 8): >=8 uses alt on weak new alloc
 
     // =========================================================================
     // 2. Linked-Node Pointer + TOS-Undo RAS Checkpointing (Reclaims ~45k DFFs)
@@ -485,8 +486,8 @@ module fursoy_s1_bpu
         return bundle;
     endfunction
 
-    function automatic logic [7:0] calc_idx8(input logic [63:0] pc, input logic [8:0] csr_idx);
-        return pc[10:3] ^ csr_idx[7:0] ^ {5'd0, csr_idx[8:6]};
+    function automatic logic [8:0] calc_idx9(input logic [63:0] pc, input logic [8:0] csr_idx);
+        return pc[11:3] ^ csr_idx;
     endfunction
 
     function automatic logic [7:0] calc_tag1(input logic [63:0] pc, input logic [7:0] a, input logic [7:0] b);
@@ -502,8 +503,8 @@ module fursoy_s1_bpu
         return pc[21:12] ^ a ^ {b[8:0], 1'b0};
     endfunction
 
-    function automatic logic [5:0] calc_ibp_idx(input logic [63:0] pc, input tage_csr_bundle_t csr);
-        return pc[8:3] ^ csr.csr_idx2[5:0] ^ csr.csr_idx1[8:3];
+    function automatic logic [6:0] calc_ibp_idx(input logic [63:0] pc, input tage_csr_bundle_t csr);
+        return pc[9:3] ^ csr.csr_idx2[6:0] ^ csr.csr_idx1[8:2];
     endfunction
     function automatic logic [15:0] calc_ibp_tag(input logic [63:0] pc, input tage_csr_bundle_t csr);
         return pc[23:8] ^ {csr.csr_taga2, csr.csr_tagb1};
@@ -692,11 +693,11 @@ module fursoy_s1_bpu
     // F0 Sync-SRAM Read Addresses (from fetch_pc_i + registered speculative f0_csr_q -> zero SRAM loop!)
     wire [7:0] f0_btb_set = fetch_pc_i[10:3];
     wire [9:0] f0_t0_set  = fetch_pc_i[12:3];
-    wire [7:0] f0_t1_idx  = calc_idx8(fetch_pc_i, f0_csr_q.csr_idx1);
-    wire [7:0] f0_t2_idx  = calc_idx8(fetch_pc_i, f0_csr_q.csr_idx2);
-    wire [7:0] f0_t3_idx  = calc_idx8(fetch_pc_i, f0_csr_q.csr_idx3);
-    wire [7:0] f0_t4_idx  = calc_idx8(fetch_pc_i, f0_csr_q.csr_idx4);
-    wire [5:0] f0_ibp_idx = calc_ibp_idx(fetch_pc_i, f0_csr_q);
+    wire [8:0] f0_t1_idx  = calc_idx9(fetch_pc_i, f0_csr_q.csr_idx1);
+    wire [8:0] f0_t2_idx  = calc_idx9(fetch_pc_i, f0_csr_q.csr_idx2);
+    wire [8:0] f0_t3_idx  = calc_idx9(fetch_pc_i, f0_csr_q.csr_idx3);
+    wire [8:0] f0_t4_idx  = calc_idx9(fetch_pc_i, f0_csr_q.csr_idx4);
+    wire [6:0] f0_ibp_idx = calc_ibp_idx(fetch_pc_i, f0_csr_q);
 
     // =========================================================================
     // 5. Training Stage-2 Writeback Signals (Declared Before SRAM Instances)
@@ -713,7 +714,7 @@ module fursoy_s1_bpu
     logic [3:0]   tr_s2_t0_wdata_q;
 
     logic         tr_s2_t1_wen_q, tr_s2_t2_wen_q, tr_s2_t3_wen_q, tr_s2_t4_wen_q;
-    logic [7:0]   tr_s2_t1_idx_q, tr_s2_t2_idx_q, tr_s2_t3_idx_q, tr_s2_t4_idx_q;
+    logic [8:0]   tr_s2_t1_idx_q, tr_s2_t2_idx_q, tr_s2_t3_idx_q, tr_s2_t4_idx_q;
     logic [1:0]   tr_s2_t1_wmask_q, tr_s2_t2_wmask_q, tr_s2_t3_wmask_q, tr_s2_t4_wmask_q;
     logic [31:0]  tr_s2_t1_wdata_q, tr_s2_t2_wdata_q, tr_s2_t3_wdata_q, tr_s2_t4_wdata_q;
 
@@ -730,33 +731,33 @@ module fursoy_s1_bpu
     wire [9:0]             tr0_t0_set  = train_pc_i[12:3];
     wire                   aging_launch = sram_scrub_done_q && aging_pending_q &&
                                           !train_valid_i && !tr_s1_valid_q && !tr_s1b_valid_q && !aging_rd_q;
-    wire [7:0]             tr0_t1_idx  = aging_launch ? aging_set_q : calc_idx8(train_pc_i, tr0_csr.csr_idx1);
-    wire [7:0]             tr0_t2_idx  = aging_launch ? aging_set_q : calc_idx8(train_pc_i, tr0_csr.csr_idx2);
-    wire [7:0]             tr0_t3_idx  = aging_launch ? aging_set_q : calc_idx8(train_pc_i, tr0_csr.csr_idx3);
-    wire [7:0]             tr0_t4_idx  = aging_launch ? aging_set_q : calc_idx8(train_pc_i, tr0_csr.csr_idx4);
-    wire [5:0]             tr0_ibp_idx = calc_ibp_idx(train_pc_i, tr0_csr);
+    wire [8:0]             tr0_t1_idx  = aging_launch ? aging_set_q : calc_idx9(train_pc_i, tr0_csr.csr_idx1);
+    wire [8:0]             tr0_t2_idx  = aging_launch ? aging_set_q : calc_idx9(train_pc_i, tr0_csr.csr_idx2);
+    wire [8:0]             tr0_t3_idx  = aging_launch ? aging_set_q : calc_idx9(train_pc_i, tr0_csr.csr_idx3);
+    wire [8:0]             tr0_t4_idx  = aging_launch ? aging_set_q : calc_idx9(train_pc_i, tr0_csr.csr_idx4);
+    wire [6:0]             tr0_ibp_idx = calc_ibp_idx(train_pc_i, tr0_csr);
     wire [15:0]            tr0_ibp_tag = calc_ibp_tag(train_pc_i, tr0_csr);
     wire                   tr0_ibp_wen = train_valid_i && train_actual_taken_i && (train_actual_target_i != 64'd0) &&
                                          ((train_br_type_i == BR_TYPE_IND) || (train_br_type_i == BR_TYPE_JALR));
 
     // Effective T1..T4 SRAM write ports (hardware scrubber during !sram_scrub_done_q)
     wire        t1_wr_en   = !sram_scrub_done_q ? 1'b1             : tr_s2_t1_wen_q;
-    wire [7:0]  t1_wr_idx  = !sram_scrub_done_q ? sram_scrub_idx_q : tr_s2_t1_idx_q;
+    wire [8:0]  t1_wr_idx  = !sram_scrub_done_q ? sram_scrub_idx_q : tr_s2_t1_idx_q;
     wire [1:0]  t1_wr_mask = !sram_scrub_done_q ? 2'b11            : tr_s2_t1_wmask_q;
     wire [31:0] t1_wr_data = !sram_scrub_done_q ? 32'd0            : tr_s2_t1_wdata_q;
 
     wire        t2_wr_en   = !sram_scrub_done_q ? 1'b1             : tr_s2_t2_wen_q;
-    wire [7:0]  t2_wr_idx  = !sram_scrub_done_q ? sram_scrub_idx_q : tr_s2_t2_idx_q;
+    wire [8:0]  t2_wr_idx  = !sram_scrub_done_q ? sram_scrub_idx_q : tr_s2_t2_idx_q;
     wire [1:0]  t2_wr_mask = !sram_scrub_done_q ? 2'b11            : tr_s2_t2_wmask_q;
     wire [31:0] t2_wr_data = !sram_scrub_done_q ? 32'd0            : tr_s2_t2_wdata_q;
 
     wire        t3_wr_en   = !sram_scrub_done_q ? 1'b1             : tr_s2_t3_wen_q;
-    wire [7:0]  t3_wr_idx  = !sram_scrub_done_q ? sram_scrub_idx_q : tr_s2_t3_idx_q;
+    wire [8:0]  t3_wr_idx  = !sram_scrub_done_q ? sram_scrub_idx_q : tr_s2_t3_idx_q;
     wire [1:0]  t3_wr_mask = !sram_scrub_done_q ? 2'b11            : tr_s2_t3_wmask_q;
     wire [31:0] t3_wr_data = !sram_scrub_done_q ? 32'd0            : tr_s2_t3_wdata_q;
 
     wire        t4_wr_en   = !sram_scrub_done_q ? 1'b1             : tr_s2_t4_wen_q;
-    wire [7:0]  t4_wr_idx  = !sram_scrub_done_q ? sram_scrub_idx_q : tr_s2_t4_idx_q;
+    wire [8:0]  t4_wr_idx  = !sram_scrub_done_q ? sram_scrub_idx_q : tr_s2_t4_idx_q;
     wire [1:0]  t4_wr_mask = !sram_scrub_done_q ? 2'b11            : tr_s2_t4_wmask_q;
     wire [31:0] t4_wr_data = !sram_scrub_done_q ? 32'd0            : tr_s2_t4_wdata_q;
 
@@ -812,49 +813,49 @@ module fursoy_s1_bpu
         .wdata_i (tr_s2_t0_wdata_q)
     );
 
-    // TAGE T1..T4 Tagged Fetch + Train SRAMs (256 sets x 2 slots x 16b = 256 x 32b each)
+    // TAGE T1..T4 Tagged Fetch + Train SRAMs (512 sets x 2 slots x 16b = 512 x 32b each; 4,096 slots!)
     logic [31:0] t1_fetch_rdata, t2_fetch_rdata, t3_fetch_rdata, t4_fetch_rdata;
     logic [31:0] t1_train_rdata, t2_train_rdata, t3_train_rdata, t4_train_rdata;
 
-    fursoy_sram_1r1w_256x32 u_t1_fetch (
+    fursoy_sram_1r1w_512x32 u_t1_fetch (
         .clk_i(clk_i), .ren_i(1'b1), .raddr_i(f0_t1_idx), .rdata_o(t1_fetch_rdata),
         .wen_i(t1_wr_en), .waddr_i(t1_wr_idx), .wmask_i(t1_wr_mask), .wdata_i(t1_wr_data)
     );
-    fursoy_sram_1r1w_256x32 u_t1_train (
+    fursoy_sram_1r1w_512x32 u_t1_train (
         .clk_i(clk_i), .ren_i(1'b1), .raddr_i(tr0_t1_idx), .rdata_o(t1_train_rdata),
         .wen_i(t1_wr_en), .waddr_i(t1_wr_idx), .wmask_i(t1_wr_mask), .wdata_i(t1_wr_data)
     );
 
-    fursoy_sram_1r1w_256x32 u_t2_fetch (
+    fursoy_sram_1r1w_512x32 u_t2_fetch (
         .clk_i(clk_i), .ren_i(1'b1), .raddr_i(f0_t2_idx), .rdata_o(t2_fetch_rdata),
         .wen_i(t2_wr_en), .waddr_i(t2_wr_idx), .wmask_i(t2_wr_mask), .wdata_i(t2_wr_data)
     );
-    fursoy_sram_1r1w_256x32 u_t2_train (
+    fursoy_sram_1r1w_512x32 u_t2_train (
         .clk_i(clk_i), .ren_i(1'b1), .raddr_i(tr0_t2_idx), .rdata_o(t2_train_rdata),
         .wen_i(t2_wr_en), .waddr_i(t2_wr_idx), .wmask_i(t2_wr_mask), .wdata_i(t2_wr_data)
     );
 
-    fursoy_sram_1r1w_256x32 u_t3_fetch (
+    fursoy_sram_1r1w_512x32 u_t3_fetch (
         .clk_i(clk_i), .ren_i(1'b1), .raddr_i(f0_t3_idx), .rdata_o(t3_fetch_rdata),
         .wen_i(t3_wr_en), .waddr_i(t3_wr_idx), .wmask_i(t3_wr_mask), .wdata_i(t3_wr_data)
     );
-    fursoy_sram_1r1w_256x32 u_t3_train (
+    fursoy_sram_1r1w_512x32 u_t3_train (
         .clk_i(clk_i), .ren_i(1'b1), .raddr_i(tr0_t3_idx), .rdata_o(t3_train_rdata),
         .wen_i(t3_wr_en), .waddr_i(t3_wr_idx), .wmask_i(t3_wr_mask), .wdata_i(t3_wr_data)
     );
 
-    fursoy_sram_1r1w_256x32 u_t4_fetch (
+    fursoy_sram_1r1w_512x32 u_t4_fetch (
         .clk_i(clk_i), .ren_i(1'b1), .raddr_i(f0_t4_idx), .rdata_o(t4_fetch_rdata),
         .wen_i(t4_wr_en), .waddr_i(t4_wr_idx), .wmask_i(t4_wr_mask), .wdata_i(t4_wr_data)
     );
-    fursoy_sram_1r1w_256x32 u_t4_train (
+    fursoy_sram_1r1w_512x32 u_t4_train (
         .clk_i(clk_i), .ren_i(1'b1), .raddr_i(tr0_t4_idx), .rdata_o(t4_train_rdata),
         .wen_i(t4_wr_en), .waddr_i(t4_wr_idx), .wmask_i(t4_wr_mask), .wdata_i(t4_wr_data)
     );
 
-    // IBP Sync SRAM (64 x 80b, direct-mapped overwrite-only on train)
+    // IBP Sync SRAM (128 x 80b, direct-mapped overwrite-only on train)
     logic [79:0] ibp_fetch_rdata;
-    fursoy_sram_1r1w_64x80 u_ibp_fetch (
+    fursoy_sram_1r1w_128x80 u_ibp_fetch (
         .clk_i   (clk_i),
         .ren_i   (1'b1),
         .raddr_i (f0_ibp_idx),
@@ -879,7 +880,7 @@ module fursoy_s1_bpu
     logic             f1_nt_s0_q;
     logic             f1_nt_s1_q;
     tage_csr_bundle_t f1_tage_csr_q;
-    logic [5:0]       f1_ibp_idx_q;
+    logic [6:0]       f1_ibp_idx_q;
     logic [1:0]       f1_btb_valid_q; // Pre-fetched BTB valid bits for f1_pc_q[10:3]
 
     // 1-cycle fetch-vs-train write-collision bypass registers (tag pre-evaluated in F0; tgt_eq in F1 DFF->DFF)
@@ -1047,10 +1048,11 @@ module fursoy_s1_bpu
 
     // Slot 0 & Slot 1 16-Entry LUT TAGE Selection: all weak-provider muxes finish at ~1.08ns
     // BEFORE m1..m4 tag compares finish, then {m4,m3,m2,m1} indexes a 2-level 16:1 1-bit mux!
-    wire s0_w1 = ((s0_t1.ctr == 3'd3) || (s0_t1.ctr == 3'd4)) && !s0_t1.u;
-    wire s0_w2 = ((s0_t2.ctr == 3'd3) || (s0_t2.ctr == 3'd4)) && !s0_t2.u;
-    wire s0_w3 = ((s0_t3.ctr == 3'd3) || (s0_t3.ctr == 3'd4)) && !s0_t3.u;
-    wire s0_w4 = ((s0_t4.ctr == 3'd3) || (s0_t4.ctr == 3'd4)) && !s0_t4.u;
+    wire use_alt_en = use_alt_on_na_q[3];
+    wire s0_w1 = use_alt_en && ((s0_t1.ctr == 3'd3) || (s0_t1.ctr == 3'd4)) && !s0_t1.u;
+    wire s0_w2 = use_alt_en && ((s0_t2.ctr == 3'd3) || (s0_t2.ctr == 3'd4)) && !s0_t2.u;
+    wire s0_w3 = use_alt_en && ((s0_t3.ctr == 3'd3) || (s0_t3.ctr == 3'd4)) && !s0_t3.u;
+    wire s0_w4 = use_alt_en && ((s0_t4.ctr == 3'd3) || (s0_t4.ctr == 3'd4)) && !s0_t4.u;
 
     wire [15:0] s0_lut = {
         (s0_w4 ? s0_t3.ctr[2] : s0_t4.ctr[2]), // 1111
@@ -1080,10 +1082,10 @@ module fursoy_s1_bpu
                             :             3'd0;
     wire       s0_weak_prov = s0_match4 ? s0_w4 : s0_match3 ? s0_w3 : s0_match2 ? s0_w2 : s0_match1 ? s0_w1 : 1'b0;
 
-    wire s1_w1 = ((s1_t1.ctr == 3'd3) || (s1_t1.ctr == 3'd4)) && !s1_t1.u;
-    wire s1_w2 = ((s1_t2.ctr == 3'd3) || (s1_t2.ctr == 3'd4)) && !s1_t2.u;
-    wire s1_w3 = ((s1_t3.ctr == 3'd3) || (s1_t3.ctr == 3'd4)) && !s1_t3.u;
-    wire s1_w4 = ((s1_t4.ctr == 3'd3) || (s1_t4.ctr == 3'd4)) && !s1_t4.u;
+    wire s1_w1 = use_alt_en && ((s1_t1.ctr == 3'd3) || (s1_t1.ctr == 3'd4)) && !s1_t1.u;
+    wire s1_w2 = use_alt_en && ((s1_t2.ctr == 3'd3) || (s1_t2.ctr == 3'd4)) && !s1_t2.u;
+    wire s1_w3 = use_alt_en && ((s1_t3.ctr == 3'd3) || (s1_t3.ctr == 3'd4)) && !s1_t3.u;
+    wire s1_w4 = use_alt_en && ((s1_t4.ctr == 3'd3) || (s1_t4.ctr == 3'd4)) && !s1_t4.u;
 
     wire [15:0] s1_lut = {
         (s1_w4 ? s1_t3.ctr[2] : s1_t4.ctr[2]),
@@ -1628,7 +1630,7 @@ module fursoy_s1_bpu
     tage_csr_bundle_t tr_s1_csr_q;
     logic [7:0]       tr_s1_btb_set_q;
     logic [9:0]       tr_s1_t0_set_q;
-    logic [7:0]       tr_s1_t1_idx_q, tr_s1_t2_idx_q, tr_s1_t3_idx_q, tr_s1_t4_idx_q;
+    logic [8:0]       tr_s1_t1_idx_q, tr_s1_t2_idx_q, tr_s1_t3_idx_q, tr_s1_t4_idx_q;
 
     // 1-cycle train-write-to-train-read forwarding when T2 writes same index T0 read
     logic [1:0]       tr_s1_btb_byp_mask_q;
@@ -1676,7 +1678,7 @@ module fursoy_s1_bpu
     logic             tr_s1b_slot_q;
     logic             tr_s1b_taken_q;
     logic [9:0]       tr_s1b_t0_set_q;
-    logic [7:0]       tr_s1b_t1_idx_q, tr_s1b_t2_idx_q, tr_s1b_t3_idx_q, tr_s1b_t4_idx_q;
+    logic [8:0]       tr_s1b_t1_idx_q, tr_s1b_t2_idx_q, tr_s1b_t3_idx_q, tr_s1b_t4_idx_q;
     logic [7:0]       tr_s1b_tag1_q, tr_s1b_tag2_q;
     logic [8:0]       tr_s1b_tag3_q;
     logic [9:0]       tr_s1b_tag4_q;
@@ -1758,32 +1760,33 @@ module fursoy_s1_bpu
     wire [2:0] tr1_t4_next_ctr = sat_upd3(tr1_t4_ent.ctr, tr_s1b_taken_q);
 
     logic [2:0] tr1_prov_id;
-    logic       tr1_pred_prov, tr1_pred_alt, tr1_weak_prov;
+    logic       tr1_pred_prov, tr1_pred_alt, tr1_raw_weak_prov;
     always_comb begin
         if (tr1_m4) begin
-            tr1_prov_id = 3'd4; tr1_pred_prov = tr1_t4_ent.ctr[2]; tr1_weak_prov = tr1_w4;
+            tr1_prov_id = 3'd4; tr1_pred_prov = tr1_t4_ent.ctr[2]; tr1_raw_weak_prov = tr1_w4;
             if (tr1_m3)      tr1_pred_alt = tr1_t3_ent.ctr[2];
             else if (tr1_m2) tr1_pred_alt = tr1_t2_ent.ctr[2];
             else if (tr1_m1) tr1_pred_alt = tr1_t1_ent.ctr[2];
             else             tr1_pred_alt = tr1_t0_val[1];
         end else if (tr1_m3) begin
-            tr1_prov_id = 3'd3; tr1_pred_prov = tr1_t3_ent.ctr[2]; tr1_weak_prov = tr1_w3;
+            tr1_prov_id = 3'd3; tr1_pred_prov = tr1_t3_ent.ctr[2]; tr1_raw_weak_prov = tr1_w3;
             if (tr1_m2)      tr1_pred_alt = tr1_t2_ent.ctr[2];
             else if (tr1_m1) tr1_pred_alt = tr1_t1_ent.ctr[2];
             else             tr1_pred_alt = tr1_t0_val[1];
         end else if (tr1_m2) begin
-            tr1_prov_id = 3'd2; tr1_pred_prov = tr1_t2_ent.ctr[2]; tr1_weak_prov = tr1_w2;
+            tr1_prov_id = 3'd2; tr1_pred_prov = tr1_t2_ent.ctr[2]; tr1_raw_weak_prov = tr1_w2;
             if (tr1_m1)      tr1_pred_alt = tr1_t1_ent.ctr[2];
             else             tr1_pred_alt = tr1_t0_val[1];
         end else if (tr1_m1) begin
-            tr1_prov_id = 3'd1; tr1_pred_prov = tr1_t1_ent.ctr[2]; tr1_weak_prov = tr1_w1;
+            tr1_prov_id = 3'd1; tr1_pred_prov = tr1_t1_ent.ctr[2]; tr1_raw_weak_prov = tr1_w1;
             tr1_pred_alt = tr1_t0_val[1];
         end else begin
-            tr1_prov_id = 3'd0; tr1_pred_prov = tr1_t0_val[1]; tr1_weak_prov = 1'b0;
+            tr1_prov_id = 3'd0; tr1_pred_prov = tr1_t0_val[1]; tr1_raw_weak_prov = 1'b0;
             tr1_pred_alt = tr1_t0_val[1];
         end
     end
 
+    wire tr1_weak_prov  = use_alt_on_na_q[3] && tr1_raw_weak_prov;
     wire tr1_final_pred = tr1_weak_prov ? tr1_pred_alt : tr1_pred_prov;
     wire tr1_mispred    = (tr1_final_pred != tr_s1b_taken_q);
 
@@ -1843,11 +1846,12 @@ module fursoy_s1_bpu
             ibp_valid_q         <= '0;
 
             sram_scrub_done_q   <= 1'b0;
-            sram_scrub_idx_q    <= 8'd0;
+            sram_scrub_idx_q    <= 9'd0;
             branch_retire_cnt_q <= 19'd0;
-            aging_set_q         <= 8'd0;
+            aging_set_q         <= 9'd0;
             aging_pending_q     <= 1'b0;
             aging_rd_q          <= 1'b0;
+            use_alt_on_na_q     <= 4'd8;
 
             f1_valid_q          <= 1'b0;
             f1_btb_byp_mask_q   <= 2'b00;
@@ -1869,12 +1873,12 @@ module fursoy_s1_bpu
             tr_s2_t3_wen_q      <= 1'b0;
             tr_s2_t4_wen_q      <= 1'b0;
         end else begin
-            // Hardware TAGE T1..T4 post-reset scrubber (256 cycles)
+            // Hardware TAGE T1..T4 post-reset scrubber (512 cycles)
             if (!sram_scrub_done_q) begin
-                if (sram_scrub_idx_q == 8'hFF) begin
+                if (sram_scrub_idx_q == 9'h1FF) begin
                     sram_scrub_done_q <= 1'b1;
                 end else begin
-                    sram_scrub_idx_q <= sram_scrub_idx_q + 8'd1;
+                    sram_scrub_idx_q <= sram_scrub_idx_q + 9'd1;
                 end
             end
 
@@ -1884,7 +1888,7 @@ module fursoy_s1_bpu
                 aging_rd_q      <= 1'b1;
             end else if (aging_rd_q) begin
                 aging_rd_q  <= 1'b0;
-                aging_set_q <= aging_set_q + 8'd1;
+                aging_set_q <= aging_set_q + 9'd1;
             end
 
             // A. Architectural Commit History Control
@@ -2040,6 +2044,15 @@ module fursoy_s1_bpu
                     branch_retire_cnt_q <= 19'd0;
                 end else begin
                     branch_retire_cnt_q <= branch_retire_cnt_q + 19'd1;
+                end
+
+                // Adaptive use_alt_on_na update when a newly allocated weak provider disagrees with altpred
+                if ((tr1_prov_id != 3'd0) && tr1_raw_weak_prov && (tr1_pred_prov != tr1_pred_alt)) begin
+                    if (tr1_pred_alt == tr_s1b_taken_q) begin
+                        if (use_alt_on_na_q != 4'd15) use_alt_on_na_q <= use_alt_on_na_q + 4'd1;
+                    end else begin
+                        if (use_alt_on_na_q != 4'd0)  use_alt_on_na_q <= use_alt_on_na_q - 4'd1;
+                    end
                 end
 
                 if (tr1_prov_id == 3'd0) tr_s2_t0_wen_q <= 1'b1;

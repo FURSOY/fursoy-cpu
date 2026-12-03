@@ -98,13 +98,7 @@ struct L1dHarness {
         dut.sc_acquire_data_i = 0;
         dut.sc_res_valid_i = 0;
         dut.bus_rd_req_ready_i = 1;
-        dut.bus_rd_rsp_valid_i = 0;
-        dut.bus_rd_rsp_tag_i = 0;
-        for (int i = 0; i < 16; i++) dut.bus_rd_rsp_data_i[i] = 0;
-        dut.bus_rd_rsp_state_i = MESI_S;
-        dut.bus_rd_rsp_has_data_i = 1;
         dut.bus_wr_req_ready_i = 1;
-        dut.bus_wr_rsp_valid_i = 0;
         dut.dcache_clean_all_req_i = 0;
         dut.snoop_req_valid_i = 0;
         dut.snoop_req_addr_i = 0;
@@ -124,11 +118,21 @@ struct L1dHarness {
         return it->second;
     }
 
+    void clear_bus_rsp() {
+        dut.bus_rd_rsp_valid_i = 0;
+        dut.bus_rd_rsp_tag_i = 0;
+        for (int i = 0; i < 16; i++) dut.bus_rd_rsp_data_i[i] = 0;
+        dut.bus_rd_rsp_state_i = MESI_S;
+        dut.bus_rd_rsp_has_data_i = 1;
+        dut.bus_wr_rsp_valid_i = 0;
+    }
+
     void reset() {
         dram.clear();
         rd_q.clear();
         cyc = 0;
         clear_inputs();
+        clear_bus_rsp();
         dut.rst_i = 1;
         for (int i = 0; i < 4; i++) {
             dut.clk_i = 0; dut.eval();
@@ -138,9 +142,13 @@ struct L1dHarness {
         dut.clk_i = 0; dut.eval();
     }
 
-    // Step 1 cycle with optional automatic DRAM bus responder
+    // Step 1 cycle with physically faithful registered DRAM bus responder:
+    // bus requests are sampled BEFORE posedge clk_i, and bus responses are
+    // driven AFTER posedge clk_i so they are stable before load0/1_req_ready_o
+    // is sampled on the next cycle.
     void tick(bool auto_bus = true, uint8_t force_gets_state = MESI_E) {
         dut.eval();
+        bool next_wr_rsp = false;
         if (auto_bus) {
             if (dut.bus_rd_req_valid_o && dut.bus_rd_req_ready_i) {
                 rd_q.push_back({2, dut.bus_rd_req_tag_o, dut.bus_rd_req_addr_o, dut.bus_rd_req_op_o});
@@ -150,8 +158,15 @@ struct L1dHarness {
                 for (int b = 0; b < 8; b++) {
                     l[b] = uint64_t(dut.bus_wr_req_data_o[2*b]) | (uint64_t(dut.bus_wr_req_data_o[2*b + 1]) << 32);
                 }
-                dut.bus_wr_rsp_valid_i = 1;
+                next_wr_rsp = true;
             }
+        }
+        dut.clk_i = 1; dut.eval();
+        dut.clk_i = 0;
+        cyc++;
+        clear_bus_rsp();
+        if (auto_bus) {
+            dut.bus_wr_rsp_valid_i = next_wr_rsp ? 1 : 0;
             bool sent_rd = false;
             for (auto it = rd_q.begin(); it != rd_q.end(); ) {
                 it->delay--;
@@ -177,21 +192,23 @@ struct L1dHarness {
                 }
             }
         }
-        dut.clk_i = 1; dut.eval();
-        dut.clk_i = 0; dut.eval();
-        cyc++;
+        dut.eval();
     }
 
-    // Warm a line into L1D via load0 miss -> refill
+    // Warm a line into L1D via load0 miss -> refill (respects valid/ready handshake during background prefetch refill)
     uint64_t warm_line(uint64_t pa, uint8_t gets_state = MESI_E) {
-        clear_inputs();
-        dut.load0_req_valid_i = 1;
-        dut.load0_req_pa_i = pa;
-        dut.load0_req_lq_idx_i = 3;
-        dut.load0_req_size_i = SZ_D;
-        dut.load0_req_rob_idx_i = 5;
-        dut.load0_req_rob_epoch_i = 1;
-        dut.eval();
+        for (int w = 0; w < 20; w++) {
+            clear_inputs();
+            dut.load0_req_valid_i = 1;
+            dut.load0_req_pa_i = pa;
+            dut.load0_req_lq_idx_i = 3;
+            dut.load0_req_size_i = SZ_D;
+            dut.load0_req_rob_idx_i = 5;
+            dut.load0_req_rob_epoch_i = 1;
+            dut.eval();
+            if (dut.load0_req_ready_o == 1) break;
+            tick(true, gets_state);
+        }
         assert(dut.load0_req_ready_o == 1);
         // Invariant I1: NEVER 0-cycle response on Cycle 0!
         assert(dut.load0_rsp_valid_o == 0 && "Invariant I1 violated: 0-cycle comb load0_rsp_valid_o!");
@@ -385,6 +402,7 @@ static void test_p02_m2_snoop_collision() {
     h.line_ref(pa_other >> 6)[1] = 0x5555666677778888ULL;
     h.warm_line(pa0);
     h.warm_line(pa_other);
+    for (int d = 0; d < 20 && !h.dut.l1d_quiescent_o; d++) { h.clear_inputs(); h.tick(); }
 
     // 3a. Launch load0 (pa0) + load1 (pa_other) in M1, then inject SNOOP_INV on pa0 in M2!
     //     -> load0 MUST be snoop-killed (hit=0, snoop_killed=1), while load1 (different line) MUST hit cleanly!
@@ -901,6 +919,130 @@ static void test_random_torture(uint32_t seed) {
                 TEST_SMP_EN, seed, loads_ok, stores_ok, ptws_ok, snoops_ok);
 }
 
+// =============================================================================
+// Test 6: S3A-M3b Coherence-Safe 16-Entry L1D Stride/Stream Prefetcher
+//   - Sequential +1 stride detection, 1-cycle hit on L+2, degree-2 advance L+3/L+4
+//   - Non-unit +3 stride detection -> 1-cycle hit on L+9
+//   - Strict 4-KiB page-boundary abort (off 62,63 MUST NOT prefetch next page)
+//   - Strict non-DRAM / MMIO denial (0x1000_0000 region never prefetched)
+//   - Snoop invalidation coherence of a prefetched line
+// =============================================================================
+static void test_s3a_m3_stride_prefetcher() {
+    L1dHarness h;
+    h.reset();
+
+    auto probe_hit = [&](uint64_t pa, uint64_t& got_data) -> bool {
+        for (int tries = 0; tries < 8; tries++) {
+            h.clear_inputs();
+            h.dut.load0_req_valid_i = 1;
+            h.dut.load0_req_pa_i = pa;
+            h.dut.load0_req_lq_idx_i = 4;
+            h.dut.load0_req_size_i = SZ_D;
+            h.dut.load0_req_rob_idx_i = 6;
+            h.dut.load0_req_rob_epoch_i = 1;
+            h.dut.eval();
+            if (h.dut.load0_req_ready_o) {
+                h.tick();
+                h.clear_inputs();
+                h.dut.eval();
+                assert(h.dut.load0_rsp_valid_o == 1);
+                bool hit = (h.dut.load0_rsp_hit_o != 0);
+                got_data = h.dut.load0_rsp_data_o;
+                h.tick();
+                return hit;
+            }
+            h.tick();
+        }
+        assert(false && "probe_hit timed out waiting for load0_req_ready_o");
+        return false;
+    };
+
+    // 6a. Sequential +1 stride -> L+2 prefetched, demand hit advances degree-2 to L+3 & L+4
+    uint64_t base_seq = 0x80040000ULL;
+    assert(h.warm_line(base_seq + 0x00) == h.line_ref((base_seq + 0x00) >> 6)[0]);
+    assert(h.warm_line(base_seq + 0x40) == h.line_ref((base_seq + 0x40) >> 6)[0]);
+    for (int i = 0; i < 16; i++) { h.clear_inputs(); h.tick(); }
+
+    uint64_t got = 0;
+    bool hit2 = probe_hit(base_seq + 0x80, got);
+    assert(hit2 && "Expected +1 sequential prefetch hit on L+2!");
+    assert(got == h.line_ref((base_seq + 0x80) >> 6)[0]);
+
+    for (int i = 0; i < 20; i++) { h.clear_inputs(); h.tick(); }
+    bool hit3 = probe_hit(base_seq + 0xC0, got);
+    assert(hit3 && "Expected degree-2 prefetch hit on L+3 after timely hit on L+2!");
+    assert(got == h.line_ref((base_seq + 0xC0) >> 6)[0]);
+    bool hit4 = probe_hit(base_seq + 0x100, got);
+    assert(hit4 && "Expected degree-2 prefetch hit on L+4 after timely hit on L+2!");
+    assert(got == h.line_ref((base_seq + 0x100) >> 6)[0]);
+
+    // 6b. Non-unit +3 stride -> prefetches off 9 after misses at off 0, 3, 6
+    uint64_t base_s3 = 0x80050000ULL;
+    assert(h.warm_line(base_s3 + 0 * 64) == h.line_ref((base_s3 + 0 * 64) >> 6)[0]);
+    assert(h.warm_line(base_s3 + 3 * 64) == h.line_ref((base_s3 + 3 * 64) >> 6)[0]);
+    assert(h.warm_line(base_s3 + 6 * 64) == h.line_ref((base_s3 + 6 * 64) >> 6)[0]);
+    for (int i = 0; i < 16; i++) { h.clear_inputs(); h.tick(); }
+    bool hit_s3 = probe_hit(base_s3 + 9 * 64, got);
+    assert(hit_s3 && "Expected +3 stride prefetch hit on off 9!");
+    assert(got == h.line_ref((base_s3 + 9 * 64) >> 6)[0]);
+
+    // 6c. 4-KiB page boundary abort: off 62, 63 MUST NOT prefetch next page 0x80061000
+    uint64_t p_end = 0x80060F80ULL; // off 62
+    uint64_t p_nxt = 0x80061000ULL; // next 4 KiB page!
+    assert(h.warm_line(p_end) == h.line_ref(p_end >> 6)[0]);
+    assert(h.warm_line(p_end + 0x40) == h.line_ref((p_end + 0x40) >> 6)[0]);
+    for (int i = 0; i < 16; i++) {
+        h.clear_inputs();
+        h.dut.eval();
+        if (h.dut.bus_rd_req_valid_o) {
+            assert(h.dut.bus_rd_req_addr_o != (p_nxt >> 6) && "Prefetch crossed 4-KiB page boundary!");
+        }
+        h.tick();
+    }
+    bool hit_nxt = probe_hit(p_nxt, got);
+    assert(!hit_nxt && "Next 4-KiB page must NOT be prefetched across page boundary!");
+    for (int i = 0; i < 12; i++) { h.clear_inputs(); h.tick(); }
+
+    // 6d. Non-DRAM / MMIO region (0x1000_0000) MUST NEVER trigger prefetch bus requests
+    uint64_t mmio_base = 0x10000000ULL;
+    assert(h.warm_line(mmio_base + 0x00) == h.line_ref((mmio_base + 0x00) >> 6)[0]);
+    assert(h.warm_line(mmio_base + 0x40) == h.line_ref((mmio_base + 0x40) >> 6)[0]);
+    for (int i = 0; i < 16; i++) {
+        h.clear_inputs();
+        h.dut.eval();
+        assert(h.dut.bus_rd_req_valid_o == 0 && "Prefetcher issued illegal bus read to non-DRAM/MMIO!");
+        h.tick();
+    }
+
+    // 6e. Snoop invalidation coherence of a prefetched line
+    uint64_t base_coh = 0x80070000ULL;
+    assert(h.warm_line(base_coh + 0x00) == h.line_ref((base_coh + 0x00) >> 6)[0]);
+    assert(h.warm_line(base_coh + 0x40) == h.line_ref((base_coh + 0x40) >> 6)[0]);
+    for (int i = 0; i < 16; i++) { h.clear_inputs(); h.tick(); }
+    // Snoop-invalidate prefetched line base_coh + 0x80 and mutate DRAM backing value
+    uint64_t inv_la = (base_coh + 0x80) >> 6;
+    bool s_sent = false, s_done = false;
+    for (int i = 0; i < 20 && !s_done; i++) {
+        h.clear_inputs();
+        if (!s_sent) {
+            h.dut.snoop_req_valid_i = 1;
+            h.dut.snoop_req_addr_i  = inv_la;
+            h.dut.snoop_req_type_i  = 1; // SNOOP_INV
+        }
+        h.dut.eval();
+        if (!s_sent && h.dut.snoop_req_ready_o) s_sent = true;
+        if (h.dut.snoop_rsp_valid_o) s_done = true;
+        h.tick();
+    }
+    assert(s_done && "Snoop invalidation of prefetched line timed out!");
+    h.line_ref(inv_la)[0] = 0xDEADBEEFCAFE0001ULL;
+    uint64_t fresh = h.warm_line(base_coh + 0x80);
+    assert(fresh == 0xDEADBEEFCAFE0001ULL && "Stale prefetched line survived SNOOP_INV!");
+
+    std::printf("  [PASS] Test 6 (SMP=%d): S3A-M3b Stride Prefetcher (+1/+3 stride, 4KiB abort, MMIO denial, SNOOP_INV coherence)\n",
+                TEST_SMP_EN);
+}
+
 int main() {
     std::printf("=== Fursoy S3A-M2b Standalone fursoy_s1_l1d Sync-SRAM Unit & Torture Suite (SMP=%d) ===\n", TEST_SMP_EN);
     test_i1_and_dual_load_arb();
@@ -908,6 +1050,7 @@ int main() {
     test_p02_m2_snoop_collision();
     test_store_ptw_wbb_clean();
     test_p01_ptw_wbb_pending_race();
+    test_s3a_m3_stride_prefetcher();
     for (uint32_t s = 0; s < 5; s++) {
         test_random_torture(0x3A2B0001u + s * 0x101u + uint32_t(TEST_SMP_EN) * 0x99u);
     }

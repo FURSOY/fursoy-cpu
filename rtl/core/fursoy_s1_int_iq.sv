@@ -110,6 +110,14 @@ module fursoy_s1_int_iq
     input  logic              can_issue_div_i,
     input  logic              fconv_fprf_busy_i,
 
+    // Slice-3A S3A-M3b Deterministic 1-Cycle Back-to-Back ALU Early Wakeup
+    input  logic              early_wake_en_i,
+    input  logic              p1_fast_alu_ok_i,
+    input  logic              rf0_wake_valid_i,
+    input  preg_t             rf0_wake_pnew_i,
+    input  logic              rf1_wake_valid_i,
+    input  preg_t             rf1_wake_pnew_i,
+
     // Issue Outputs to Register Fetch (RF Stage)
     output logic              issue0_valid_o,
     output iq_entry_t         issue0_uop_o,
@@ -460,29 +468,6 @@ module fursoy_s1_int_iq
     wire uop0_squashed = recover_valid_i && (rob_dist(uop0_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
     wire uop1_squashed = recover_valid_i && (rob_dist(uop1_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
 
-    wire uop0_init_prs1_ready = uop0_prs1_ready_i || (uop0_prs1_i == preg_t'(0)) ||
-                                (wb0_wake && (uop0_prs1_i == wb0_pnew_i)) ||
-                                (wb1_wake && (uop0_prs1_i == wb1_pnew_i)) ||
-                                (wb2_wake && (uop0_prs1_i == wb2_pnew_i)) ||
-                                (wb3_wake && (uop0_prs1_i == wb3_pnew_i));
-    wire uop0_init_prs2_ready = (uop0_use_imm_i && (uop0_class_i != UOP_BRANCH)) || uop0_prs2_ready_i || (uop0_prs2_i == preg_t'(0)) ||
-                                (wb0_wake && (uop0_prs2_i == wb0_pnew_i)) ||
-                                (wb1_wake && (uop0_prs2_i == wb1_pnew_i)) ||
-                                (wb2_wake && (uop0_prs2_i == wb2_pnew_i)) ||
-                                (wb3_wake && (uop0_prs2_i == wb3_pnew_i));
-    wire uop1_init_prs1_ready = uop1_prs1_ready_i || (uop1_prs1_i == preg_t'(0)) ||
-                                (wb0_wake && (uop1_prs1_i == wb0_pnew_i)) ||
-                                (wb1_wake && (uop1_prs1_i == wb1_pnew_i)) ||
-                                (wb2_wake && (uop1_prs1_i == wb2_pnew_i)) ||
-                                (wb3_wake && (uop1_prs1_i == wb3_pnew_i));
-    wire uop1_init_prs2_ready = (uop1_use_imm_i && (uop1_class_i != UOP_BRANCH)) || uop1_prs2_ready_i || (uop1_prs2_i == preg_t'(0)) ||
-                                (wb0_wake && (uop1_prs2_i == wb0_pnew_i)) ||
-                                (wb1_wake && (uop1_prs2_i == wb1_pnew_i)) ||
-                                (wb2_wake && (uop1_prs2_i == wb2_pnew_i)) ||
-                                (wb3_wake && (uop1_prs2_i == wb3_pnew_i));
-    wire [1:0] uop0_port_mask = get_port_mask(uop0_class_i, uop0_exception_i);
-    wire [1:0] uop1_port_mask = get_port_mask(uop1_class_i, uop1_exception_i);
-
     // Precompute surviving valid mask and alloc0 one-hot mask for age matrix
     logic [INT_IQ_DEPTH-1:0] entry_squashed_mask;
     logic [INT_IQ_DEPTH-1:0] surv_valid_mask;
@@ -500,6 +485,57 @@ module fursoy_s1_int_iq
         end
     end
 
+    // Deterministic 1-cycle back-to-back ALU wakeup (registered into prs*_ready DFFs)
+    wire is0_squashed_iq = |(sel_p0_oh & entry_squashed_mask);
+    wire is1_squashed_iq = |(sel_p1_oh & entry_squashed_mask);
+    wire early_is0_wake  = early_wake_en_i && issue0_valid_o && !is0_squashed_iq &&
+                           !issue0_uop_w.exception && (issue0_uop_w.uop_class == UOP_ALU_INT) &&
+                           (issue0_uop_w.pnew != preg_t'(0));
+    wire early_is1_wake  = early_wake_en_i && p1_fast_alu_ok_i && issue1_valid_o && !is1_squashed_iq &&
+                           !issue1_uop_w.exception && (issue1_uop_w.uop_class == UOP_ALU_INT) &&
+                           (issue1_uop_w.pnew != preg_t'(0));
+    wire rf0_wake        = early_wake_en_i && rf0_wake_valid_i && (rf0_wake_pnew_i != preg_t'(0));
+    wire rf1_wake        = early_wake_en_i && rf1_wake_valid_i && (rf1_wake_pnew_i != preg_t'(0));
+
+    wire uop0_init_prs1_ready = uop0_prs1_ready_i || (uop0_prs1_i == preg_t'(0)) ||
+                                (wb0_wake && (uop0_prs1_i == wb0_pnew_i)) ||
+                                (wb1_wake && (uop0_prs1_i == wb1_pnew_i)) ||
+                                (wb2_wake && (uop0_prs1_i == wb2_pnew_i)) ||
+                                (wb3_wake && (uop0_prs1_i == wb3_pnew_i)) ||
+                                (rf0_wake && (uop0_prs1_i == rf0_wake_pnew_i)) ||
+                                (rf1_wake && (uop0_prs1_i == rf1_wake_pnew_i)) ||
+                                (early_is0_wake && (uop0_prs1_i == issue0_uop_w.pnew)) ||
+                                (early_is1_wake && (uop0_prs1_i == issue1_uop_w.pnew));
+    wire uop0_init_prs2_ready = (uop0_use_imm_i && (uop0_class_i != UOP_BRANCH)) || uop0_prs2_ready_i || (uop0_prs2_i == preg_t'(0)) ||
+                                (wb0_wake && (uop0_prs2_i == wb0_pnew_i)) ||
+                                (wb1_wake && (uop0_prs2_i == wb1_pnew_i)) ||
+                                (wb2_wake && (uop0_prs2_i == wb2_pnew_i)) ||
+                                (wb3_wake && (uop0_prs2_i == wb3_pnew_i)) ||
+                                (rf0_wake && (uop0_prs2_i == rf0_wake_pnew_i)) ||
+                                (rf1_wake && (uop0_prs2_i == rf1_wake_pnew_i)) ||
+                                (early_is0_wake && (uop0_prs2_i == issue0_uop_w.pnew)) ||
+                                (early_is1_wake && (uop0_prs2_i == issue1_uop_w.pnew));
+    wire uop1_init_prs1_ready = uop1_prs1_ready_i || (uop1_prs1_i == preg_t'(0)) ||
+                                (wb0_wake && (uop1_prs1_i == wb0_pnew_i)) ||
+                                (wb1_wake && (uop1_prs1_i == wb1_pnew_i)) ||
+                                (wb2_wake && (uop1_prs1_i == wb2_pnew_i)) ||
+                                (wb3_wake && (uop1_prs1_i == wb3_pnew_i)) ||
+                                (rf0_wake && (uop1_prs1_i == rf0_wake_pnew_i)) ||
+                                (rf1_wake && (uop1_prs1_i == rf1_wake_pnew_i)) ||
+                                (early_is0_wake && (uop1_prs1_i == issue0_uop_w.pnew)) ||
+                                (early_is1_wake && (uop1_prs1_i == issue1_uop_w.pnew));
+    wire uop1_init_prs2_ready = (uop1_use_imm_i && (uop1_class_i != UOP_BRANCH)) || uop1_prs2_ready_i || (uop1_prs2_i == preg_t'(0)) ||
+                                (wb0_wake && (uop1_prs2_i == wb0_pnew_i)) ||
+                                (wb1_wake && (uop1_prs2_i == wb1_pnew_i)) ||
+                                (wb2_wake && (uop1_prs2_i == wb2_pnew_i)) ||
+                                (wb3_wake && (uop1_prs2_i == wb3_pnew_i)) ||
+                                (rf0_wake && (uop1_prs2_i == rf0_wake_pnew_i)) ||
+                                (rf1_wake && (uop1_prs2_i == rf1_wake_pnew_i)) ||
+                                (early_is0_wake && (uop1_prs2_i == issue0_uop_w.pnew)) ||
+                                (early_is1_wake && (uop1_prs2_i == issue1_uop_w.pnew));
+    wire [1:0] uop0_port_mask = get_port_mask(uop0_class_i, uop0_exception_i);
+    wire [1:0] uop1_port_mask = get_port_mask(uop1_class_i, uop1_exception_i);
+
     // Per-slot clocked update avoids dynamic multi-port memory inference in synthesis
     generate
         for (genvar gi = 0; gi < INT_IQ_DEPTH; gi++) begin : gen_iq_slot
@@ -512,13 +548,21 @@ module fursoy_s1_int_iq
             wire slot_wake_prs1 = (wb0_wake && (entries_q[gi].prs1 == wb0_pnew_i)) ||
                                   (wb1_wake && (entries_q[gi].prs1 == wb1_pnew_i)) ||
                                   (wb2_wake && (entries_q[gi].prs1 == wb2_pnew_i)) ||
-                                  (wb3_wake && (entries_q[gi].prs1 == wb3_pnew_i));
+                                  (wb3_wake && (entries_q[gi].prs1 == wb3_pnew_i)) ||
+                                  (rf0_wake && (entries_q[gi].prs1 == rf0_wake_pnew_i)) ||
+                                  (rf1_wake && (entries_q[gi].prs1 == rf1_wake_pnew_i)) ||
+                                  (early_is0_wake && (entries_q[gi].prs1 == issue0_uop_w.pnew)) ||
+                                  (early_is1_wake && (entries_q[gi].prs1 == issue1_uop_w.pnew));
             wire slot_need_prs2 = !entries_q[gi].use_imm || (entries_q[gi].uop_class == UOP_BRANCH);
             wire slot_wake_prs2 = slot_need_prs2 && (
                                   (wb0_wake && (entries_q[gi].prs2 == wb0_pnew_i)) ||
                                   (wb1_wake && (entries_q[gi].prs2 == wb1_pnew_i)) ||
                                   (wb2_wake && (entries_q[gi].prs2 == wb2_pnew_i)) ||
-                                  (wb3_wake && (entries_q[gi].prs2 == wb3_pnew_i)));
+                                  (wb3_wake && (entries_q[gi].prs2 == wb3_pnew_i)) ||
+                                  (rf0_wake && (entries_q[gi].prs2 == rf0_wake_pnew_i)) ||
+                                  (rf1_wake && (entries_q[gi].prs2 == rf1_wake_pnew_i)) ||
+                                  (early_is0_wake && (entries_q[gi].prs2 == issue0_uop_w.pnew)) ||
+                                  (early_is1_wake && (entries_q[gi].prs2 == issue1_uop_w.pnew)));
 
             always_ff @(posedge clk_i) begin
                 if (rst_i || flush_valid_i) begin

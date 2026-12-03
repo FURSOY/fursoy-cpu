@@ -32,7 +32,8 @@ module fursoy_s1_l1d
 #(
     /* verilator lint_off UNUSEDPARAM */
     parameter bit SMP_COHERENCE_EN = 1'b0,
-    parameter int L1D_SETS_PARAM   = L1D_SETS
+    parameter int L1D_SETS_PARAM   = L1D_SETS,
+    parameter bit ENABLE_PREFETCH  = 1'b1
     /* verilator lint_on UNUSEDPARAM */
 ) (
     input  logic              clk_i,
@@ -460,7 +461,43 @@ module fursoy_s1_l1d
 
     mshr_entry_t           mshr_q [MSHR_DEPTH];
     logic [MSHR_DEPTH-1:0] mshr_snoop_invalid_q;
+    logic [MSHR_DEPTH-1:0] mshr_is_pf_q;
     mshr_waiter_t          mshr_waiters_q [MSHR_DEPTH][LQ_DEPTH];
+
+    // =========================================================================
+    // Coherence-Safe 16-Entry L1D Stride/Stream Prefetcher (S3A-M3b)
+    // =========================================================================
+    localparam int PF_TBL_ENTRIES = 16;
+    localparam int PF_Q_DEPTH     = 4;
+
+    typedef struct packed {
+        logic        valid;
+        logic [15:0] page_tag; // line_addr[21:6] (PA[27:12])
+        logic [5:0]  last_off; // line_addr[5:0]  (0..63 within 4 KiB page)
+        logic [4:0]  stride;   // signed [-16..+15] cache lines
+        logic [1:0]  conf;     // 0..3 saturating confidence
+    } pf_stride_ent_t; // 30 bits x 16 = 480 DFFs
+
+    pf_stride_ent_t                 pf_tbl_q [PF_TBL_ENTRIES];
+    logic [PF_Q_DEPTH-1:0]          pf_q_valid_q;
+    logic [49:0]                    pf_q_line_q [PF_Q_DEPTH];
+    logic [1:0]                     pf_q_head_q;
+    logic [1:0]                     pf_q_tail_q;
+    logic [L1D_SETS_PARAM-1:0][3:0] line_pf_bit_q;
+
+    // 1-cycle registered training triggers (zero Tag-SRAM fanout on address buses)
+    logic        pf_tr_l0_valid_q;
+    logic        pf_tr_l0_is_hit_q;
+    logic [1:0]  pf_tr_l0_way_q;
+    logic [49:0] pf_tr_l0_line_q;
+    logic        pf_tr_l1_valid_q;
+    logic        pf_tr_l1_is_hit_q;
+    logic [1:0]  pf_tr_l1_way_q;
+    logic [49:0] pf_tr_l1_line_q;
+
+    // Stage M1 -> M2 prefetch probe register (lowest-priority shared Tag P0 user)
+    logic        pf_m2_valid_q;
+    logic [49:0] pf_m2_line_q;
 
     assign mshr_occ_o = (mshr_q[0].valid ? 3'd1 : 3'd0) +
                         (mshr_q[1].valid ? 3'd1 : 3'd0) +
@@ -772,7 +809,7 @@ module fursoy_s1_l1d
     // Refill Beat 0 / Beat 1 Control
     // =========================================================================
     wire m2_any_valid = m2_l0_q.valid || m2_l1_q.valid || store_m2_valid_q || sc_m2_valid_q ||
-                        snoop_s0_valid_q || clean_m2_valid_q || ptw_m2_valid_q;
+                        snoop_s0_valid_q || clean_m2_valid_q || ptw_m2_valid_q || pf_m2_valid_q;
 
     wire wbb_vic_rd_launch = wbb_any_data_pend && !wbb_vic_capt_q && !refill_busy_q;
 
@@ -819,7 +856,8 @@ module fursoy_s1_l1d
     wire snoop_rsp_consume = !SMP_COHERENCE_EN || snoop_rsp_ready_i;
     assign snoop_req_ready_o = !sram_m1_global_stall && !snoop_s0_valid_q && !snoop_s1_blocking &&
                                !amo_line_lock_q && !(m2_l0_q.valid && m2_l0_q.is_amo) &&
-                               !store_m2_valid_q && !sc_m2_valid_q && !clean_m2_valid_q && !ptw_m2_valid_q;
+                               !store_m2_valid_q && !sc_m2_valid_q && !clean_m2_valid_q && !ptw_m2_valid_q &&
+                               !pf_m2_valid_q;
     wire snoop_m1_launch = snoop_req_valid_i && snoop_req_ready_o;
     wire snoop_s0_do_read = (snoop_s0_type_q[1] == 1'b1);
     wire snoop_s0_do_inv  = (snoop_s0_type_q[0] == 1'b1) || (snoop_s0_type_q == 2'b00);
@@ -849,7 +887,7 @@ module fursoy_s1_l1d
 
     wire store_m1_launch = store_drain_valid_i && !store_m2_valid_q && !store_m2_retry_backoff_q &&
                            !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
-                           !clean_active && !sc_m2_valid_q && !ptw_m2_valid_q &&
+                           !clean_active && !sc_m2_valid_q && !ptw_m2_valid_q && !pf_m2_valid_q &&
                            !store_req_mshr_match && !store_req_wbb_draining && !store_req_snoop_haz;
 
     // 4. SC Acquire M1 Launch (SMP only)
@@ -865,9 +903,9 @@ module fursoy_s1_l1d
                         !sc_busy_q && !sc_m2_valid_q &&
                         !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
                         !snoop_rsp_valid_q && !clean_active && !store_m1_launch && !store_m2_valid_q &&
-                        !ptw_m2_valid_q && !sc_req_in_wbb && !sc_req_mshr_match;
+                        !ptw_m2_valid_q && !pf_m2_valid_q && !sc_req_in_wbb && !sc_req_mshr_match;
 
-    // 5. PTW Dirty Snoop M1 Launch (serialized against m2_l0/m2_l1 dirty evictions & pending WBB capture!)
+    // 5. PTW Dirty Snoop M1 Launch (serialized against m2_l0/m2_l1/pf_m2 dirty evictions & pending WBB capture!)
     /* verilator lint_off UNUSEDSIGNAL */
     wire [2:0]  unused_ptw_lo  = ptw_snoop_pa_i[2:0];
     wire [5:0]  ptw_req_set    = ptw_snoop_pa_i[11:6];
@@ -878,7 +916,7 @@ module fursoy_s1_l1d
                            !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
                            !clean_active && !store_m1_launch && !store_m2_valid_q &&
                            !sc_m1_launch && !sc_m2_valid_q &&
-                           !m2_l0_q.valid && !m2_l1_q.valid;
+                           !m2_l0_q.valid && !m2_l1_q.valid && !pf_m2_valid_q;
 
     // 6. Dual Demand Loads M1 Launch (Port 2 / AGU0 & Port 3 / AGU1)
     wire [5:0]  load0_req_set  = load0_req_pa_i[11:6];
@@ -938,6 +976,30 @@ module fursoy_s1_l1d
     assign load0_req_ready_o = load0_m1_launch;
     assign load1_req_ready_o = load1_m1_launch;
 
+    // 7. Lowest-Priority Coherence-Safe L1D Prefetch M1 Launch (idle Tag P0 only, >= 2 free MSHRs)
+    wire        pf_q_head_valid = ENABLE_PREFETCH && pf_q_valid_q[pf_q_head_q];
+    wire [49:0] pf_q_head_line  = pf_q_line_q[pf_q_head_q];
+    /* verilator lint_off UNUSEDSIGNAL */
+    mshr_idx_t  pf_q_head_mshr_idx;
+    wbb_idx_t   pf_q_head_wbb_idx;
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire        pf_q_head_in_mshr = check_mshr_match(pf_q_head_line, pf_q_head_mshr_idx);
+    wire        pf_q_head_in_wbb  = check_wbb_hit(pf_q_head_line, pf_q_head_wbb_idx);
+    wire        pf_q_head_dram    = is_dram_pa({pf_q_head_line, 6'd0});
+    wire        pf_q_drop_head    = pf_q_head_valid && (!pf_q_head_dram || pf_q_head_in_mshr || pf_q_head_in_wbb);
+    wire        pf_m1_launch      = pf_q_head_valid && pf_q_head_dram &&
+                                    !pf_q_head_in_mshr && !pf_q_head_in_wbb &&
+                                    (mshr_free_count >= 3'd2) && (wbb_avail_count > 0) &&
+                                    !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
+                                    !snoop_req_valid_i && !snoop_rsp_valid_q &&
+                                    !clean_active && !dcache_clean_all_req_i && !flush_valid_i &&
+                                    !store_m1_launch && !store_m2_valid_q &&
+                                    !sc_m1_launch && !sc_m2_valid_q &&
+                                    !ptw_want_launch && !ptw_m2_valid_q &&
+                                    !load0_m1_launch && !load1_m1_launch && !m2_l0_q.valid && !m2_l1_q.valid &&
+                                    !pf_m2_valid_q;
+    wire        pf_q_pop          = pf_m1_launch || pf_q_drop_head;
+
     // =========================================================================
     // Stage M2 Evaluations (Consuming 1-Cycle Sync Tag & Data SRAM rdata_o)
     // =========================================================================
@@ -971,14 +1033,19 @@ module fursoy_s1_l1d
     wire [49:0] m2_l0_line   = m2_l0_q.pa[55:6];
     wire [2:0]  m2_l0_bank   = m2_l0_q.pa[5:3];
 
+    wire [5:0]  pf_m2_set    = pf_m2_line_q[5:0];
+    wire [43:0] pf_m2_tag    = pf_m2_line_q[49:6];
+
     wire [5:0]  p0_m2_set = snoop_s0_valid_q ? snoop_s0_set :
                             store_m2_valid_q ? store_m2_set :
                             sc_m2_valid_q    ? sc_m2_set    :
-                            ptw_m2_valid_q   ? ptw_m2_set   : m2_l0_set;
+                            ptw_m2_valid_q   ? ptw_m2_set   :
+                            pf_m2_valid_q    ? pf_m2_set    : m2_l0_set;
     wire [43:0] p0_m2_tag = snoop_s0_valid_q ? snoop_s0_tag :
                             store_m2_valid_q ? store_m2_tag :
                             sc_m2_valid_q    ? sc_m2_tag    :
-                            ptw_m2_valid_q   ? ptw_m2_tag   : m2_l0_tag;
+                            ptw_m2_valid_q   ? ptw_m2_tag   :
+                            pf_m2_valid_q    ? pf_m2_tag    : m2_l0_tag;
     wire l1d_meta_snap_t p0_m2_meta = read_l1d_meta(p0_m2_set);
 
     logic [3:0] p0_match_oh, p0_em_oh, p0_s_oh;
@@ -1273,11 +1340,11 @@ module fursoy_s1_l1d
     wire m2_l1_snoop_rsp_haz   = SMP_COHERENCE_EN && snoop_rsp_valid_q &&
                                  eq50_tree(snoop_rsp_addr_q, m2_l1_line);
 
-    // At most 1 MSHR/WBB allocation per cycle (Store > Load0 > Load1); if collided, Load1 retries cleanly next cycle!
-    // Use registered m2_l0_valid_eff and store_m2_valid_q (0 Tag-P0 -> Tag-P1 cross-coupling!)
+    // At most 1 MSHR/WBB allocation per cycle (Store > Load0/Prefetch > Load1); if collided, Load1 retries cleanly next cycle!
+    // Use registered m2_l0_valid_eff, pf_m2_valid_q, and store_m2_valid_q (0 Tag-P0 -> Tag-P1 cross-coupling!)
     wire m2_l1_miss_blocked = snoop_m1_launch || wbb_vic_rd_launch || store_m2_valid_q ||
                               m2_l1_snoop_rsp_haz || m2_l1_wbb_draining || m2_l1_wbb_pend ||
-                              m2_l0_valid_eff;
+                              m2_l0_valid_eff || pf_m2_valid_q;
 
     wire m2_l1_hit_ok      = m2_l1_valid_eff && !m2_l1_snoop_killed && !m2_l1_snoop_rsp_haz &&
                              !(store_m2_valid_q && m2_l1_wbb_hit && (m2_l1_wbb_idx == store_m2_wbb_idx)) &&
@@ -1329,7 +1396,7 @@ module fursoy_s1_l1d
         tag_wmask = way_oh4(mshr_q[refill_tag_q].victim_way);
         tag_wdata = {4{mshr_q[refill_tag_q].line_addr[49:6]}};
 
-        // Tag SRAM P0 Read (strict priority: Snoop > Clean > Store > SC > PTW > Load0)
+        // Tag SRAM P0 Read (strict priority: Snoop > Clean > Store > SC > PTW > Load0 > Prefetch)
         tag_p0_ren   = 1'b0;
         tag_p0_raddr = 6'd0;
         if (snoop_m1_launch) begin
@@ -1350,6 +1417,9 @@ module fursoy_s1_l1d
         end else if (load0_m1_launch) begin
             tag_p0_ren   = 1'b1;
             tag_p0_raddr = load0_req_set;
+        end else if (pf_m1_launch) begin
+            tag_p0_ren   = 1'b1;
+            tag_p0_raddr = pf_q_head_line[5:0];
         end
 
         // Tag SRAM P1 Read (dedicated Load1)
@@ -1560,15 +1630,31 @@ module fursoy_s1_l1d
                                     (refill_tag_q == sc_mshr_idx_q) && sc_beat1_win;
 
     // 1. Unified MSHR Allocation Descriptor (1 gate after p0_any_hit / p0_s_any!)
+    /* verilator lint_off UNUSEDSIGNAL */
+    wbb_idx_t  pf_m2_wbb_idx;
+    mshr_idx_t pf_m2_mshr_idx;
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire pf_m2_in_wbb        = check_wbb_hit(pf_m2_line_q, pf_m2_wbb_idx);
+    wire pf_m2_mshr_match    = check_mshr_match(pf_m2_line_q, pf_m2_mshr_idx);
+    wire pf_m2_snoop_rsp_haz = SMP_COHERENCE_EN && snoop_rsp_valid_q &&
+                               eq50_tree(snoop_rsp_addr_q, pf_m2_line_q);
+    wire pf_m2_alloc_elig    = ENABLE_PREFETCH && pf_m2_valid_q && is_dram_pa({pf_m2_line_q, 6'd0}) &&
+                               !flush_valid_i && !clean_active && !dcache_clean_all_req_i &&
+                               !snoop_m1_launch && !wbb_vic_rd_launch && !pf_m2_snoop_rsp_haz &&
+                               !pf_m2_in_wbb && !pf_m2_mshr_match &&
+                               (mshr_free_count >= 3'd2) && (p0_res_ways != 4'b1111) &&
+                               (!p0_victim_is_dirty || (wbb_avail_count > 0));
+
     wire p0_alloc_upg_elig  = store_m2_upg_elig || sc_alloc_upg_elig || m2_l0_alloc_upg_elig;
-    wire p0_alloc_miss_elig = store_m2_miss_elig || sc_alloc_miss_elig || m2_l0_alloc_new_elig;
+    wire p0_alloc_miss_elig = store_m2_miss_elig || sc_alloc_miss_elig || m2_l0_alloc_new_elig || pf_m2_alloc_elig;
     wire p0_alloc_upg       = p0_alloc_upg_elig  && p0_s_any;
     wire p0_alloc_miss      = p0_alloc_miss_elig && !p0_any_hit;
     wire p0_alloc_any       = p0_alloc_upg || p0_alloc_miss;
     wire mshr_alloc_any     = p0_alloc_any || m2_l1_alloc_new;
 
     wire [49:0]  p0_alloc_line_addr    = store_m2_valid_q ? store_m2_line :
-                                         (sc_m2_valid_q   ? sc_m2_line    : m2_l0_line);
+                                         sc_m2_valid_q    ? sc_m2_line    :
+                                         pf_m2_valid_q    ? pf_m2_line_q  : m2_l0_line;
     wire [15:0]  p0_alloc_waiter_mask  = m2_l0_q.valid    ? (16'd1 << m2_l0_q.lq_idx)    : 16'd0;
     wire [15:0]  p0_alloc_store_mask   = store_m2_valid_q ? (16'd1 << store_m2_sq_idx_q) : 16'd0;
     wire [1:0]   p0_alloc_victim_way   = p0_alloc_upg ? p0_hit_way : p0_victim_way;
@@ -1699,6 +1785,7 @@ module fursoy_s1_l1d
                 if (rst_i) begin
                     mshr_q[gm]               <= '0;
                     mshr_snoop_invalid_q[gm] <= 1'b0;
+                    mshr_is_pf_q[gm]         <= 1'b0;
                 end else if (!mshr_q[gm].valid) begin
                     if (mshr_alloc_any && (mshr_free_slot == mshr_idx_t'(gm))) begin
                         // Leave 512b victim_data untouched on alloc (overwritten on beat0/beat1; cuts 2048-flop fanout!)
@@ -1722,10 +1809,14 @@ module fursoy_s1_l1d
                         mshr_q[gm].is_amo              <= mshr_alloc_is_amo;
                         mshr_q[gm].is_sc               <= mshr_alloc_is_sc;
                         mshr_snoop_invalid_q[gm]       <= 1'b0;
+                        mshr_is_pf_q[gm]               <= pf_m2_valid_q;
                     end
                 end else begin
                     mshr_q[gm].waiter_mask      <= (mshr_q[gm].waiter_mask & ~gm_wmask_clr) | gm_wmask_set;
                     mshr_q[gm].store_drain_mask <= mshr_q[gm].store_drain_mask | gm_st_set;
+                    if (|gm_wmask_set) begin
+                        mshr_is_pf_q[gm] <= 1'b0;
+                    end
 
                     if (bus_rd_req_valid_o && bus_rd_req_ready_i && (bus_req_mshr_idx == mshr_idx_t'(gm))) begin
                         mshr_q[gm].state <= MSHR_REQ_SENT;
@@ -1957,6 +2048,172 @@ module fursoy_s1_l1d
             end
         end
     endgenerate
+
+    // =========================================================================
+    // Coherence-Safe 16-Entry L1D Stride/Stream Prefetcher (Pure DFF->DFF Train)
+    // =========================================================================
+    wire [3:0] m2_l0_pf_bits    = line_pf_bit_q[m2_l0_set[L1D_SET_W-1:0]];
+    wire [3:0] m2_l1_pf_bits    = line_pf_bit_q[m2_l1_set[L1D_SET_W-1:0]];
+    wire       l0_pf_hit_trig   = m2_l0_hit_ok && m2_l0_cache_hit && (|(m2_l0_match_oh & m2_l0_pf_bits));
+    wire       l1_pf_hit_trig   = m2_l1_hit_ok && m2_l1_cache_hit && (|(m2_l1_match_oh & m2_l1_pf_bits));
+    wire       l0_pf_miss_trig  = (m2_l0_alloc_new && !m2_l0_q.is_amo) ||
+                                  (m2_l0_join_mshr && !m2_l0_q.is_amo && mshr_is_pf_q[m2_l0_mshr_idx]);
+    wire       l1_pf_miss_trig  = m2_l1_alloc_new ||
+                                  (m2_l1_join_mshr && mshr_is_pf_q[m2_l1_mshr_idx]);
+    wire       l0_pf_trig       = ENABLE_PREFETCH && (l0_pf_hit_trig || l0_pf_miss_trig);
+    wire       l1_pf_trig       = ENABLE_PREFETCH && (l1_pf_hit_trig || l1_pf_miss_trig);
+
+    // 1-cycle delayed pure-DFF stride lookup & candidate generation
+    wire        pf_tr_active  = ENABLE_PREFETCH && (pf_tr_l0_valid_q || pf_tr_l1_valid_q);
+    wire [49:0] pf_tr_line    = pf_tr_l0_valid_q ? pf_tr_l0_line_q : pf_tr_l1_line_q;
+    wire [3:0]  pf_tr_idx     = pf_tr_line[9:6] ^ pf_tr_line[13:10];
+    wire [15:0] pf_tr_ptag    = pf_tr_line[21:6];
+    wire [5:0]  pf_tr_off     = pf_tr_line[5:0];
+    wire        pf_tr_is_dram = is_dram_pa({pf_tr_line, 6'd0});
+
+    pf_stride_ent_t pf_cur_ent;
+    assign pf_cur_ent = pf_tbl_q[pf_tr_idx];
+
+    wire signed [6:0] pf_diff = $signed({1'b0, pf_tr_off}) - $signed({1'b0, pf_cur_ent.last_off});
+    wire              pf_diff_in_rng  = (pf_diff != 7'sd0) && (pf_diff >= -7'sd16) && (pf_diff <= 7'sd15);
+    wire              pf_page_hit     = pf_cur_ent.valid && (pf_cur_ent.page_tag == pf_tr_ptag);
+    wire              pf_stride_match = pf_page_hit && pf_diff_in_rng && (pf_diff[4:0] == pf_cur_ent.stride);
+    wire [1:0]        pf_next_conf    = (pf_cur_ent.conf == 2'd3) ? 2'd3 : (pf_cur_ent.conf + 2'd1);
+
+    wire signed [7:0] pf_next_off1 = $signed({2'b00, pf_tr_off}) + $signed({{3{pf_cur_ent.stride[4]}}, pf_cur_ent.stride});
+    wire signed [7:0] pf_next_off2 = $signed({2'b00, pf_tr_off}) + $signed({{2{pf_cur_ent.stride[4]}}, pf_cur_ent.stride, 1'b0});
+    wire              pf_cand1_ok  = !pf_next_off1[7] && !pf_next_off1[6]; // strictly within same 4 KiB page [0..63]
+    wire              pf_cand2_ok  = (pf_next_conf == 2'd3) && !pf_next_off2[7] && !pf_next_off2[6];
+    wire [49:0]       pf_cand1_line = {pf_tr_line[49:6], pf_next_off1[5:0]};
+    wire [49:0]       pf_cand2_line = {pf_tr_line[49:6], pf_next_off2[5:0]};
+
+    logic pf_cand1_dup, pf_cand2_dup;
+    always_comb begin
+        pf_cand1_dup = (pf_m2_valid_q && (pf_m2_line_q == pf_cand1_line));
+        pf_cand2_dup = (pf_m2_valid_q && (pf_m2_line_q == pf_cand2_line));
+        for (int i = 0; i < PF_Q_DEPTH; i++) begin
+            if (pf_q_valid_q[i]) begin
+                if (pf_q_line_q[i] == pf_cand1_line) pf_cand1_dup = 1'b1;
+                if (pf_q_line_q[i] == pf_cand2_line) pf_cand2_dup = 1'b1;
+            end
+        end
+    end
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    mshr_idx_t pf_cand1_mshr_idx, pf_cand2_mshr_idx;
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire pf_cand1_in_mshr = check_mshr_match(pf_cand1_line, pf_cand1_mshr_idx);
+    wire pf_cand2_in_mshr = check_mshr_match(pf_cand2_line, pf_cand2_mshr_idx);
+    wire pf_enq_en        = pf_tr_active && pf_tr_is_dram && pf_stride_match && (pf_next_conf >= 2'd2) &&
+                            !flush_valid_i && !clean_active && !dcache_clean_all_req_i;
+    wire pf_push1         = pf_enq_en && pf_cand1_ok && !pf_cand1_dup && !pf_cand1_in_mshr &&
+                            !pf_q_valid_q[pf_q_tail_q];
+    wire [1:0] pf_tail_p1 = pf_q_tail_q + 2'd1;
+    wire [1:0] pf_push2_slot = pf_push1 ? pf_tail_p1 : pf_q_tail_q;
+    wire pf_push2         = pf_enq_en && pf_cand2_ok && !pf_cand2_dup && !pf_cand2_in_mshr &&
+                            !pf_q_valid_q[pf_push2_slot];
+
+    always_ff @(posedge clk_i) begin
+        if (rst_i) begin
+            for (int i = 0; i < PF_TBL_ENTRIES; i++) pf_tbl_q[i] <= '0;
+            pf_q_valid_q      <= '0;
+            for (int i = 0; i < PF_Q_DEPTH; i++) pf_q_line_q[i] <= 50'd0;
+            pf_q_head_q       <= 2'd0;
+            pf_q_tail_q       <= 2'd0;
+            line_pf_bit_q     <= '0;
+            pf_tr_l0_valid_q  <= 1'b0;
+            pf_tr_l0_is_hit_q <= 1'b0;
+            pf_tr_l0_way_q    <= 2'd0;
+            pf_tr_l0_line_q   <= 50'd0;
+            pf_tr_l1_valid_q  <= 1'b0;
+            pf_tr_l1_is_hit_q <= 1'b0;
+            pf_tr_l1_way_q    <= 2'd0;
+            pf_tr_l1_line_q   <= 50'd0;
+            pf_m2_valid_q     <= 1'b0;
+            pf_m2_line_q      <= 50'd0;
+        end else begin
+            // Stage M1 -> M2 prefetch lookup register
+            pf_m2_valid_q <= pf_m1_launch;
+            if (pf_m1_launch) begin
+                pf_m2_line_q <= pf_q_head_line;
+            end
+
+            // Capture 1-cycle delayed training triggers (pure DFF address capture!)
+            pf_tr_l0_valid_q  <= l0_pf_trig;
+            pf_tr_l0_is_hit_q <= l0_pf_hit_trig;
+            pf_tr_l0_way_q    <= p0_hit_way;
+            pf_tr_l0_line_q   <= m2_l0_line;
+
+            pf_tr_l1_valid_q  <= l1_pf_trig;
+            pf_tr_l1_is_hit_q <= l1_pf_hit_trig;
+            pf_tr_l1_way_q    <= m2_l1_hit_way;
+            pf_tr_l1_line_q   <= m2_l1_line;
+
+            // Per-line prefetch tracking bitmap (set on prefetch refill, clear on demand hit)
+            if (pf_tr_l0_valid_q && pf_tr_l0_is_hit_q) begin
+                line_pf_bit_q[pf_tr_l0_line_q[L1D_SET_W-1:0]][pf_tr_l0_way_q] <= 1'b0;
+            end
+            if (pf_tr_l1_valid_q && pf_tr_l1_is_hit_q) begin
+                line_pf_bit_q[pf_tr_l1_line_q[L1D_SET_W-1:0]][pf_tr_l1_way_q] <= 1'b0;
+            end
+            if (beat1_meta_en && !beat1_is_upg) begin
+                line_pf_bit_q[beat1_set_i[L1D_SET_W-1:0]][beat1_rep_way_g] <=
+                    mshr_is_pf_q[refill_tag_q] && !beat1_line_snoop_inv;
+            end
+
+            // Update 16-entry page-indexed stride table (pure DFF->DFF!)
+            if (pf_tr_active && pf_tr_is_dram) begin
+                if (pf_page_hit) begin
+                    if (pf_diff != 7'sd0) begin
+                        pf_tbl_q[pf_tr_idx].last_off <= pf_tr_off;
+                        if (pf_stride_match) begin
+                            pf_tbl_q[pf_tr_idx].conf <= pf_next_conf;
+                        end else if (pf_diff_in_rng) begin
+                            if (pf_cur_ent.conf <= 2'd1) begin
+                                pf_tbl_q[pf_tr_idx].stride <= pf_diff[4:0];
+                                pf_tbl_q[pf_tr_idx].conf   <= 2'd1;
+                            end else begin
+                                pf_tbl_q[pf_tr_idx].conf   <= pf_cur_ent.conf - 2'd1;
+                            end
+                        end else begin
+                            pf_tbl_q[pf_tr_idx].conf <= 2'd0;
+                        end
+                    end
+                end else begin
+                    pf_tbl_q[pf_tr_idx].valid    <= 1'b1;
+                    pf_tbl_q[pf_tr_idx].page_tag <= pf_tr_ptag;
+                    pf_tbl_q[pf_tr_idx].last_off <= pf_tr_off;
+                    pf_tbl_q[pf_tr_idx].stride   <= 5'd1; // Optimistic +1 unit stride -> triggers on 2nd sequential miss!
+                    pf_tbl_q[pf_tr_idx].conf     <= 2'd1;
+                end
+            end
+
+            // 4-Entry Prefetch Request Queue (flushed immediately on flush/clean-all!)
+            if (flush_valid_i || clean_active || dcache_clean_all_req_i) begin
+                pf_q_valid_q <= '0;
+                pf_q_head_q  <= 2'd0;
+                pf_q_tail_q  <= 2'd0;
+            end else begin
+                if (pf_q_pop) begin
+                    pf_q_valid_q[pf_q_head_q] <= 1'b0;
+                    pf_q_head_q               <= pf_q_head_q + 2'd1;
+                end
+                if (pf_push1) begin
+                    pf_q_valid_q[pf_q_tail_q] <= 1'b1;
+                    pf_q_line_q[pf_q_tail_q]  <= pf_cand1_line;
+                end
+                if (pf_push2) begin
+                    pf_q_valid_q[pf_push2_slot] <= 1'b1;
+                    pf_q_line_q[pf_push2_slot]  <= pf_cand2_line;
+                end
+                if (pf_push1 && pf_push2) begin
+                    pf_q_tail_q <= pf_q_tail_q + 2'd2;
+                end else if (pf_push1 || pf_push2) begin
+                    pf_q_tail_q <= pf_q_tail_q + 2'd1;
+                end
+            end
+        end
+    end
 
     // =========================================================================
     // Sequential Control & Pipeline Register Management
@@ -2261,6 +2518,21 @@ module fursoy_s1_l1d
             end
             if (snoop_s0_valid_q && snoop_wbb_hit && wbb_data_pend_q[snoop_wbb_idx]) begin
                 $fatal(1, "[L1D ASSERTION FAILED] snoop_s0_valid_q matched WBB slot %0d while wbb_data_pend_q=1!", snoop_wbb_idx);
+            end
+            if (pf_m1_launch && !is_dram_pa({pf_q_head_line, 6'd0})) begin
+                $fatal(1, "[L1D ASSERTION FAILED] Prefetch launched to non-DRAM PA 0x%014x!", {pf_q_head_line, 6'd0});
+            end
+            if (pf_m2_valid_q && (m2_l0_q.valid || store_m2_valid_q || sc_m2_valid_q || ptw_m2_valid_q || snoop_s0_valid_q)) begin
+                $fatal(1, "[L1D ASSERTION FAILED] pf_m2_valid_q overlapped with another P0 M2 user!");
+            end
+            if (pf_m2_valid_q && p0_alloc_miss && p0_victim_is_dirty && (wbb_avail_count == 0)) begin
+                $fatal(1, "[L1D ASSERTION FAILED] WBB prefetch allocation overflowed!");
+            end
+            if (pf_enq_en && pf_cand1_ok && (pf_cand1_line[49:6] != pf_tr_line[49:6])) begin
+                $fatal(1, "[L1D ASSERTION FAILED] Prefetch cand1 crossed 4 KiB page boundary!");
+            end
+            if (pf_enq_en && pf_cand2_ok && (pf_cand2_line[49:6] != pf_tr_line[49:6])) begin
+                $fatal(1, "[L1D ASSERTION FAILED] Prefetch cand2 crossed 4 KiB page boundary!");
             end
         end
     end
