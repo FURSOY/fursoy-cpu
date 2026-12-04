@@ -87,6 +87,7 @@ module fursoy_s1_backend
     input  fpreg_t            uop0_prs3_fp_i,
     input  logic              uop0_prs3_fp_ready_i,
     input  logic [2:0]        uop0_frm_i,
+    input  logic              uop0_is_rvc_i,
 
     // Uop 1 Payload
     input  logic              uop1_valid_i,
@@ -124,6 +125,7 @@ module fursoy_s1_backend
     input  fpreg_t            uop1_prs3_fp_i,
     input  logic              uop1_prs3_fp_ready_i,
     input  logic [2:0]        uop1_frm_i,
+    input  logic              uop1_is_rvc_i,
 
     input  logic [2:0]        fcsr_frm_i,
 
@@ -240,6 +242,7 @@ module fursoy_s1_backend
     output logic [63:0]       train_actual_target_o,
     output branch_type_t      train_br_type_o,
     output ghr_t              train_ghr_o,
+    output logic              train_is_rvc_o,
 
     // Privileged SYSTEM / CSR Execution Interface (Port 0)
     output logic              p0_sys_valid_o,
@@ -502,6 +505,7 @@ module fursoy_s1_backend
     branch_type_t p0_eff_wb_br_type;
     ghr_t        p0_eff_wb_ghr;
     logic        p0_eff_wb_is_ctrl;
+    logic        p0_eff_wb_is_rvc;
 
     // Port 4 FPRF w0_fp Writeback Signals
     logic        p4_fprf_wb_valid;
@@ -612,6 +616,7 @@ module fursoy_s1_backend
         .uop0_prd_fp_i      (uop0_prd_fp_i),
         .uop0_fp_dest_valid_i(uop0_fp_dest_valid_i),
         .uop0_frm_i         (uop0_frm_i),
+        .uop0_is_rvc_i      (uop0_is_rvc_i),
 
         .uop1_valid_i       (uop1_valid_i),
         .uop1_class_i       (uop1_class_i),
@@ -639,6 +644,7 @@ module fursoy_s1_backend
         .uop1_prd_fp_i      (uop1_prd_fp_i),
         .uop1_fp_dest_valid_i(uop1_fp_dest_valid_i),
         .uop1_frm_i         (uop1_frm_i),
+        .uop1_is_rvc_i      (uop1_is_rvc_i),
 
         .wb0_valid_i        (p0_eff_wb_valid),
         .wb0_comp_ack_i     (comp_ack_i[0]),
@@ -1024,6 +1030,7 @@ module fursoy_s1_backend
         .op_b_i         (p0_op_b),
         .pred_taken_i   (rf0_uop_q.pred_taken),
         .pred_target_i  (rf0_uop_q.pred_target),
+        .is_rvc_i       (rf0_uop_q.is_rvc),
 
         .result_o       (br_link_result),
         .actual_taken_o (br_actual_taken),
@@ -1053,7 +1060,8 @@ module fursoy_s1_backend
                              p0_is_sys  ? p0_sys_rdata_i :
                              alu0_result;
 
-    wire target_misaligned = (br_actual_target[1:0] != 2'b00);
+    // S3B-M1: With RV64C (IALIGN=16), 2-byte aligned targets are legal; only bit 0 misaligned
+    wire target_misaligned = br_actual_target[0];
     wire cause0_fire = frontend_en_i &&
                        (rf0_uop_q.uop_class == UOP_JAL || rf0_uop_q.uop_class == UOP_JALR ||
                        (rf0_uop_q.uop_class == UOP_BRANCH && br_actual_taken)) && target_misaligned;
@@ -1066,6 +1074,7 @@ module fursoy_s1_backend
     branch_type_t p0_wb_br_type;
     ghr_t        p0_wb_ghr;
     logic        p0_wb_is_ctrl;
+    logic        p0_wb_is_rvc;
     logic        p0_wb_pred_taken;
     uop_class_t  p0_wb_uop_class;
 
@@ -1086,6 +1095,7 @@ module fursoy_s1_backend
             p0_wb_br_type      <= BR_TYPE_COND;
             p0_wb_ghr          <= '0;
             p0_wb_is_ctrl      <= 1'b0;
+            p0_wb_is_rvc       <= 1'b0;
             p0_wb_pred_taken   <= 1'b0;
             p0_wb_uop_class    <= UOP_ALU_INT;
         end else begin
@@ -1096,12 +1106,13 @@ module fursoy_s1_backend
                 p0_wb_rob_idx      <= rf0_uop_q.rob_idx;
                 p0_wb_rob_epoch    <= rf0_uop_q.rob_epoch;
                 p0_wb_chkpt_id     <= rf0_uop_q.chkpt_id;
-                p0_wb_target       <= br_actual_target;
+                p0_wb_target       <= rf0_uop_q.exception ? rf0_uop_q.imm : br_actual_target;
                 p0_wb_actual_taken <= br_actual_taken;
                 p0_wb_pc           <= rf0_uop_q.pc;
                 p0_wb_br_type      <= rf0_uop_q.br_type;
                 p0_wb_ghr          <= rf0_uop_q.pre_ghr;
                 p0_wb_is_ctrl      <= p0_is_ctrl;
+                p0_wb_is_rvc       <= rf0_uop_q.is_rvc;
                 p0_wb_pred_taken   <= rf0_uop_q.pred_taken;
                 p0_wb_uop_class    <= rf0_uop_q.uop_class;
 
@@ -1138,11 +1149,13 @@ module fursoy_s1_backend
                 p0_wb_br_type      <= BR_TYPE_COND;
                 p0_wb_ghr          <= '0;
                 p0_wb_is_ctrl      <= 1'b0;
+                p0_wb_is_rvc       <= 1'b0;
                 p0_wb_pred_taken   <= 1'b0;
                 p0_wb_uop_class    <= UOP_ALU_INT;
             end else begin
                 p0_wb_valid   <= 1'b0;
                 p0_wb_is_ctrl <= 1'b0;
+                p0_wb_is_rvc  <= 1'b0;
             end
         end
     end
@@ -1787,6 +1800,7 @@ module fursoy_s1_backend
             p0_eff_wb_br_type      = p0_wb_br_type;
             p0_eff_wb_ghr          = p0_wb_ghr;
             p0_eff_wb_is_ctrl      = p0_wb_is_ctrl;
+            p0_eff_wb_is_rvc       = p0_wb_is_rvc;
         end else if (fconv_prf_wb_valid) begin
             p0_eff_wb_valid        = 1'b1;
             p0_eff_wb_data         = fconv_prf_wb_data;
@@ -1803,6 +1817,7 @@ module fursoy_s1_backend
             p0_eff_wb_br_type      = BR_TYPE_COND;
             p0_eff_wb_ghr          = '0;
             p0_eff_wb_is_ctrl      = 1'b0;
+            p0_eff_wb_is_rvc       = 1'b0;
         end else begin
             p0_eff_wb_valid        = 1'b0;
             p0_eff_wb_data         = 64'd0;
@@ -1819,6 +1834,7 @@ module fursoy_s1_backend
             p0_eff_wb_br_type      = BR_TYPE_COND;
             p0_eff_wb_ghr          = '0;
             p0_eff_wb_is_ctrl      = 1'b0;
+            p0_eff_wb_is_rvc       = 1'b0;
         end
     end
 
@@ -1872,7 +1888,8 @@ module fursoy_s1_backend
     assign comp_branch_mispred_o[0] = p0_eff_wb_mispredict && !p0_eff_wb_exception;
     assign comp_exception_o[0]      = p0_eff_wb_exception;
     assign comp_cause_o[0]          = p0_eff_wb_cause;
-    assign comp_val_o[0]            = (p0_eff_wb_cause == 5'd0) ? p0_eff_wb_target : 64'd0;
+    assign comp_val_o[0]            = (p0_eff_wb_cause == 5'd0 || p0_eff_wb_cause == 5'd1 || p0_eff_wb_cause == 5'd12)
+                                    ? p0_eff_wb_target : 64'd0;
     assign comp_fflags_o[0]         = p0_eff_wb_fflags;
 
     assign comp_valid_o[1]          = p1_wb_valid && !flush_valid_i;
@@ -1983,6 +2000,7 @@ module fursoy_s1_backend
     assign train_actual_target_o = p0_eff_wb_target;
     assign train_br_type_o       = p0_eff_wb_br_type;
     assign train_ghr_o           = p0_eff_wb_ghr;
+    assign train_is_rvc_o        = p0_eff_wb_is_rvc;
 
     // -------------------------------------------------------------------------
     // Simulation Assertions

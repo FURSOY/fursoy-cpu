@@ -1201,6 +1201,7 @@ module fursoy_s1_core
         .uop0_prs3_fp_i          (uop0_prs3_fp_o),
         .uop0_prs3_fp_ready_i    (uop0_prs3_fp_ready_o),
         .uop0_frm_i              (sub_uop0_frm),
+        .uop0_is_rvc_i           (frontend_en_i ? fe_uop0.is_rvc : 1'b0),
 
         // Uop 1 Payload
         .uop1_valid_i            (be_uop1_valid),
@@ -1237,6 +1238,7 @@ module fursoy_s1_core
         .uop1_prs3_fp_i          (uop1_prs3_fp_o),
         .uop1_prs3_fp_ready_i    (uop1_prs3_fp_ready_o),
         .uop1_frm_i              (sub_uop1_frm),
+        .uop1_is_rvc_i           (frontend_en_i ? fe_uop1.is_rvc : 1'b0),
 
         .fcsr_frm_i              (fcsr_frm_o),
 
@@ -1339,6 +1341,7 @@ module fursoy_s1_core
         .train_actual_target_o   (be_ctrl_comp_actual_target),
         .train_br_type_o         (be_ctrl_comp_br_type),
         .train_ghr_o             (be_ctrl_comp_ghr),
+        .train_is_rvc_o          (be_ctrl_comp_is_rvc),
 
         // Privileged SYSTEM / CSR Execution Interface (Port 0)
         .p0_sys_valid_o          (backend_p0_sys_valid),
@@ -2917,6 +2920,7 @@ module fursoy_s1_core
     logic [63:0]       be_ctrl_comp_actual_target;
     branch_type_t      be_ctrl_comp_br_type;
     ghr_t              be_ctrl_comp_ghr;
+    logic              be_ctrl_comp_is_rvc;
 
     // -------------------------------------------------------------------------
     // Commit-Time BPU Architectural State & Delayed TAGE/BTB/IBP Training
@@ -2930,6 +2934,7 @@ module fursoy_s1_core
         logic [63:0]  actual_target;
         branch_type_t br_type;
         ghr_t         ghr;
+        logic         is_rvc;
     } ctrl_commit_meta_t;
 
     logic [ROB_NUM-1:0] ctrl_commit_meta_valid_q;
@@ -2965,6 +2970,7 @@ module fursoy_s1_core
         comp_meta.actual_target = be_ctrl_comp_actual_target;
         comp_meta.br_type       = be_ctrl_comp_br_type;
         comp_meta.ghr           = be_ctrl_comp_ghr;
+        comp_meta.is_rvc        = be_ctrl_comp_is_rvc;
 
         ctrl_meta_ret0 = ctrl_comp_match0 ? comp_meta : tbl0;
         ctrl_meta_ret1 = ctrl_comp_match1 ? comp_meta : tbl1;
@@ -2982,6 +2988,7 @@ module fursoy_s1_core
         logic [63:0]  actual_target;
         branch_type_t br_type;
         ghr_t         ghr;
+        logic         is_rvc;
     } commit_train_entry_t;
 
     commit_train_entry_t commit_train_fifo_q [COMMIT_TRAIN_FIFO_DEPTH];
@@ -2995,6 +3002,7 @@ module fursoy_s1_core
     wire [63:0]          commit_train_actual_target = commit_train_fifo_q[commit_train_head_q].actual_target;
     wire branch_type_t   commit_train_br_type       = commit_train_fifo_q[commit_train_head_q].br_type;
     wire ghr_t           commit_train_ghr           = commit_train_fifo_q[commit_train_head_q].ghr;
+    wire                 commit_train_is_rvc        = commit_train_fifo_q[commit_train_head_q].is_rvc;
 
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
@@ -3018,6 +3026,7 @@ module fursoy_s1_core
                     ctrl_commit_meta_q[int_comp_rob_idx[0]].actual_target <= be_ctrl_comp_actual_target;
                     ctrl_commit_meta_q[int_comp_rob_idx[0]].br_type       <= be_ctrl_comp_br_type;
                     ctrl_commit_meta_q[int_comp_rob_idx[0]].ghr           <= be_ctrl_comp_ghr;
+                    ctrl_commit_meta_q[int_comp_rob_idx[0]].is_rvc        <= be_ctrl_comp_is_rvc;
                 end
                 if (retire_valid_o[0]) ctrl_commit_meta_valid_q[int_retire_rob_idx[0]] <= 1'b0;
                 if (retire_valid_o[1]) ctrl_commit_meta_valid_q[int_retire_rob_idx[1]] <= 1'b0;
@@ -3042,12 +3051,14 @@ module fursoy_s1_core
                 e0.actual_target = ctrl_meta_ret0.actual_target;
                 e0.br_type       = ctrl_meta_ret0.br_type;
                 e0.ghr           = ctrl_meta_ret0.ghr;
+                e0.is_rvc        = ctrl_meta_ret0.is_rvc;
 
                 e1.pc            = ctrl_meta_ret1.pc;
                 e1.actual_taken  = ctrl_meta_ret1.actual_taken;
                 e1.actual_target = ctrl_meta_ret1.actual_target;
                 e1.br_type       = ctrl_meta_ret1.br_type;
                 e1.ghr           = ctrl_meta_ret1.ghr;
+                e1.is_rvc        = ctrl_meta_ret1.is_rvc;
 
                 case ({retire_commit_ctrl0, retire_commit_ctrl1})
                     2'b11: begin
@@ -3145,16 +3156,19 @@ module fursoy_s1_core
         .train_actual_target_i   (commit_train_actual_target),
         .train_br_type_i         (commit_train_br_type),
         .train_ghr_i             (commit_train_ghr),
+        .train_is_rvc_i          (commit_train_is_rvc),
 
         // Architectural Commit History Interface
         .commit_valid0_i         (retire_commit_ctrl0),
         .commit_pc0_i            (ctrl_meta_ret0.pc),
         .commit_br_type0_i       (ctrl_meta_ret0.br_type),
         .commit_taken0_i         (ctrl_meta_ret0.actual_taken),
+        .commit_is_rvc0_i        (ctrl_meta_ret0.is_rvc),
         .commit_valid1_i         (retire_commit_ctrl1),
         .commit_pc1_i            (ctrl_meta_ret1.pc),
         .commit_br_type1_i       (ctrl_meta_ret1.br_type),
         .commit_taken1_i         (ctrl_meta_ret1.actual_taken),
+        .commit_is_rvc1_i        (ctrl_meta_ret1.is_rvc),
 
         // Decoded Micro-ops Handoff to Rename / Dispatch
         .uop0_valid_o            (fe_uop0_valid),

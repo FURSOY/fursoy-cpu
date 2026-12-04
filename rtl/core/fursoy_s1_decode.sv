@@ -15,6 +15,7 @@
 // =============================================================================
 
 `include "fursoy_s1_pkg.sv"
+`include "fursoy_s1_rvc_expand.sv"
 
 /* verilator lint_off UNUSEDSIGNAL */
 module fursoy_s1_decode
@@ -48,6 +49,8 @@ module fursoy_s1_decode
     function automatic uop_decoded_t decode_inst(
         input logic               valid,
         input fetch_queue_entry_t entry,
+        input logic [31:0]        eff_inst,
+        input logic               rvc_illegal,
         input logic [1:0]         priv_mode,
         input logic [1:0]         mstatus_fs,
         input logic [1:0]         mstatus_vs,
@@ -67,7 +70,7 @@ module fursoy_s1_decode
         logic [3:0]   vec_chk_vd_ng, vec_chk_vs1_ng, vec_chk_vs2_ng;
         logic         vec_chk_illegal;
 
-        inst   = entry.inst;
+        inst   = eff_inst;
         opcode = inst[6:0];
         funct3 = inst[14:12];
         funct7 = inst[31:25];
@@ -76,9 +79,10 @@ module fursoy_s1_decode
         rs2    = inst[24:20];
 
         uop = '0;
-        uop.valid = valid;
-        uop.pc    = entry.pc;
-        uop.inst  = entry.inst;
+        uop.valid  = valid;
+        uop.pc     = entry.pc;
+        uop.inst   = entry.inst;   // Preserve raw 16b {16'd0, inst16} or 32b encoding for mtval/stval
+        uop.is_rvc = entry.is_rvc;
 
         // ---------------------------------------------------------------------
         // 1. Decode Exception Bypass (Section 3.4 & 26)
@@ -89,6 +93,27 @@ module fursoy_s1_decode
             uop.uop_class   = UOP_ALU_INT;
             uop.sub_op      = ALU_ADD;
             uop.rd          = 5'd0; // x0 destination suppresses PRF write
+            uop.rs1         = 5'd0;
+            uop.rs2         = 5'd0;
+            uop.use_imm     = 1'b1;
+            uop.imm         = entry.fault_addr; // S3B-M1: preserve exact cross-page PC+2 fault_addr
+            uop.is_branch   = 1'b0;
+            uop.is_jal      = 1'b0;
+            uop.is_jalr     = 1'b0;
+            uop.pred_taken  = 1'b0;
+            uop.pred_target = 64'd0;
+            return uop;
+        end
+
+        // ---------------------------------------------------------------------
+        // 1b. Illegal 16-Bit Compressed Instruction Bypass (S3B-M1)
+        // ---------------------------------------------------------------------
+        if (rvc_illegal) begin
+            uop.exception   = 1'b1;
+            uop.exc_cause   = 5'd2; // Illegal Instruction (mtval = {48'd0, inst16})
+            uop.uop_class   = UOP_SYSTEM;
+            uop.sub_op      = ALU_ADD;
+            uop.rd          = 5'd0;
             uop.rs1         = 5'd0;
             uop.rs2         = 5'd0;
             uop.use_imm     = 1'b1;
@@ -1038,13 +1063,39 @@ module fursoy_s1_decode
         return uop;
     endfunction
 
+    // RV64C (Zca + Zcd) 16-bit -> 32-bit Expanders (S3B-M1)
+    logic [31:0] rvc0_inst32, rvc1_inst32;
+    logic        rvc0_illegal, rvc1_illegal;
+    logic        rvc0_is_rvc, rvc1_is_rvc;
+
+    fursoy_s1_rvc_expand u_rvc_exp0 (
+        .inst16_i  (in0_entry_i.inst[15:0]),
+        .inst32_o  (rvc0_inst32),
+        .illegal_o (rvc0_illegal),
+        .is_rvc_o  (rvc0_is_rvc)
+    );
+
+    fursoy_s1_rvc_expand u_rvc_exp1 (
+        .inst16_i  (in1_entry_i.inst[15:0]),
+        .inst32_o  (rvc1_inst32),
+        .illegal_o (rvc1_illegal),
+        .is_rvc_o  (rvc1_is_rvc)
+    );
+
+    wire [31:0] eff_inst0   = in0_entry_i.is_rvc ? rvc0_inst32 : in0_entry_i.inst;
+    wire [31:0] eff_inst1   = in1_entry_i.is_rvc ? rvc1_inst32 : in1_entry_i.inst;
+    wire        rvc0_ill_en = in0_entry_i.is_rvc && (rvc0_illegal || !rvc0_is_rvc);
+    wire        rvc1_ill_en = in1_entry_i.is_rvc && (rvc1_illegal || !rvc1_is_rvc);
+
     // Decode Channel 0 and Channel 1
     assign uop0_valid_o = in0_valid_i;
-    assign uop0_o       = decode_inst(in0_valid_i, in0_entry_i, priv_mode_i, mstatus_fs_i, mstatus_vs_i,
+    assign uop0_o       = decode_inst(in0_valid_i, in0_entry_i, eff_inst0, rvc0_ill_en,
+                                      priv_mode_i, mstatus_fs_i, mstatus_vs_i,
                                       fcsr_frm_i, mstatus_tw_i, vtype_i);
 
     assign uop1_valid_o = in1_valid_i;
-    assign uop1_o       = decode_inst(in1_valid_i, in1_entry_i, priv_mode_i, mstatus_fs_i, mstatus_vs_i,
+    assign uop1_o       = decode_inst(in1_valid_i, in1_entry_i, eff_inst1, rvc1_ill_en,
+                                      priv_mode_i, mstatus_fs_i, mstatus_vs_i,
                                       fcsr_frm_i, mstatus_tw_i, vtype_i);
 
 endmodule

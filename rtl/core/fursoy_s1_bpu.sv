@@ -66,6 +66,7 @@ module fursoy_s1_bpu
     output logic              slot0_pred_taken_o,
     output logic [63:0]       slot0_pred_target_o,
     output branch_type_t      slot0_br_type_o,
+    output logic [1:0]        slot0_slot_hw_o,
     output ghr_t              slot0_pre_ghr_o,
     output ras_chkpt_t        slot0_ras_chkpt_o,
     output ras_chkpt_id_t     slot0_ras_id_o,
@@ -76,6 +77,7 @@ module fursoy_s1_bpu
     output logic              slot1_pred_taken_o,
     output logic [63:0]       slot1_pred_target_o,
     output branch_type_t      slot1_br_type_o,
+    output logic [1:0]        slot1_slot_hw_o,
     output ghr_t              slot1_pre_ghr_o,
     output ras_chkpt_t        slot1_ras_chkpt_o,
     output ras_chkpt_id_t     slot1_ras_id_o,
@@ -125,16 +127,19 @@ module fursoy_s1_bpu
     input  logic [63:0]       train_actual_target_i,
     input  branch_type_t      train_br_type_i,
     input  ghr_t              train_ghr_i,
+    input  logic              train_is_rvc_i,
 
     // Architectural Commit History Interface
     input  logic              commit_valid0_i,
     input  logic [63:0]       commit_pc0_i,
     input  branch_type_t      commit_br_type0_i,
     input  logic              commit_taken0_i,
+    input  logic              commit_is_rvc0_i,
     input  logic              commit_valid1_i,
     input  logic [63:0]       commit_pc1_i,
     input  branch_type_t      commit_br_type1_i,
     input  logic              commit_taken1_i,
+    input  logic              commit_is_rvc1_i,
 
     // -------------------------------------------------------------------------
     // Diagnostic / Verification Probes
@@ -365,8 +370,13 @@ module fursoy_s1_bpu
     end
 
     wire [63:0] f0_seq_pc_fast = {f0_inc_out[60:0], 3'b000};
-    wire [63:0] c0_pc_p4_fast  = {c0_inc_out, commit_pc0_i[1:0]};
-    wire [63:0] c1_pc_p4_fast  = {c1_inc_out, commit_pc1_i[1:0]};
+    // S3B-M1: RVC-aware +2/+4 architectural commit RAS return PC using existing CLA incrementer
+    wire [63:0] c0_pc_p4_fast  = commit_is_rvc0_i
+                               ? (commit_pc0_i[1] ? {c0_inc_out, 2'b00} : {commit_pc0_i[63:2], 2'b10})
+                               : {c0_inc_out, commit_pc0_i[1:0]};
+    wire [63:0] c1_pc_p4_fast  = commit_is_rvc1_i
+                               ? (commit_pc1_i[1] ? {c1_inc_out, 2'b00} : {commit_pc1_i[63:2], 2'b10})
+                               : {c1_inc_out, commit_pc1_i[1:0]};
 
     function automatic logic [2:0] sat_upd3(input logic [2:0] c, input logic up);
         if (up) return (c == 3'd7) ? 3'd7 : (c + 3'd1);
@@ -582,15 +592,21 @@ module fursoy_s1_bpu
             end
             if (ev_v && eq58_tree(ev_d.tag, f0_ubtb_tag)) begin
                 if (ev_d.slot_hw[1] == 1'b0) begin
-                    if (!fetch_pc_i[2]) begin
-                        ubtb_hit_s0 = 1'b1;
-                        ubtb_ent_s0 = ev_d;
-                        ubtb_way_s0 = 1'(w);
+                    if (!fetch_pc_i[2] && (ev_d.slot_hw[0] || !fetch_pc_i[1])) begin
+                        if (!ubtb_hit_s0 || (!ev_d.slot_hw[0] && ubtb_ent_s0.slot_hw[0])) begin
+                            ubtb_hit_s0 = 1'b1;
+                            ubtb_ent_s0 = ev_d;
+                            ubtb_way_s0 = 1'(w);
+                        end
                     end
                 end else begin
-                    ubtb_hit_s1 = 1'b1;
-                    ubtb_ent_s1 = ev_d;
-                    ubtb_way_s1 = 1'(w);
+                    if (!fetch_pc_i[2] || ev_d.slot_hw[0] || !fetch_pc_i[1]) begin
+                        if (!ubtb_hit_s1 || (!ev_d.slot_hw[0] && ubtb_ent_s1.slot_hw[0])) begin
+                            ubtb_hit_s1 = 1'b1;
+                            ubtb_ent_s1 = ev_d;
+                            ubtb_way_s1 = 1'(w);
+                        end
+                    end
                 end
             end
         end
@@ -599,19 +615,22 @@ module fursoy_s1_bpu
     logic        ubtb_pred_taken;
     logic [63:0] ubtb_pred_target;
     logic        ubtb_pred_slot;
+    logic [1:0]  ubtb_pred_slot_hw;
     logic        ubtb_pred_way;
 
     // Note: uBTB only installs entries with target != 0, so non-RET/CORO hits are always valid targets!
     wire ubtb_ras_ok = (ras_cur_depth_q > 5'd0) && (ras_top_val_q != 64'd0);
     always_comb begin
-        ubtb_pred_taken  = 1'b0;
-        ubtb_pred_target = 64'd0;
-        ubtb_pred_slot   = 1'b0;
-        ubtb_pred_way    = 1'b0;
+        ubtb_pred_taken   = 1'b0;
+        ubtb_pred_target  = 64'd0;
+        ubtb_pred_slot    = 1'b0;
+        ubtb_pred_slot_hw = 2'd0;
+        ubtb_pred_way     = 1'b0;
 
         if (ubtb_hit_s0) begin
-            ubtb_pred_slot = 1'b0;
-            ubtb_pred_way  = ubtb_way_s0;
+            ubtb_pred_slot    = 1'b0;
+            ubtb_pred_slot_hw = ubtb_ent_s0.slot_hw[1:0];
+            ubtb_pred_way     = ubtb_way_s0;
             if ((ubtb_ent_s0.br_type == BR_TYPE_RET) || (ubtb_ent_s0.br_type == BR_TYPE_CORO)) begin
                 ubtb_pred_taken  = ubtb_ras_ok;
                 ubtb_pred_target = ras_top_val_q;
@@ -620,8 +639,9 @@ module fursoy_s1_bpu
                 ubtb_pred_target = ubtb_ent_s0.target;
             end
         end else if (ubtb_hit_s1) begin
-            ubtb_pred_slot = 1'b1;
-            ubtb_pred_way  = ubtb_way_s1;
+            ubtb_pred_slot    = 1'b1;
+            ubtb_pred_slot_hw = ubtb_ent_s1.slot_hw[1:0];
+            ubtb_pred_way     = ubtb_way_s1;
             if ((ubtb_ent_s1.br_type == BR_TYPE_RET) || (ubtb_ent_s1.br_type == BR_TYPE_CORO)) begin
                 ubtb_pred_taken  = ubtb_ras_ok;
                 ubtb_pred_target = ras_top_val_q;
@@ -874,6 +894,7 @@ module fursoy_s1_bpu
     logic             f1_ubtb_taken_q;
     logic [63:0]      f1_ubtb_target_q;
     logic             f1_ubtb_slot_q;
+    logic [1:0]       f1_ubtb_slot_hw_q;
     logic             f1_ubtb_hit_q;
     logic             f1_ubtb_way_q;
     logic             f1_nt_hit_q;
@@ -962,22 +983,37 @@ module fursoy_s1_bpu
         f1_btb_way_tgt_eq_ubtb[1] = f1_btb_byp_mask_q[1] ? (byp_btb_w1.target == f1_ubtb_target_q) : sram_btb_w1_tgt_eq;
     end
 
-    wire w0_is_s0 = f1_btb_way_hit[0] && !f1_btb_way[0].slot_hw[1] && !f1_pc_q[2];
-    wire w1_is_s0 = f1_btb_way_hit[1] && !f1_btb_way[1].slot_hw[1] && !f1_pc_q[2];
-    wire w0_is_s1 = f1_btb_way_hit[0] &&  f1_btb_way[0].slot_hw[1];
-    wire w1_is_s1 = f1_btb_way_hit[1] &&  f1_btb_way[1].slot_hw[1];
+    wire [1:0] w_valid_s0 = {
+        !f1_btb_way[1].slot_hw[1] && !f1_pc_q[2] && (f1_btb_way[1].slot_hw[0] || !f1_pc_q[1]),
+        !f1_btb_way[0].slot_hw[1] && !f1_pc_q[2] && (f1_btb_way[0].slot_hw[0] || !f1_pc_q[1])
+    };
+    wire [1:0] w_valid_s1 = {
+        f1_btb_way[1].slot_hw[1] && (!f1_pc_q[2] || f1_btb_way[1].slot_hw[0] || !f1_pc_q[1]),
+        f1_btb_way[0].slot_hw[1] && (!f1_pc_q[2] || f1_btb_way[0].slot_hw[0] || !f1_pc_q[1])
+    };
+    wire s0_11_w1 = w_valid_s0[1] && !(w_valid_s0[0] && !f1_btb_way[0].slot_hw[0] && f1_btb_way[1].slot_hw[0]);
+    wire s0_11_w0 = w_valid_s0[0] && !s0_11_w1;
+    wire s1_11_w1 = w_valid_s1[1] && !(w_valid_s1[0] && !f1_btb_way[0].slot_hw[0] && f1_btb_way[1].slot_hw[0]);
+    wire s1_11_w0 = w_valid_s1[0] && !s1_11_w1;
+
+    wire w0_is_s0 = f1_btb_way_hit[0] && w_valid_s0[0];
+    wire w1_is_s0 = f1_btb_way_hit[1] && w_valid_s0[1];
+    wire w0_is_s1 = f1_btb_way_hit[0] && w_valid_s1[0];
+    wire w1_is_s1 = f1_btb_way_hit[1] && w_valid_s1[1];
 
     wire slot0_hit = w0_is_s0 || w1_is_s0;
     wire slot1_hit = w0_is_s1 || w1_is_s1;
-    // Way 1 overrides Way 0 if both match (matches original loop priority)
-    wire slot0_sel_w1 = w1_is_s0;
-    wire slot1_sel_w1 = w1_is_s1;
+    // When both ways hit in the same 4B half, pick earlier halfword (hw0 before hw1; hw2 before hw3)
+    wire slot0_sel_w1 = w1_is_s0 && !(w0_is_s0 && !f1_btb_way[0].slot_hw[0] && f1_btb_way[1].slot_hw[0]);
+    wire slot1_sel_w1 = w1_is_s1 && !(w0_is_s1 && !f1_btb_way[0].slot_hw[0] && f1_btb_way[1].slot_hw[0]);
 
     wire btb_sram_entry_t slot0_entry = slot0_sel_w1 ? f1_btb_way[1] : (w0_is_s0 ? f1_btb_way[0] : '0);
     wire btb_sram_entry_t slot1_entry = slot1_sel_w1 ? f1_btb_way[1] : (w0_is_s1 ? f1_btb_way[0] : '0);
 
     assign slot0_btb_hit_o = slot0_hit;
     assign slot1_btb_hit_o = slot1_hit;
+    assign slot0_slot_hw_o = slot0_entry.slot_hw[1:0];
+    assign slot1_slot_hw_o = slot1_entry.slot_hw[1:0];
 
     // Decode TAGE SRAM outputs (valid + u live directly inside SRAM slots!)
     wire [1:0] s0_t0_val = t0_fetch_rdata[1:0] ^ 2'b01;
@@ -1288,8 +1324,6 @@ module fursoy_s1_bpu
     // Precompute 4-bit 1-hot target select & override-disagree for all 4 cases of {s1_tage_pred, s0_tage_pred}
     // IN PARALLEL with TAGE SRAMs (0% TAGE before final 4:1 mux!) and all 4 cases of {h1, h0} in parallel with eq53!
     // Pre-mux IBP into per-way effective target so sel_tgt_final & s0/s1_tgt_sel are flat 4-bit 1-hot!
-    wire [1:0] w_valid_s0 = {!f1_btb_way[1].slot_hw[1] && !f1_pc_q[2], !f1_btb_way[0].slot_hw[1] && !f1_pc_q[2]};
-    wire [1:0] w_valid_s1 = { f1_btb_way[1].slot_hw[1],                 f1_btb_way[0].slot_hw[1]};
     wire [1:0] w_is_ind   = {
         (f1_btb_way[1].br_type == BR_TYPE_JALR) || (f1_btb_way[1].br_type == BR_TYPE_IND),
         (f1_btb_way[0].br_type == BR_TYPE_JALR) || (f1_btb_way[0].br_type == BR_TYPE_IND)
@@ -1305,11 +1339,11 @@ module fursoy_s1_bpu
 
     wire [3:0] s0_sel_01 = w_valid_s0[0] ? w0_slot_vec : 4'b0001;
     wire [3:0] s0_sel_10 = w_valid_s0[1] ? w1_slot_vec : 4'b0001;
-    wire [3:0] s0_sel_11 = w_valid_s0[1] ? w1_slot_vec : (w_valid_s0[0] ? w0_slot_vec : 4'b0001);
+    wire [3:0] s0_sel_11 = s0_11_w1 ? w1_slot_vec : (s0_11_w0 ? w0_slot_vec : 4'b0001);
 
     wire [3:0] s1_sel_01 = w_valid_s1[0] ? w0_slot_vec : 4'b0001;
     wire [3:0] s1_sel_10 = w_valid_s1[1] ? w1_slot_vec : 4'b0001;
-    wire [3:0] s1_sel_11 = w_valid_s1[1] ? w1_slot_vec : (w_valid_s1[0] ? w0_slot_vec : 4'b0001);
+    wire [3:0] s1_sel_11 = s1_11_w1 ? w1_slot_vec : (s1_11_w0 ? w0_slot_vec : 4'b0001);
 
     (* keep *) logic [3:0] s0_tgt_sel, s1_tgt_sel;
     always_comb begin
@@ -1340,25 +1374,25 @@ module fursoy_s1_bpu
 
     // Flat 5-bit 1-hot F1 history transition select {SH01, SH00, SH1, SH0, NONE}
     // Pre-selected over BOTH {h1, h0} (parallel with eq53!) and {s1_tage_pred, s0_tage_pred},
-    // with hist_override folded in and split (* keep *) drivers for ghr_q/csr_q vs f0_csr_q!
+    // with hist_override folded in (no intermediate (* keep *) barriers so ABC can balance & clone drivers!).
     function automatic logic [4:0] eval_hist_sel_case(input logic t1_p, input logic t0_p);
         logic [4:0] s01, s10, s11;
         logic       s0c_01, s1c_01, s0c_10, s1c_10, s0c_11, s0u_11, s1c_11;
         if (!f1_valid_q || hist_override) return 5'b00001;
-        // {h1, h0} == 2'b01 (way 0 only)
+        // {h1, h0} == 2'b01 (way 0 only; w_valid_s0[0] and w_valid_s1[0] are mutually exclusive)
         s0c_01 = w_valid_s0[0] && w_is_cond[0];
-        s1c_01 = !(w_valid_s0[0] && w_uncond_taken[0]) && w_valid_s1[0] && w_is_cond[0];
-        s01    = s0c_01 ? (t0_p ? 5'b00100 : (s1c_01 ? (t1_p ? 5'b10000 : 5'b01000) : 5'b00010))
+        s1c_01 = w_valid_s1[0] && w_is_cond[0];
+        s01    = s0c_01 ? (t0_p ? 5'b00100 : 5'b00010)
                         : (s1c_01 ? (t1_p ? 5'b00100 : 5'b00010) : 5'b00001);
-        // {h1, h0} == 2'b10 (way 1 only)
+        // {h1, h0} == 2'b10 (way 1 only; w_valid_s0[1] and w_valid_s1[1] are mutually exclusive)
         s0c_10 = w_valid_s0[1] && w_is_cond[1];
-        s1c_10 = !(w_valid_s0[1] && w_uncond_taken[1]) && w_valid_s1[1] && w_is_cond[1];
-        s10    = s0c_10 ? (t0_p ? 5'b00100 : (s1c_10 ? (t1_p ? 5'b10000 : 5'b01000) : 5'b00010))
+        s1c_10 = w_valid_s1[1] && w_is_cond[1];
+        s10    = s0c_10 ? (t0_p ? 5'b00100 : 5'b00010)
                         : (s1c_10 ? (t1_p ? 5'b00100 : 5'b00010) : 5'b00001);
-        // {h1, h0} == 2'b11 (both ways hit; way 1 overrides way 0 on same slot)
-        s0c_11 = w_valid_s0[1] ? w_is_cond[1]      : (w_valid_s0[0] && w_is_cond[0]);
-        s0u_11 = w_valid_s0[1] ? w_uncond_taken[1] : (w_valid_s0[0] && w_uncond_taken[0]);
-        s1c_11 = !s0u_11 && (w_valid_s1[1] ? w_is_cond[1] : (w_valid_s1[0] && w_is_cond[0]));
+        // {h1, h0} == 2'b11 (both ways hit; earlier halfword wins on same 4B half)
+        s0c_11 = s0_11_w1 ? w_is_cond[1]      : (s0_11_w0 && w_is_cond[0]);
+        s0u_11 = s0_11_w1 ? w_uncond_taken[1] : (s0_11_w0 && w_uncond_taken[0]);
+        s1c_11 = !s0u_11 && (s1_11_w1 ? w_is_cond[1] : (s1_11_w0 && w_is_cond[0]));
         s11    = s0c_11 ? (t0_p ? 5'b00100 : (s1c_11 ? (t1_p ? 5'b10000 : 5'b01000) : 5'b00010))
                         : (s1c_11 ? (t1_p ? 5'b00100 : 5'b00010) : 5'b00001);
         case ({f1_btb_way_hit[1], f1_btb_way_hit[0]})
@@ -1369,8 +1403,8 @@ module fursoy_s1_bpu
         endcase
     endfunction
 
-    (* keep *) logic [4:0] hs_t00, hs_t01, hs_t10, hs_t11;
-    (* keep *) logic [4:0] f1_hist_sel_g, f1_hist_sel_c, f1_hist_sel_f0;
+    logic [4:0] hs_t00, hs_t01, hs_t10, hs_t11;
+    logic [4:0] f1_hist_sel_g, f1_hist_sel_c, f1_hist_sel_f0;
     always_comb begin
         logic [4:0] sel;
         hs_t00 = eval_hist_sel_case(1'b0, 1'b0);
@@ -1408,13 +1442,8 @@ module fursoy_s1_bpu
 
     wire [3:0] w0_sel_vec = {!w_raw_use_ras[0], 1'b0,              w_raw_use_ras[0], 1'b0};
     wire [3:0] w1_sel_vec = {1'b0,              !w_raw_use_ras[1], w_raw_use_ras[1], 1'b0};
-    wire       w0_dis     = !f1_ubtb_taken_q || !w_raw_tgt_eq[0] || (f1_ubtb_slot_q != w_valid_s1[0]);
-    wire       w1_dis     = !f1_ubtb_taken_q || !w_raw_tgt_eq[1] || (f1_ubtb_slot_q != w_valid_s1[1]);
-
-    wire s0_11_w1 = w_valid_s0[1];
-    wire s0_11_w0 = !w_valid_s0[1] && w_valid_s0[0];
-    wire s1_11_w1 = w_valid_s1[1];
-    wire s1_11_w0 = !w_valid_s1[1] && w_valid_s1[0];
+    wire       w0_dis     = !f1_ubtb_taken_q || !w_raw_tgt_eq[0] || (f1_ubtb_slot_hw_q != f1_btb_way[0].slot_hw[1:0]);
+    wire       w1_dis     = !f1_ubtb_taken_q || !w_raw_tgt_eq[1] || (f1_ubtb_slot_hw_q != f1_btb_way[1].slot_hw[1:0]);
 
     function automatic logic [4:0] eval_sel_dis_case(input logic t1_p, input logic t0_p);
         logic [1:0] wt;
@@ -1530,26 +1559,46 @@ module fursoy_s1_bpu
     wire w0_coro = (f1_btb_way[0].br_type == BR_TYPE_CORO);
     wire w1_coro = (f1_btb_way[1].br_type == BR_TYPE_CORO);
 
+    // S3B-M1: Zero-adder per-way speculative RAS return PC (PC+2 for RVC, PC+4 for 32-bit)
+    wire [63:0] w0_ret_pc = {
+        (f1_btb_way[0].slot_hw[1] && (f1_btb_way[0].slot_hw[0] || !f1_btb_way[0].is_rvc)) ? f1_seq_pc_q[63:3] : f1_pc_q[63:3],
+        2'(f1_btb_way[0].slot_hw[1:0] + (f1_btb_way[0].is_rvc ? 2'd1 : 2'd2)),
+        1'b0
+    };
+    wire [63:0] w1_ret_pc = {
+        (f1_btb_way[1].slot_hw[1] && (f1_btb_way[1].slot_hw[0] || !f1_btb_way[1].is_rvc)) ? f1_seq_pc_q[63:3] : f1_pc_q[63:3],
+        2'(f1_btb_way[1].slot_hw[1:0] + (f1_btb_way[1].is_rvc ? 2'd1 : 2'd2)),
+        1'b0
+    };
+
     // Parallel {h1, h0} pre-select for RAS op flags (cuts ~300 ps off u_btb_fetch -> ras_top_val_q/ras_cur_prev_q!)
     function automatic logic [4:0] eval_ras_ops_case(input logic h1, input logic h0);
         logic l_w0_s0, l_w1_s0, l_w0_s1, l_w1_s1;
+        logic l_s0_w1, l_s0_w0, l_s1_w1, l_s1_w0;
         logic l_s0_call, l_s0_ret, l_s0_coro, l_s0_any, l_s0_uncond, l_s0_cond;
         logic l_s1_en, l_s1_call, l_s1_ret, l_s1_coro;
+        logic l_push_w0, l_push_w1;
         l_w0_s0     = h0 && w_valid_s0[0];
         l_w1_s0     = h1 && w_valid_s0[1];
         l_w0_s1     = h0 && w_valid_s1[0];
         l_w1_s1     = h1 && w_valid_s1[1];
-        l_s0_call   = l_w1_s0 ? w1_call : (l_w0_s0 && w0_call);
-        l_s0_ret    = (l_w1_s0 ? w1_ret  : (l_w0_s0 && w0_ret))  && ras_depth_nz;
-        l_s0_coro   = l_w1_s0 ? w1_coro : (l_w0_s0 && w0_coro);
+        l_s0_w1     = l_w1_s0 && !(l_w0_s0 && !f1_btb_way[0].slot_hw[0] && f1_btb_way[1].slot_hw[0]);
+        l_s0_w0     = l_w0_s0 && !l_s0_w1;
+        l_s1_w1     = l_w1_s1 && !(l_w0_s1 && !f1_btb_way[0].slot_hw[0] && f1_btb_way[1].slot_hw[0]);
+        l_s1_w0     = l_w0_s1 && !l_s1_w1;
+        l_s0_call   = l_s0_w1 ? w1_call : (l_s0_w0 && w0_call);
+        l_s0_ret    = (l_s0_w1 ? w1_ret  : (l_s0_w0 && w0_ret))  && ras_depth_nz;
+        l_s0_coro   = l_s0_w1 ? w1_coro : (l_s0_w0 && w0_coro);
         l_s0_any    = l_s0_call || l_s0_ret || l_s0_coro;
-        l_s0_uncond = l_w1_s0 ? w_uncond_taken[1] : (l_w0_s0 && w_uncond_taken[0]);
-        l_s0_cond   = l_w1_s0 ? w_is_cond[1]      : (l_w0_s0 && w_is_cond[0]);
+        l_s0_uncond = l_s0_w1 ? w_uncond_taken[1] : (l_s0_w0 && w_uncond_taken[0]);
+        l_s0_cond   = l_s0_w1 ? w_is_cond[1]      : (l_s0_w0 && w_is_cond[0]);
         l_s1_en     = !l_s0_any && !l_s0_uncond && !(l_s0_cond && s0_tage_pred);
-        l_s1_call   = l_s1_en && (l_w1_s1 ? w1_call : (l_w0_s1 && w0_call));
-        l_s1_ret    = l_s1_en && (l_w1_s1 ? w1_ret  : (l_w0_s1 && w0_ret)) && ras_depth_nz;
-        l_s1_coro   = l_s1_en && (l_w1_s1 ? w1_coro : (l_w0_s1 && w0_coro));
-        return {l_s0_call || l_s0_coro, l_s1_call || l_s1_coro, l_s0_call || l_s1_call, l_s0_ret || l_s1_ret, l_s0_coro || l_s1_coro};
+        l_s1_call   = l_s1_en && (l_s1_w1 ? w1_call : (l_s1_w0 && w0_call));
+        l_s1_ret    = l_s1_en && (l_s1_w1 ? w1_ret  : (l_s1_w0 && w0_ret)) && ras_depth_nz;
+        l_s1_coro   = l_s1_en && (l_s1_w1 ? w1_coro : (l_s1_w0 && w0_coro));
+        l_push_w0   = (l_s0_w0 && (w0_call || w0_coro)) || (l_s1_en && l_s1_w0 && (w0_call || w0_coro));
+        l_push_w1   = (l_s0_w1 && (w1_call || w1_coro)) || (l_s1_en && l_s1_w1 && (w1_call || w1_coro));
+        return {l_push_w0, l_push_w1, l_s0_call || l_s1_call, l_s0_ret || l_s1_ret, l_s0_coro || l_s1_coro};
     endfunction
 
     (* keep *) logic [4:0] ras_ops_01, ras_ops_10, ras_ops_11, ras_ops_final;
@@ -1565,15 +1614,15 @@ module fursoy_s1_bpu
         endcase
     end
 
-    wire ras_push_s0 = ras_ops_final[4];
-    wire ras_push_s1 = ras_ops_final[3];
+    wire ras_push_w0 = ras_ops_final[4];
+    wire ras_push_w1 = ras_ops_final[3];
     wire ras_do_call = ras_ops_final[2];
     wire ras_do_ret  = ras_ops_final[1];
     wire ras_do_coro = ras_ops_final[0];
 
     wire        spec_ras_mutated    = ras_do_call || ras_do_ret || ras_do_coro;
     wire        spec_ras_alloc_node = ras_do_call || ras_do_coro;
-    wire [63:0] spec_ras_push_addr  = ras_push_s0 ? f1_pc_s1 : (ras_push_s1 ? f1_seq_pc_q : 64'd0);
+    wire [63:0] spec_ras_push_addr  = ras_push_w0 ? w0_ret_pc : (ras_push_w1 ? w1_ret_pc : 64'd0);
     wire [4:0]  spec_ras_push_prev  = ras_do_coro ? ras_coro_prev : ras_cur_node_q;
     wire [4:0]  spec_ras_next_node  = spec_ras_alloc_node ? ras_node_alloc_q : (ras_do_ret ? ras_pop_node : ras_cur_node_q);
     wire [4:0]  spec_ras_next_prev  = spec_ras_alloc_node ? spec_ras_push_prev : (ras_do_ret ? ras_pop_prev : ras_cur_prev_q);
@@ -1596,18 +1645,18 @@ module fursoy_s1_bpu
                                 :                     ras_cur_prev_q;
     wire        ras_spec_en     = !ras_override_en && f1_valid_q;
 
-    (* keep *) wire ras_top_sel_s0   = ras_spec_en && ras_push_s0;
-    (* keep *) wire ras_top_sel_s1   = ras_spec_en && !ras_push_s0 && ras_push_s1;
-    (* keep *) wire ras_top_sel_pop  = ras_spec_en && !ras_push_s0 && !ras_push_s1 && ras_do_ret;
-    (* keep *) wire ras_top_sel_base = !(ras_top_sel_s0 || ras_top_sel_s1 || ras_top_sel_pop);
+    (* keep *) wire ras_top_sel_w0   = ras_spec_en && ras_push_w0;
+    (* keep *) wire ras_top_sel_w1   = ras_spec_en && !ras_push_w0 && ras_push_w1;
+    (* keep *) wire ras_top_sel_pop  = ras_spec_en && !ras_push_w0 && !ras_push_w1 && ras_do_ret;
+    (* keep *) wire ras_top_sel_base = !(ras_top_sel_w0 || ras_top_sel_w1 || ras_top_sel_pop);
 
     (* keep *) wire ras_prev_sel_call = ras_spec_en && ras_do_call;
     (* keep *) wire ras_prev_sel_coro = ras_spec_en && !ras_do_call && ras_do_coro;
     (* keep *) wire ras_prev_sel_pop  = ras_spec_en && !ras_do_call && !ras_do_coro && ras_do_ret;
     (* keep *) wire ras_prev_sel_base = !(ras_prev_sel_call || ras_prev_sel_coro || ras_prev_sel_pop);
 
-    wire [63:0] ras_next_top_flat  = ({64{ras_top_sel_s0}}   & f1_pc_s1)     |
-                                     ({64{ras_top_sel_s1}}   & f1_seq_pc_q)  |
+    wire [63:0] ras_next_top_flat  = ({64{ras_top_sel_w0}}   & w0_ret_pc)    |
+                                     ({64{ras_top_sel_w1}}   & w1_ret_pc)    |
                                      ({64{ras_top_sel_pop}}  & ras_pop_top)  |
                                      ({64{ras_top_sel_base}} & ras_base_top);
 
@@ -1616,8 +1665,8 @@ module fursoy_s1_bpu
                                      ({5{ras_prev_sel_pop}}  & ras_pop_prev)   |
                                      ({5{ras_prev_sel_base}} & ras_base_prev);
 
-    wire [63:0] spec_ras_next_top = ras_push_s0 ? f1_pc_s1 :
-                                    ras_push_s1 ? f1_seq_pc_q :
+    wire [63:0] spec_ras_next_top = ras_push_w0 ? w0_ret_pc :
+                                    ras_push_w1 ? w1_ret_pc :
                                     ras_do_ret  ? ras_pop_top : ras_top_val_q;
 
     // =========================================================================
@@ -1627,6 +1676,7 @@ module fursoy_s1_bpu
     logic             tr_s1_taken_q;
     logic [63:0]      tr_s1_target_q;
     branch_type_t     tr_s1_br_type_q;
+    logic             tr_s1_is_rvc_q;
     tage_csr_bundle_t tr_s1_csr_q;
     logic [7:0]       tr_s1_btb_set_q;
     logic [9:0]       tr_s1_t0_set_q;
@@ -1668,7 +1718,7 @@ module fursoy_s1_bpu
     always_comb begin
         tr1_btb_way = tr1_btb_plru;
         for (int w = 0; w < BTB_WAYS; w++) begin
-            if (tr1_btb_v[w] && (tr1_btb_w[w].tag == tr1_btb_tag) && (tr1_btb_w[w].slot_hw[1] == tr1_slot)) begin
+            if (tr1_btb_v[w] && (tr1_btb_w[w].tag == tr1_btb_tag) && (tr1_btb_w[w].slot_hw[1:0] == tr_s1_pc_q[2:1])) begin
                 tr1_btb_way = 1'(w);
             end
         end
@@ -1991,7 +2041,7 @@ module fursoy_s1_bpu
                 u_way = ubtb_plru_q[u_set];
                 for (int w = 0; w < UBTB_WAYS; w++) begin
                     if (ubtb_valid_q[u_set][w] && (ubtb_data_q[u_set][w].tag == u_tag) &&
-                        (ubtb_data_q[u_set][w].slot_hw[1] == tr_s1_pc_q[2])) begin
+                        (ubtb_data_q[u_set][w].slot_hw[1:0] == tr_s1_pc_q[2:1])) begin
                         u_way = 1'(w);
                     end
                 end
@@ -2109,6 +2159,7 @@ module fursoy_s1_bpu
             f1_ubtb_taken_q     <= ubtb_pred_taken;
             f1_ubtb_target_q    <= ubtb_pred_target;
             f1_ubtb_slot_q      <= ubtb_pred_slot;
+            f1_ubtb_slot_hw_q   <= ubtb_pred_slot_hw;
             f1_ubtb_hit_q       <= ubtb_hit_s0 || ubtb_hit_s1;
             f1_ubtb_way_q       <= ubtb_pred_way;
             f1_nt_hit_q         <= f0_nt_hit;
@@ -2176,7 +2227,7 @@ module fursoy_s1_bpu
             logic       f1_u_way;
             f1_u_set = f1_pc_q[5:3];
             f1_u_way = f1_pred_taken
-                     ? ((f1_ubtb_hit_q && (f1_ubtb_slot_q == f1_pred_slot)) ? f1_ubtb_way_q : ubtb_plru_q[f1_u_set])
+                     ? ((f1_ubtb_hit_q && (f1_ubtb_slot_hw_q == f1_pred_slot_hw[1:0])) ? f1_ubtb_way_q : ubtb_plru_q[f1_u_set])
                      : f1_ubtb_way_q;
             ubtb_wb_set_valid_q     <= f1_pred_taken;
             ubtb_wb_set_q           <= f1_u_set;
@@ -2202,15 +2253,15 @@ module fursoy_s1_bpu
                 u_way = ubtb_plru_q[u_set];
                 for (int w = 0; w < UBTB_WAYS; w++) begin
                     if (ubtb_valid_q[u_set][w] && (ubtb_data_q[u_set][w].tag == u_tag) &&
-                        (ubtb_data_q[u_set][w].slot_hw[1] == tr_s1_pc_q[2])) begin
+                        (ubtb_data_q[u_set][w].slot_hw[1:0] == tr_s1_pc_q[2:1])) begin
                         u_way = 1'(w);
                     end
                 end
                 ubtb_data_q[u_set][u_way].tag     <= u_tag;
                 ubtb_data_q[u_set][u_way].target  <= tr_s1_target_q;
                 ubtb_data_q[u_set][u_way].br_type <= tr_s1_br_type_q;
-                ubtb_data_q[u_set][u_way].slot_hw <= {1'b0, tr_s1_pc_q[2], 1'b0};
-                ubtb_data_q[u_set][u_way].is_rvc  <= 1'b0;
+                ubtb_data_q[u_set][u_way].slot_hw <= {1'b0, tr_s1_pc_q[2:1]};
+                ubtb_data_q[u_set][u_way].is_rvc  <= tr_s1_is_rvc_q;
             end
         end
 
@@ -2258,6 +2309,7 @@ module fursoy_s1_bpu
         tr_s1_taken_q        <= train_actual_taken_i;
         tr_s1_target_q       <= train_actual_target_i;
         tr_s1_br_type_q      <= train_br_type_i;
+        tr_s1_is_rvc_q       <= train_is_rvc_i;
         tr_s1_csr_q          <= tr0_csr;
         tr_s1_btb_set_q      <= tr0_btb_set;
         tr_s1_t0_set_q       <= tr0_t0_set;
@@ -2294,8 +2346,8 @@ module fursoy_s1_bpu
         if (tr_s1_valid_q && tr_s1_taken_q) begin
             btb_sram_entry_t new_btb;
             new_btb.rsv     = 4'd0;
-            new_btb.is_rvc  = 1'b0;
-            new_btb.slot_hw = {1'b0, tr1_slot, 1'b0};
+            new_btb.is_rvc  = tr_s1_is_rvc_q;
+            new_btb.slot_hw = {1'b0, tr_s1_pc_q[2:1]};
             new_btb.br_type = tr_s1_br_type_q;
             new_btb.tag     = tr1_btb_tag;
             new_btb.target  = tr_s1_target_q;

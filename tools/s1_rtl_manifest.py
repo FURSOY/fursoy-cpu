@@ -53,6 +53,7 @@ CORE_RTL: list[Path] = [
     ROOT / "rtl/core/fursoy_s1_itlb.sv",
     ROOT / "rtl/core/fursoy_s1_l1i.sv",
     ROOT / "rtl/core/fursoy_s1_fetch_queue.sv",
+    ROOT / "rtl/core/fursoy_s1_rvc_expand.sv",
     ROOT / "rtl/core/fursoy_s1_decode.sv",
     ROOT / "rtl/core/fursoy_s1_serialization.sv",
     ROOT / "rtl/core/fursoy_s1_csr.sv",

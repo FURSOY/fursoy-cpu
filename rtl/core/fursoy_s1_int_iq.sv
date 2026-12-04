@@ -56,6 +56,7 @@ module fursoy_s1_int_iq
     input  fpreg_t            uop0_prd_fp_i,
     input  logic              uop0_fp_dest_valid_i,
     input  logic [2:0]        uop0_frm_i,
+    input  logic              uop0_is_rvc_i,
 
     // Uop 1 Dispatch Payload
     input  logic              uop1_valid_i,
@@ -84,6 +85,7 @@ module fursoy_s1_int_iq
     input  fpreg_t            uop1_prd_fp_i,
     input  logic              uop1_fp_dest_valid_i,
     input  logic [2:0]        uop1_frm_i,
+    input  logic              uop1_is_rvc_i,
 
     // Validated Writeback Snoop for Wakeup (from Validated WB stage)
     input  logic              wb0_valid_i,
@@ -597,6 +599,7 @@ module fursoy_s1_int_iq
                     entries_q[gi].prd_fp        <= uop1_prd_fp_i;
                     entries_q[gi].fp_dest_valid <= uop1_fp_dest_valid_i;
                     entries_q[gi].frm           <= uop1_frm_i;
+                    entries_q[gi].is_rvc        <= uop1_is_rvc_i;
                 end else if (slot_alloc0) begin
                     age_col_q[gi]               <= surv_valid_mask;
                     entries_q[gi].valid         <= 1'b1;
@@ -626,6 +629,7 @@ module fursoy_s1_int_iq
                     entries_q[gi].prd_fp        <= uop0_prd_fp_i;
                     entries_q[gi].fp_dest_valid <= uop0_fp_dest_valid_i;
                     entries_q[gi].frm           <= uop0_frm_i;
+                    entries_q[gi].is_rvc        <= uop0_is_rvc_i;
                 end else begin
                     age_col_q[gi] <= age_col_q[gi] & surv_valid_mask;
                     if (slot_dealloc || slot_squash) begin

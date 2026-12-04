@@ -866,6 +866,7 @@ package fursoy_s1_pkg;
         logic [4:0]  vec_vs1;
         logic [4:0]  vec_vs2;
         logic [31:0] inst;
+        logic        is_rvc;        // S3B-M1: 16-bit RV64C compressed instruction
     } uop_decoded_t;
 
     // -------------------------------------------------------------------------
@@ -900,6 +901,7 @@ package fursoy_s1_pkg;
         fpreg_t      prd_fp;
         logic        fp_dest_valid;
         logic [2:0]  frm;
+        logic        is_rvc;        // S3B-M1: 16-bit RV64C compressed instruction
     } iq_entry_t;
 
     // -------------------------------------------------------------------------
@@ -1227,6 +1229,7 @@ package fursoy_s1_pkg;
         logic             valid;
         logic [63:0]      pc;
         logic [31:0]      inst;
+        logic             is_rvc;
         logic             exception_valid;
         logic [4:0]       exception_cause;
         logic [63:0]      fault_addr;

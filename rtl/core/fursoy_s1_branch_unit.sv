@@ -36,8 +36,9 @@ module fursoy_s1_branch_unit
     input  logic [63:0]  op_b_i,         // rs2
     input  logic         pred_taken_i,
     input  logic [63:0]  pred_target_i,
+    input  logic         is_rvc_i,       // S3B-M1: 1=16-bit RVC (+2), 0=32-bit (+4)
 
-    output logic [63:0]  result_o,       // Link address PC+4 for JAL/JALR
+    output logic [63:0]  result_o,       // Link address PC+2 (RVC) / PC+4 (32b) for JAL/JALR
     output logic         actual_taken_o,
     output logic [63:0]  actual_target_o,
     output logic         mispredict_o
@@ -68,7 +69,7 @@ module fursoy_s1_branch_unit
     /* verilator lint_on UNUSEDSIGNAL */
 
     assign add_a[0] = pc_i;   assign add_b[0] = imm_i;
-    assign add_a[1] = pc_i;   assign add_b[1] = 64'd4;
+    assign add_a[1] = pc_i;   assign add_b[1] = is_rvc_i ? 64'd2 : 64'd4;
     assign add_a[2] = op_a_i; assign add_b[2] = imm_i;
 
     genvar g_idx;

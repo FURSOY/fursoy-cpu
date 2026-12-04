@@ -902,13 +902,12 @@ module fursoy_s1_csr
                 if (trap_to_s) begin
                     sepc_q   <= retire_exc_pc_i;
                     scause_q <= {1'b0, 58'd0, retire_exc_cause_i};
-                    if (retire_exc_cause_i == 5'd0 || retire_exc_cause_i == 5'd2 ||
-                        retire_exc_cause_i == 5'd4 || retire_exc_cause_i == 5'd6 ||
-                        retire_exc_cause_i == 5'd5 || retire_exc_cause_i == 5'd7 ||
+                    if (retire_exc_cause_i == 5'd0 || retire_exc_cause_i == 5'd1 ||
+                        retire_exc_cause_i == 5'd2 || retire_exc_cause_i == 5'd4 ||
+                        retire_exc_cause_i == 5'd5 || retire_exc_cause_i == 5'd6 ||
+                        retire_exc_cause_i == 5'd7 || retire_exc_cause_i == 5'd12 ||
                         retire_exc_cause_i == 5'd13 || retire_exc_cause_i == 5'd15) begin
                         stval_q <= retire_exc_val_i;
-                    end else if (retire_exc_cause_i == 5'd1 || retire_exc_cause_i == 5'd12) begin
-                        stval_q <= retire_exc_pc_i;
                     end else begin
                         stval_q <= 64'd0;
                     end
@@ -924,13 +923,12 @@ module fursoy_s1_csr
                 end else begin
                     mepc_q   <= retire_exc_pc_i;
                     mcause_q <= {1'b0, 58'd0, retire_exc_cause_i};
-                    if (retire_exc_cause_i == 5'd0 || retire_exc_cause_i == 5'd2 ||
-                        retire_exc_cause_i == 5'd4 || retire_exc_cause_i == 5'd6 ||
-                        retire_exc_cause_i == 5'd5 || retire_exc_cause_i == 5'd7 ||
+                    if (retire_exc_cause_i == 5'd0 || retire_exc_cause_i == 5'd1 ||
+                        retire_exc_cause_i == 5'd2 || retire_exc_cause_i == 5'd4 ||
+                        retire_exc_cause_i == 5'd5 || retire_exc_cause_i == 5'd6 ||
+                        retire_exc_cause_i == 5'd7 || retire_exc_cause_i == 5'd12 ||
                         retire_exc_cause_i == 5'd13 || retire_exc_cause_i == 5'd15) begin
                         mtval_q <= retire_exc_val_i;
-                    end else if (retire_exc_cause_i == 5'd1 || retire_exc_cause_i == 5'd12) begin
-                        mtval_q <= retire_exc_pc_i;
                     end else begin
                         mtval_q <= 64'd0;
                     end
@@ -1125,8 +1123,10 @@ module fursoy_s1_csr
 
                                 12'h300: begin // mstatus
                                     mstatus_q <= 63'h0000_000a_0000_0000 |
-                                                 (pending_sys_q.write_val[62:0] & 63'h0000_0000_007e_7faa) |
-                                                 (pending_sys_q.write_val[12:11] == 2'b10 ? 63'h1800 : 63'd0);
+                                                 (pending_sys_q.write_val[62:0] &
+                                                  (pending_sys_q.write_val[12:11] == 2'b10
+                                                      ? 63'h0000_0000_007e_67aa
+                                                      : 63'h0000_0000_007e_7faa));
                                     sys_redirect_valid_o  <= 1'b1;
                                     sys_redirect_target_o <= pending_sys_q.pc_p4;
                                     sys_flush_valid_o     <= 1'b1;
@@ -1139,7 +1139,7 @@ module fursoy_s1_csr
                                 12'h306: mcounteren_q <= pending_sys_q.write_val & 64'h0000_0000_ffff_ffff;
                                 12'h30a: menvcfg_q    <= pending_sys_q.write_val & 64'd1;
                                 12'h340: mscratch_q   <= pending_sys_q.write_val;
-                                12'h341: mepc_q       <= {pending_sys_q.write_val[63:2], 2'b00};
+                                12'h341: mepc_q       <= {pending_sys_q.write_val[63:1], 1'b0};
                                 12'h342: mcause_q     <= pending_sys_q.write_val;
                                 12'h343: mtval_q      <= pending_sys_q.write_val;
                                 12'h344: mip_q        <= (mip_q & ~64'h222) | (pending_sys_q.write_val & 64'h222);
@@ -1163,7 +1163,7 @@ module fursoy_s1_csr
                                 12'h106: scounteren_q <= pending_sys_q.write_val & 64'h0000_0000_ffff_ffff;
                                 12'h10a: senvcfg_q    <= pending_sys_q.write_val & 64'd1;
                                 12'h140: sscratch_q   <= pending_sys_q.write_val;
-                                12'h141: sepc_q       <= {pending_sys_q.write_val[63:2], 2'b00};
+                                12'h141: sepc_q       <= {pending_sys_q.write_val[63:1], 1'b0};
                                 12'h142: scause_q     <= pending_sys_q.write_val;
                                 12'h143: stval_q      <= pending_sys_q.write_val;
                                 12'h144: begin
@@ -1228,9 +1228,9 @@ module fursoy_s1_csr
                     end
                     12'h104: mie_q       <= (mie_q & ~(mideleg_q & 64'h222)) | (test_csr_wdata_i & (mideleg_q & 64'h222));
                     12'h105: stvec_q     <= {test_csr_wdata_i[63:2], (test_csr_wdata_i[1:0] <= 2'b01) ? test_csr_wdata_i[1:0] : 2'b00};
-                    12'h341: mepc_q      <= {test_csr_wdata_i[63:2], 2'b00};
+                    12'h341: mepc_q      <= {test_csr_wdata_i[63:1], 1'b0};
                     12'h342: mcause_q    <= test_csr_wdata_i;
-                    12'h141: sepc_q      <= {test_csr_wdata_i[63:2], 2'b00};
+                    12'h141: sepc_q      <= {test_csr_wdata_i[63:1], 1'b0};
                     12'h142: scause_q    <= test_csr_wdata_i;
                     default: ;
                 endcase

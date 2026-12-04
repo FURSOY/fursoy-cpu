@@ -102,16 +102,19 @@ module fursoy_s1_frontend
     input  logic [63:0]       train_actual_target_i,
     input  branch_type_t      train_br_type_i,
     input  ghr_t              train_ghr_i,
+    input  logic              train_is_rvc_i,
 
     // Architectural Commit History Interface (survives non-branch traps)
     input  logic              commit_valid0_i,
     input  logic [63:0]       commit_pc0_i,
     input  branch_type_t      commit_br_type0_i,
     input  logic              commit_taken0_i,
+    input  logic              commit_is_rvc0_i,
     input  logic              commit_valid1_i,
     input  logic [63:0]       commit_pc1_i,
     input  branch_type_t      commit_br_type1_i,
     input  logic              commit_taken1_i,
+    input  logic              commit_is_rvc1_i,
 
     // -------------------------------------------------------------------------
     // Decoded Micro-ops Handoff to M1 Rename / Dispatch
@@ -275,6 +278,7 @@ module fursoy_s1_frontend
     wire        slot0_pred_taken;
     wire [63:0] slot0_pred_target;
     branch_type_t slot0_br_type;
+    wire [1:0]  slot0_slot_hw;
     ghr_t             slot0_pre_ghr;
     ras_chkpt_id_t    slot0_ras_chkpt;
     tage_csr_bundle_t slot0_csr_chkpt;
@@ -283,16 +287,24 @@ module fursoy_s1_frontend
     wire        slot1_pred_taken;
     wire [63:0] slot1_pred_target;
     branch_type_t slot1_br_type;
+    wire [1:0]  slot1_slot_hw;
     ghr_t             slot1_pre_ghr;
     ras_chkpt_id_t    slot1_ras_chkpt;
     tage_csr_bundle_t slot1_csr_chkpt;
 
-    // Stage F3 Early JAL recovery signals
+    // Stage F3 Early JAL & Phantom/Split-Line Redirect recovery signals
     logic             early_jal_redirect;
     logic [63:0]      early_jal_target;
     ghr_t             early_jal_restore_ghr;
     ras_chkpt_id_t    early_jal_restore_ras;
     tage_csr_bundle_t early_jal_restore_csr;
+
+    logic             f3_phantom_redirect;
+    logic [63:0]      f3_phantom_target;
+    ghr_t             f3_phantom_restore_ghr;
+    ras_chkpt_id_t    f3_phantom_restore_ras;
+    tage_csr_bundle_t f3_phantom_restore_csr;
+    logic             f3_hold_block;
 
     // PTW to ITLB superpage and PTE channels
     wire [1:0]   ptw_to_itlb_rsp_level;
@@ -357,7 +369,8 @@ module fursoy_s1_frontend
 
     // Global redirect notification to kill in-flight waiters and flush stages
     wire any_redirect = trap_valid_i || mem_replay_valid_i || mret_valid_i || recover_valid_i ||
-                        fence_i_redirect_valid || early_jal_redirect || flush_valid_i || sfence_vma_valid_i;
+                        fence_i_redirect_valid || early_jal_redirect || f3_phantom_redirect ||
+                        flush_valid_i || sfence_vma_valid_i;
 
     wire backend_flush = trap_valid_i || mem_replay_valid_i || mret_valid_i || recover_valid_i ||
                          fence_i_redirect_valid || fence_i_frontend_purge || flush_valid_i || sfence_vma_valid_i;
@@ -368,10 +381,8 @@ module fursoy_s1_frontend
     logic [63:0] f0_pc_q;
     logic        f0_valid_q;
 
-    // Sequential next-PC calculation per Section 3.1
-    wire [63:0] seq_next_pc = (f0_pc_q[2] == 1'b0)
-                            ? (f0_pc_q + 64'd8)
-                            : ({f0_pc_q[63:3] + 1'b1, 3'b000});
+    // S3B-M1: Always advance to next 8-byte aligned fetch block (supports PC[2:1] = 0..3)
+    wire [63:0] seq_next_pc = {f0_pc_q[63:3] + 61'd1, 3'b000};
 
     // Exact Priority Hierarchy per Section 11:
     // 1. Reset > 2. Trap > 3. MRET/SRET > 4. Port 0 Mispredict >
@@ -400,6 +411,9 @@ module fursoy_s1_frontend
             next_fetch_valid = 1'b1;
         end else if (early_jal_redirect) begin
             next_fetch_pc    = early_jal_target;
+            next_fetch_valid = 1'b1;
+        end else if (f3_phantom_redirect) begin
+            next_fetch_pc    = f3_phantom_target;
             next_fetch_valid = 1'b1;
         end else if (wfi_sleep_i) begin
             next_fetch_pc    = f0_pc_q;
@@ -562,6 +576,7 @@ module fursoy_s1_frontend
         .slot0_pred_taken_o       (slot0_pred_taken),
         .slot0_pred_target_o      (slot0_pred_target),
         .slot0_br_type_o          (slot0_br_type),
+        .slot0_slot_hw_o          (slot0_slot_hw),
         .slot0_pre_ghr_o          (slot0_pre_ghr),
         .slot0_ras_chkpt_o        (),
         .slot0_ras_id_o           (slot0_ras_chkpt),
@@ -571,16 +586,17 @@ module fursoy_s1_frontend
         .slot1_pred_taken_o       (slot1_pred_taken),
         .slot1_pred_target_o      (slot1_pred_target),
         .slot1_br_type_o          (slot1_br_type),
+        .slot1_slot_hw_o          (slot1_slot_hw),
         .slot1_pre_ghr_o          (slot1_pre_ghr),
         .slot1_ras_chkpt_o        (),
         .slot1_ras_id_o           (slot1_ras_chkpt),
         .slot1_csr_chkpt_o        (slot1_csr_chkpt),
 
-        .early_jal_valid_i        (early_jal_redirect),
-        .early_jal_restore_ghr_i  (early_jal_restore_ghr),
+        .early_jal_valid_i        (early_jal_redirect || f3_phantom_redirect),
+        .early_jal_restore_ghr_i  (early_jal_redirect ? early_jal_restore_ghr : f3_phantom_restore_ghr),
         .early_jal_restore_ras_i    ('0),
-        .early_jal_restore_ras_id_i (early_jal_restore_ras),
-        .early_jal_restore_csr_i  (early_jal_restore_csr),
+        .early_jal_restore_ras_id_i (early_jal_redirect ? early_jal_restore_ras : f3_phantom_restore_ras),
+        .early_jal_restore_csr_i  (early_jal_redirect ? early_jal_restore_csr : f3_phantom_restore_csr),
 
         // Branch Checkpoint Allocation at Rename (from M1 Substrate)
         .chkpt_alloc_valid0_i     (chkpt_alloc_valid0_i),
@@ -619,15 +635,18 @@ module fursoy_s1_frontend
         .train_actual_target_i    (train_actual_target_i),
         .train_br_type_i          (train_br_type_i),
         .train_ghr_i              (train_ghr_i),
+        .train_is_rvc_i           (train_is_rvc_i),
 
         .commit_valid0_i          (commit_valid0_i),
         .commit_pc0_i             (commit_pc0_i),
         .commit_br_type0_i        (commit_br_type0_i),
         .commit_taken0_i          (commit_taken0_i),
+        .commit_is_rvc0_i         (commit_is_rvc0_i),
         .commit_valid1_i          (commit_valid1_i),
         .commit_pc1_i             (commit_pc1_i),
         .commit_br_type1_i        (commit_br_type1_i),
         .commit_taken1_i          (commit_taken1_i),
+        .commit_is_rvc1_i         (commit_is_rvc1_i),
 
         .event_btb_hit_o          (btb_event_hit),
         .event_btb_miss_o         (btb_event_miss),
@@ -641,10 +660,13 @@ module fursoy_s1_frontend
     // =========================================================================
     typedef struct packed {
         logic [63:0]       pc;
+        logic              pred_redirect;
+        logic [1:0]        pred_slot_hw;
         logic              slot0_btb_hit;
         logic              slot0_pred_taken;
         logic [63:0]       slot0_pred_target;
         branch_type_t      slot0_br_type;
+        logic [1:0]        slot0_slot_hw;
         ghr_t              slot0_pre_ghr;
         ras_chkpt_id_t     slot0_ras_chkpt;
         tage_csr_bundle_t  slot0_csr_chkpt;
@@ -652,6 +674,7 @@ module fursoy_s1_frontend
         logic              slot1_pred_taken;
         logic [63:0]       slot1_pred_target;
         branch_type_t      slot1_br_type;
+        logic [1:0]        slot1_slot_hw;
         ghr_t              slot1_pre_ghr;
         ras_chkpt_id_t     slot1_ras_chkpt;
         tage_csr_bundle_t  slot1_csr_chkpt;
@@ -680,8 +703,9 @@ module fursoy_s1_frontend
         end
     end
 
+    wire f3_stall      = stall_downstream || f3_hold_block;
     wire bpu_fifo_push = bpu_pipe_valid_q && (bpu_fifo_count_q < 4'd8);
-    wire bpu_fifo_pop  = f3_valid && !stall_downstream && ((bpu_fifo_count_q != 4'd0) || bpu_fifo_push);
+    wire bpu_fifo_pop  = f3_valid && !f3_stall && ((bpu_fifo_count_q != 4'd0) || bpu_fifo_push);
     wire bpu_cutthrough = (bpu_fifo_count_q == 4'd0) && bpu_fifo_push && bpu_fifo_pop;
 
     bpu_meta_entry_t bpu_push_entry;
@@ -689,10 +713,13 @@ module fursoy_s1_frontend
         bpu_push_entry    = '0;
         bpu_push_entry.pc = bpu_pipe_pc_q;
         if (bpu_pipe_en_q) begin
+            bpu_push_entry.pred_redirect     = bpu_pred_redirect;
+            bpu_push_entry.pred_slot_hw      = slot0_pred_taken ? slot0_slot_hw : slot1_slot_hw;
             bpu_push_entry.slot0_btb_hit     = slot0_btb_hit;
             bpu_push_entry.slot0_pred_taken  = slot0_pred_taken;
             bpu_push_entry.slot0_pred_target = slot0_pred_target;
             bpu_push_entry.slot0_br_type     = slot0_br_type;
+            bpu_push_entry.slot0_slot_hw     = slot0_slot_hw;
             bpu_push_entry.slot0_pre_ghr     = slot0_pre_ghr;
             bpu_push_entry.slot0_ras_chkpt   = slot0_ras_chkpt;
             bpu_push_entry.slot0_csr_chkpt   = slot0_csr_chkpt;
@@ -700,6 +727,7 @@ module fursoy_s1_frontend
             bpu_push_entry.slot1_pred_taken  = slot1_pred_taken;
             bpu_push_entry.slot1_pred_target = slot1_pred_target;
             bpu_push_entry.slot1_br_type     = slot1_br_type;
+            bpu_push_entry.slot1_slot_hw     = slot1_slot_hw;
             bpu_push_entry.slot1_pre_ghr     = slot1_pre_ghr;
             bpu_push_entry.slot1_ras_chkpt   = slot1_ras_chkpt;
             bpu_push_entry.slot1_csr_chkpt   = slot1_csr_chkpt;
@@ -738,7 +766,7 @@ module fursoy_s1_frontend
 
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i) begin
-        if (!rst_i && frontend_en_i && f3_valid && !stall_downstream && !backend_flush) begin
+        if (!rst_i && frontend_en_i && f3_valid && !f3_stall && !backend_flush) begin
             if (((bpu_fifo_count_q == 4'd0) && !bpu_fifo_push) || (f3_bpu_meta.pc != f3_pc)) begin
                 $fatal(1, "[FRONTEND ASSERTION FAILED] BPU FIFO PC mismatch: count=%0d push=%0d meta_pc=0x%h f3_pc=0x%h",
                        bpu_fifo_count_q, bpu_fifo_push, f3_bpu_meta.pc, f3_pc);
@@ -776,7 +804,7 @@ module fursoy_s1_frontend
         .f1_req_access_fault_i    (itlb_rsp_access_fault),
         .l1i_ready_o              (l1i_ready),
 
-        .stall_f3_i               (stall_downstream),
+        .stall_f3_i               (f3_stall),
         .redirect_flush_i         (any_redirect || fence_i_frontend_purge),
         .l1i_inval_all_i          (fence_i_l1i_inval),
         .l1i_inval_line_valid_i   (l1i_inval_line_valid_i),
@@ -818,122 +846,438 @@ module fursoy_s1_frontend
     );
 
     // =========================================================================
-    // 4. Stage F3: Alignment & Gated Early JAL Check — Section 3.3 & 13
+    // 4. Stage F3: RV64C 16-Bit Parcel Aligner, Cross-Line Reassembly & Early JAL
     // =========================================================================
-    wire [31:0] inst_slot0 = f3_data[31:0];
-    wire [31:0] inst_slot1 = f3_data[63:32];
+    typedef struct packed {
+        logic             valid;
+        logic [63:0]      start_pc;
+        logic [60:0]      next_blk;
+        logic [15:0]      low16;
+        ghr_t             pre_ghr;
+        ras_chkpt_id_t    ras_chkpt;
+        tage_csr_bundle_t csr_chkpt;
+    } split_hold_t;
 
-    wire [63:0] pc_slot0 = {f3_pc[63:3], 3'b000};
-    wire [63:0] pc_slot1 = {f3_pc[63:3], 3'b100};
+    logic        f3_step_active_q;
+    logic [1:0]  f3_step_hw_q;
+    logic        f3_skip_hw0_q;
+    logic [60:0] f3_skip_expected_blk_q;
+    split_hold_t split_hold_q;
 
-    // Odd-slot start masking per Section 4:
-    // If fetch began at upper half (f3_pc[2] == 1), Slot 0 is masked!
-    wire slot0_eligible = f3_valid && (f3_pc[2] == 1'b0);
-    wire slot1_eligible = f3_valid;
+    // 5 halfwords of current 8B block + next 16b parcel within same 64B line
+    wire [15:0] f3_hw [5];
+    assign f3_hw[0] = f3_data_128[15:0];
+    assign f3_hw[1] = f3_data_128[31:16];
+    assign f3_hw[2] = f3_data_128[47:32];
+    assign f3_hw[3] = f3_data_128[63:48];
+    assign f3_hw[4] = f3_data_128[79:64];
 
-    // JAL target computation for Slot 0 and Slot 1
-    wire [63:0] jal_imm0 = {{43{inst_slot0[31]}}, inst_slot0[31], inst_slot0[19:12], inst_slot0[20], inst_slot0[30:21], 1'b0};
-    wire [63:0] jal_imm1 = {{43{inst_slot1[31]}}, inst_slot1[31], inst_slot1[19:12], inst_slot1[20], inst_slot1[30:21], 1'b0};
+    wire f3_at_line_end = (f3_pc[5:3] == 3'd7);
+    wire [63:0] f3_seq_blk_pc = {f3_pc[63:3] + 61'd1, 3'b000};
 
-    wire is_jal0 = slot0_eligible && !f3_exception_valid && (inst_slot0[6:0] == 7'b1101111);
-    wire is_jal1 = slot1_eligible && !f3_exception_valid && (inst_slot1[6:0] == 7'b1101111);
+    wire f3_use_skip_hw0 = !f3_step_active_q && f3_skip_hw0_q &&
+                           (f3_pc[63:3] == f3_skip_expected_blk_q) && (f3_pc[2:1] == 2'd0);
+    wire [1:0] f3_cur_hw = f3_step_active_q ? f3_step_hw_q :
+                           f3_use_skip_hw0  ? 2'd1 :
+                                              f3_pc[2:1];
 
-    wire is_branch0 = slot0_eligible && !f3_exception_valid && (inst_slot0[6:0] == 7'b1100011);
-    wire is_branch1 = slot1_eligible && !f3_exception_valid && (inst_slot1[6:0] == 7'b1100011);
-    wire is_jalr0   = slot0_eligible && !f3_exception_valid && (inst_slot0[6:0] == 7'b1100111);
-    wire is_jalr1   = slot1_eligible && !f3_exception_valid && (inst_slot1[6:0] == 7'b1100111);
+    function automatic logic rvc_is_branch(input logic [15:0] i16);
+        return (i16[1:0] == 2'b01) && (i16[15:14] == 2'b11); // C.BEQZ, C.BNEZ
+    endfunction
 
-    wire slot0_taken_branch   = is_branch0 && f3_bpu_meta.slot0_pred_taken;
-    wire slot0_taken_transfer = slot0_taken_branch || is_jal0 || is_jalr0;
+    function automatic logic rvc_is_jal(input logic [15:0] i16);
+        return (i16[1:0] == 2'b01) && (i16[15:13] == 3'b101); // C.J (RV64 has no C.JAL)
+    endfunction
 
-    wire [63:0] computed_jal_target0 = pc_slot0 + jal_imm0;
-    wire [63:0] computed_jal_target1 = pc_slot1 + jal_imm1;
+    function automatic logic rvc_is_jalr(input logic [15:0] i16);
+        return (i16[1:0] == 2'b10) && (i16[15:13] == 3'b100) &&
+               (i16[6:2] == 5'd0) && (i16[11:7] != 5'd0); // C.JR, C.JALR
+    endfunction
 
-    // Gated Early JAL Redirect (Section 3.3):
-    // early_jal_redirect = decoded_jal && !already_correctly_predicted
-    wire jal0_correctly_predicted = f3_bpu_meta.slot0_btb_hit && f3_bpu_meta.slot0_pred_taken && (f3_bpu_meta.slot0_pred_target == computed_jal_target0);
-    wire jal1_correctly_predicted = f3_bpu_meta.slot1_btb_hit && f3_bpu_meta.slot1_pred_taken && (f3_bpu_meta.slot1_pred_target == computed_jal_target1);
-
-    wire jal0_needs_redirect = is_jal0 && !jal0_correctly_predicted;
-    wire jal1_needs_redirect = is_jal1 && !jal1_correctly_predicted;
+    function automatic logic [63:0] calc_jal_imm(input logic [31:0] inst, input logic is_rvc);
+        if (is_rvc) begin
+            return {{52{inst[12]}}, inst[12], inst[8], inst[10:9], inst[6], inst[7],
+                    inst[2], inst[11], inst[5:3], 1'b0};
+        end else begin
+            return {{43{inst[31]}}, inst[31], inst[19:12], inst[20], inst[30:21], 1'b0};
+        end
+    endfunction
 
     function automatic branch_type_t classify_br(
         input logic [31:0] inst,
-        input logic is_branch,
-        input logic is_jal,
-        input logic is_jalr
+        input logic        is_rvc,
+        input logic        is_branch,
+        input logic        is_jal,
+        input logic        is_jalr
     );
-        return classify_branch(inst, is_branch, is_jal, is_jalr);
+        if (!is_rvc) begin
+            return classify_branch(inst, is_branch, is_jal, is_jalr);
+        end else if (is_jal) begin
+            return BR_TYPE_JAL; // C.J has rd=x0
+        end else if (is_jalr) begin
+            if (inst[12] == 1'b0) begin
+                // C.JR: rd=x0, rs1=inst[11:7]
+                return ((inst[11:7] == 5'd1) || (inst[11:7] == 5'd5)) ? BR_TYPE_RET : BR_TYPE_IND;
+            end else begin
+                // C.JALR: rd=x1, rs1=inst[11:7]
+                return (inst[11:7] == 5'd5) ? BR_TYPE_CORO : BR_TYPE_CALL;
+            end
+        end else begin
+            return BR_TYPE_COND;
+        end
     endfunction
 
-    always_comb begin
-        early_jal_redirect    = 1'b0;
-        early_jal_target      = 64'd0;
-        early_jal_restore_ghr = f3_bpu_meta.slot0_pre_ghr;
-        early_jal_restore_ras = f3_bpu_meta.slot0_ras_chkpt;
-        early_jal_restore_csr = f3_bpu_meta.slot0_csr_chkpt;
+    // Extracted instruction 0 & 1 combinational results
+    fetch_queue_entry_t fq_entry0;
+    fetch_queue_entry_t fq_entry1;
+    logic        f3_arm_split_hold;
+    logic        f3_set_skip_hw0;
+    logic [1:0]  f3_next_step_hw;
 
-        if (jal0_needs_redirect && !stall_downstream) begin
-            early_jal_redirect    = 1'b1;
-            early_jal_target      = computed_jal_target0;
-            early_jal_restore_ghr = f3_bpu_meta.slot0_pre_ghr;
-            early_jal_restore_ras = f3_bpu_meta.slot0_ras_chkpt;
-            early_jal_restore_csr = f3_bpu_meta.slot0_csr_chkpt;
-        end else if (jal1_needs_redirect && !slot0_taken_transfer && !stall_downstream) begin
-            early_jal_redirect    = 1'b1;
-            early_jal_target      = computed_jal_target1;
-            early_jal_restore_ghr = f3_bpu_meta.slot1_pre_ghr;
-            early_jal_restore_ras = f3_bpu_meta.slot1_ras_chkpt;
-            early_jal_restore_csr = f3_bpu_meta.slot1_csr_chkpt;
+    // Pre-stall redirect candidates (split from stall_downstream to avoid UNOPTFLAT)
+    logic             f3_ej_cand_valid;
+    logic [63:0]      f3_ej_cand_target;
+    ghr_t             f3_ej_cand_ghr;
+    ras_chkpt_id_t    f3_ej_cand_ras;
+    tage_csr_bundle_t f3_ej_cand_csr;
+    logic             f3_ph_cand_valid;
+
+    always_comb begin : blk_f3_align
+        logic        i0_valid, i1_valid;
+        logic [63:0] i0_pc, i1_pc;
+        logic [31:0] i0_inst, i1_inst;
+        logic        i0_is_rvc, i1_is_rvc;
+        logic [1:0]  i0_hw, i1_hw;
+        logic        i0_from_split;
+        logic        i0_is_br, i0_is_jal, i0_is_jalr, i0_is_ctrl;
+        logic        i1_is_br, i1_is_jal, i1_is_jalr, i1_is_ctrl;
+        logic        i0_match_s0, i0_match_s1, i0_bpu_hit;
+        logic        i1_match_s0, i1_match_s1, i1_bpu_hit;
+        logic        i0_pred_taken, i1_pred_taken;
+        logic [63:0] i0_pred_target, i1_pred_target;
+        branch_type_t i0_br_type, i1_br_type;
+        ghr_t             i0_pre_ghr, i1_pre_ghr;
+        ras_chkpt_id_t    i0_ras_chkpt, i1_ras_chkpt;
+        tage_csr_bundle_t i0_csr_chkpt, i1_csr_chkpt;
+        logic [63:0] i0_jal_tgt, i1_jal_tgt;
+        logic        i0_jal_ok, i1_jal_ok;
+        logic        i0_jal_redir, i1_jal_redir;
+        logic        i0_taken_xfer, i1_taken_xfer;
+        logic [15:0] p0_lo, p0_hi, p1_lo, p1_hi;
+        logic        p0_is_32, p1_is_32;
+        logic        p0_cross, p1_cross;
+        logic [2:0]  hw_after_0, hw_after_1;
+        logic [1:0]  hw1;
+
+        fq_entry0          = '0;
+        fq_entry1          = '0;
+        f3_hold_block      = 1'b0;
+        f3_next_step_hw    = 2'd0;
+        f3_arm_split_hold  = 1'b0;
+        f3_set_skip_hw0    = 1'b0;
+
+        f3_ej_cand_valid   = 1'b0;
+        f3_ej_cand_target  = 64'd0;
+        f3_ej_cand_ghr     = f3_bpu_meta.slot0_pre_ghr;
+        f3_ej_cand_ras     = f3_bpu_meta.slot0_ras_chkpt;
+        f3_ej_cand_csr     = f3_bpu_meta.slot0_csr_chkpt;
+        f3_ph_cand_valid   = 1'b0;
+
+        i0_valid      = 1'b0; i1_valid      = 1'b0;
+        i0_pc         = 64'd0; i1_pc        = 64'd0;
+        i0_inst       = 32'd0; i1_inst      = 32'd0;
+        i0_is_rvc     = 1'b0; i1_is_rvc     = 1'b0;
+        i0_hw         = 2'd0; i1_hw         = 2'd0;
+        i0_from_split = 1'b0;
+        i0_is_br = 1'b0; i0_is_jal = 1'b0; i0_is_jalr = 1'b0; i0_is_ctrl = 1'b0;
+        i1_is_br = 1'b0; i1_is_jal = 1'b0; i1_is_jalr = 1'b0; i1_is_ctrl = 1'b0;
+        i0_match_s0 = 1'b0; i0_match_s1 = 1'b0; i0_bpu_hit = 1'b0;
+        i1_match_s0 = 1'b0; i1_match_s1 = 1'b0; i1_bpu_hit = 1'b0;
+        i0_pred_taken = 1'b0; i1_pred_taken = 1'b0;
+        i0_pred_target = 64'd0; i1_pred_target = 64'd0;
+        i0_br_type = BR_TYPE_COND; i1_br_type = BR_TYPE_COND;
+        i0_pre_ghr = f3_bpu_meta.slot0_pre_ghr; i1_pre_ghr = f3_bpu_meta.slot1_pre_ghr;
+        i0_ras_chkpt = f3_bpu_meta.slot0_ras_chkpt; i1_ras_chkpt = f3_bpu_meta.slot1_ras_chkpt;
+        i0_csr_chkpt = f3_bpu_meta.slot0_csr_chkpt; i1_csr_chkpt = f3_bpu_meta.slot1_csr_chkpt;
+        i0_jal_tgt = 64'd0; i1_jal_tgt = 64'd0;
+        i0_jal_ok = 1'b0; i1_jal_ok = 1'b0;
+        i0_jal_redir = 1'b0; i1_jal_redir = 1'b0;
+        i0_taken_xfer = 1'b0; i1_taken_xfer = 1'b0;
+        p0_lo = 16'd0; p0_hi = 16'd0; p1_lo = 16'd0; p1_hi = 16'd0;
+        p0_is_32 = 1'b0; p1_is_32 = 1'b0;
+        p0_cross = 1'b0; p1_cross = 1'b0;
+        hw_after_0 = 3'd0; hw_after_1 = 3'd0; hw1 = 2'd0;
+
+        if (f3_valid) begin
+            if (f3_exception_valid) begin
+                // Case 1: Fetch exception (ITLB Page Fault / Access Fault)
+                // If split_hold_q is active, attribute epc = start_pc (PC) and fault_addr = f3_fault_addr (PC + 2).
+                fq_entry0.valid           = 1'b1;
+                fq_entry0.pc              = split_hold_q.valid ? split_hold_q.start_pc : f3_pc;
+                fq_entry0.inst            = split_hold_q.valid ? {16'd0, split_hold_q.low16} : 32'd0;
+                fq_entry0.is_rvc          = 1'b0;
+                fq_entry0.exception_valid = 1'b1;
+                fq_entry0.exception_cause = f3_exception_cause;
+                fq_entry0.fault_addr      = f3_fault_addr;
+            end else if (split_hold_q.valid) begin
+                // Case 2: Complete 32-bit cross-64B-line instruction (emitted solo; hold block for hw=1..3 next cycle)
+                i0_valid      = 1'b1;
+                i0_from_split = 1'b1;
+                i0_pc         = split_hold_q.start_pc;
+                i0_inst       = {f3_hw[0], split_hold_q.low16};
+                i0_is_rvc     = 1'b0;
+                i0_hw         = 2'd3;
+
+                i0_is_br   = (i0_inst[6:0] == 7'b1100011);
+                i0_is_jal  = (i0_inst[6:0] == 7'b1101111);
+                i0_is_jalr = (i0_inst[6:0] == 7'b1100111);
+                i0_is_ctrl = i0_is_br || i0_is_jal || i0_is_jalr;
+
+                i0_pred_taken  = 1'b0;
+                i0_pred_target = 64'd0;
+                i0_br_type     = classify_br(i0_inst, 1'b0, i0_is_br, i0_is_jal, i0_is_jalr);
+                i0_pre_ghr     = split_hold_q.pre_ghr;
+                i0_ras_chkpt   = split_hold_q.ras_chkpt;
+                i0_csr_chkpt   = split_hold_q.csr_chkpt;
+                i0_jal_tgt     = i0_pc + calc_jal_imm(i0_inst, 1'b0);
+                i0_jal_redir   = i0_is_jal;
+                i0_taken_xfer  = i0_is_jal || i0_is_jalr;
+
+                if (i0_jal_redir) begin
+                    f3_ej_cand_valid  = 1'b1;
+                    f3_ej_cand_target = i0_jal_tgt;
+                    f3_ej_cand_ghr    = i0_pre_ghr;
+                    f3_ej_cand_ras    = i0_ras_chkpt;
+                    f3_ej_cand_csr    = i0_csr_chkpt;
+                end
+
+                // If not a taken transfer, hold current block so hw=1..3 execute next cycle
+                if (!i0_taken_xfer) begin
+                    f3_hold_block   = 1'b1;
+                    f3_next_step_hw = 2'd1;
+                end
+
+                fq_entry0.valid          = 1'b1;
+                fq_entry0.pc             = i0_pc;
+                fq_entry0.inst           = i0_inst;
+                fq_entry0.is_rvc         = 1'b0;
+                fq_entry0.pred_taken     = 1'b0;
+                fq_entry0.pred_target    = 64'd0;
+                fq_entry0.is_branch      = i0_is_br;
+                fq_entry0.is_jal         = i0_is_jal;
+                fq_entry0.is_jalr        = i0_is_jalr;
+                fq_entry0.br_type        = i0_br_type;
+                fq_entry0.pre_branch_ghr = i0_pre_ghr;
+                fq_entry0.ras_chkpt      = i0_ras_chkpt;
+                fq_entry0.csr_chkpt      = i0_csr_chkpt;
+            end else begin
+                // Case 3: Normal 2-wide halfword extraction from f3_data_128
+                i0_hw    = f3_cur_hw;
+                p0_lo    = f3_hw[{1'b0, i0_hw}];
+                p0_hi    = f3_hw[{1'b0, i0_hw} + 3'd1];
+                p0_is_32 = (p0_lo[1:0] == 2'b11);
+                p0_cross = p0_is_32 && (i0_hw == 2'd3) && f3_at_line_end;
+
+                if (p0_cross) begin
+                    f3_arm_split_hold = 1'b1;
+                end else begin
+                    i0_valid  = 1'b1;
+                    i0_pc     = {f3_pc[63:3], i0_hw, 1'b0};
+                    i0_is_rvc = !p0_is_32;
+                    i0_inst   = p0_is_32 ? {p0_hi, p0_lo} : {16'd0, p0_lo};
+
+                    i0_is_br   = p0_is_32 ? (i0_inst[6:0] == 7'b1100011) : rvc_is_branch(p0_lo);
+                    i0_is_jal  = p0_is_32 ? (i0_inst[6:0] == 7'b1101111) : rvc_is_jal(p0_lo);
+                    i0_is_jalr = p0_is_32 ? (i0_inst[6:0] == 7'b1100111) : rvc_is_jalr(p0_lo);
+                    i0_is_ctrl = i0_is_br || i0_is_jal || i0_is_jalr;
+
+                    i0_match_s0 = !i0_hw[1] && f3_bpu_meta.slot0_btb_hit && (f3_bpu_meta.slot0_slot_hw == i0_hw);
+                    i0_match_s1 =  i0_hw[1] && f3_bpu_meta.slot1_btb_hit && (f3_bpu_meta.slot1_slot_hw == i0_hw);
+                    i0_bpu_hit  = i0_match_s0 || i0_match_s1;
+
+                    i0_pred_taken  = i0_is_ctrl ? (i0_match_s0 ? f3_bpu_meta.slot0_pred_taken  : i0_match_s1 ? f3_bpu_meta.slot1_pred_taken  : 1'b0)  : 1'b0;
+                    i0_pred_target = i0_is_ctrl ? (i0_match_s0 ? f3_bpu_meta.slot0_pred_target : i0_match_s1 ? f3_bpu_meta.slot1_pred_target : 64'd0) : 64'd0;
+                    i0_br_type     = i0_bpu_hit ? (i0_match_s0 ? f3_bpu_meta.slot0_br_type : f3_bpu_meta.slot1_br_type)
+                                                : classify_br(i0_inst, i0_is_rvc, i0_is_br, i0_is_jal, i0_is_jalr);
+                    i0_pre_ghr     = i0_hw[1] ? f3_bpu_meta.slot1_pre_ghr   : f3_bpu_meta.slot0_pre_ghr;
+                    i0_ras_chkpt   = i0_hw[1] ? f3_bpu_meta.slot1_ras_chkpt : f3_bpu_meta.slot0_ras_chkpt;
+                    i0_csr_chkpt   = i0_hw[1] ? f3_bpu_meta.slot1_csr_chkpt : f3_bpu_meta.slot0_csr_chkpt;
+
+                    i0_jal_tgt     = i0_pc + calc_jal_imm(i0_inst, i0_is_rvc);
+                    i0_jal_ok      = i0_bpu_hit && i0_pred_taken && (i0_pred_target == i0_jal_tgt);
+                    i0_jal_redir   = i0_is_jal && !i0_jal_ok;
+                    i0_taken_xfer  = (i0_is_br && i0_pred_taken) || i0_is_jal || i0_is_jalr;
+
+                    hw_after_0 = {1'b0, i0_hw} + (p0_is_32 ? 3'd2 : 3'd1);
+
+                    if (!i0_taken_xfer) begin
+                        if (hw_after_0 < 3'd4) begin
+                            hw1      = hw_after_0[1:0];
+                            i1_hw    = hw1;
+                            p1_lo    = f3_hw[{1'b0, hw1}];
+                            p1_hi    = f3_hw[{1'b0, hw1} + 3'd1];
+                            p1_is_32 = (p1_lo[1:0] == 2'b11);
+                            p1_cross = p1_is_32 && (hw1 == 2'd3) && f3_at_line_end;
+
+                            if (p1_cross) begin
+                                f3_arm_split_hold = 1'b1;
+                            end else begin
+                                i1_valid  = 1'b1;
+                                i1_pc     = {f3_pc[63:3], hw1, 1'b0};
+                                i1_is_rvc = !p1_is_32;
+                                i1_inst   = p1_is_32 ? {p1_hi, p1_lo} : {16'd0, p1_lo};
+
+                                i1_is_br   = p1_is_32 ? (i1_inst[6:0] == 7'b1100011) : rvc_is_branch(p1_lo);
+                                i1_is_jal  = p1_is_32 ? (i1_inst[6:0] == 7'b1101111) : rvc_is_jal(p1_lo);
+                                i1_is_jalr = p1_is_32 ? (i1_inst[6:0] == 7'b1100111) : rvc_is_jalr(p1_lo);
+                                i1_is_ctrl = i1_is_br || i1_is_jal || i1_is_jalr;
+
+                                i1_match_s0 = !i1_hw[1] && f3_bpu_meta.slot0_btb_hit && (f3_bpu_meta.slot0_slot_hw == i1_hw);
+                                i1_match_s1 =  i1_hw[1] && f3_bpu_meta.slot1_btb_hit && (f3_bpu_meta.slot1_slot_hw == i1_hw);
+                                i1_bpu_hit  = i1_match_s0 || i1_match_s1;
+
+                                i1_pred_taken  = i1_is_ctrl ? (i1_match_s0 ? f3_bpu_meta.slot0_pred_taken  : i1_match_s1 ? f3_bpu_meta.slot1_pred_taken  : 1'b0)  : 1'b0;
+                                i1_pred_target = i1_is_ctrl ? (i1_match_s0 ? f3_bpu_meta.slot0_pred_target : i1_match_s1 ? f3_bpu_meta.slot1_pred_target : 64'd0) : 64'd0;
+                                i1_br_type     = i1_bpu_hit ? (i1_match_s0 ? f3_bpu_meta.slot0_br_type : f3_bpu_meta.slot1_br_type)
+                                                            : classify_br(i1_inst, i1_is_rvc, i1_is_br, i1_is_jal, i1_is_jalr);
+                                i1_pre_ghr     = i1_hw[1] ? f3_bpu_meta.slot1_pre_ghr   : f3_bpu_meta.slot0_pre_ghr;
+                                i1_ras_chkpt   = i1_hw[1] ? f3_bpu_meta.slot1_ras_chkpt : f3_bpu_meta.slot0_ras_chkpt;
+                                i1_csr_chkpt   = i1_hw[1] ? f3_bpu_meta.slot1_csr_chkpt : f3_bpu_meta.slot0_csr_chkpt;
+
+                                i1_jal_tgt     = i1_pc + calc_jal_imm(i1_inst, i1_is_rvc);
+                                i1_jal_ok      = i1_bpu_hit && i1_pred_taken && (i1_pred_target == i1_jal_tgt);
+                                i1_jal_redir   = i1_is_jal && !i1_jal_ok;
+                                i1_taken_xfer  = (i1_is_br && i1_pred_taken) || i1_is_jal || i1_is_jalr;
+
+                                hw_after_1 = {1'b0, hw1} + (p1_is_32 ? 3'd2 : 3'd1);
+                                if (!i1_taken_xfer) begin
+                                    if (hw_after_1 < 3'd4) begin
+                                        f3_hold_block   = 1'b1;
+                                        f3_next_step_hw = hw_after_1[1:0];
+                                    end else if (hw_after_1 == 3'd5) begin
+                                        f3_set_skip_hw0 = 1'b1;
+                                    end
+                                end
+                            end
+                        end else if (hw_after_0 == 3'd5) begin
+                            f3_set_skip_hw0 = 1'b1;
+                        end
+                    end
+                end
+
+                // Early JAL / C.J redirect candidate
+                if (i0_jal_redir) begin
+                    f3_ej_cand_valid  = 1'b1;
+                    f3_ej_cand_target = i0_jal_tgt;
+                    f3_ej_cand_ghr    = i0_pre_ghr;
+                    f3_ej_cand_ras    = i0_ras_chkpt;
+                    f3_ej_cand_csr    = i0_csr_chkpt;
+                end else if (i1_jal_redir && !i0_taken_xfer) begin
+                    f3_ej_cand_valid  = 1'b1;
+                    f3_ej_cand_target = i1_jal_tgt;
+                    f3_ej_cand_ghr    = i1_pre_ghr;
+                    f3_ej_cand_ras    = i1_ras_chkpt;
+                    f3_ej_cand_csr    = i1_csr_chkpt;
+                end
+
+                // Phantom or cross-64B-line BPU redirect candidate
+                if (!f3_hold_block && !f3_ej_cand_valid &&
+                    f3_bpu_meta.pred_redirect && !i0_taken_xfer && !i1_taken_xfer) begin
+                    f3_ph_cand_valid = 1'b1;
+                end
+
+                fq_entry0.valid          = i0_valid;
+                fq_entry0.pc             = i0_pc;
+                fq_entry0.inst           = i0_inst;
+                fq_entry0.is_rvc         = i0_is_rvc;
+                fq_entry0.pred_taken     = i0_pred_taken;
+                fq_entry0.pred_target    = i0_pred_target;
+                fq_entry0.is_branch      = i0_is_br;
+                fq_entry0.is_jal         = i0_is_jal;
+                fq_entry0.is_jalr        = i0_is_jalr;
+                fq_entry0.br_type        = i0_br_type;
+                fq_entry0.pre_branch_ghr = i0_pre_ghr;
+                fq_entry0.ras_chkpt      = i0_ras_chkpt;
+                fq_entry0.csr_chkpt      = i0_csr_chkpt;
+
+                fq_entry1.valid          = i1_valid;
+                fq_entry1.pc             = i1_pc;
+                fq_entry1.inst           = i1_inst;
+                fq_entry1.is_rvc         = i1_is_rvc;
+                fq_entry1.pred_taken     = i1_pred_taken;
+                fq_entry1.pred_target    = i1_pred_target;
+                fq_entry1.is_branch      = i1_is_br;
+                fq_entry1.is_jal         = i1_is_jal;
+                fq_entry1.is_jalr        = i1_is_jalr;
+                fq_entry1.br_type        = i1_br_type;
+                fq_entry1.pre_branch_ghr = i1_pre_ghr;
+                fq_entry1.ras_chkpt      = i1_ras_chkpt;
+                fq_entry1.csr_chkpt      = i1_csr_chkpt;
+            end
         end
     end
 
-    // Accurate branch type derivation
-    wire branch_type_t eff_br_type0 = f3_bpu_meta.slot0_btb_hit ? f3_bpu_meta.slot0_br_type :
-                                      classify_br(inst_slot0, is_branch0, is_jal0, is_jalr0);
-    wire branch_type_t eff_br_type1 = f3_bpu_meta.slot1_btb_hit ? f3_bpu_meta.slot1_br_type :
-                                      classify_br(inst_slot1, is_branch1, is_jal1, is_jalr1);
+    // Stall-gated Early JAL and Phantom/Split-Line Redirects (separate cone -> zero UNOPTFLAT)
+    assign early_jal_redirect     = f3_ej_cand_valid && !stall_downstream;
+    assign early_jal_target       = f3_ej_cand_target;
+    assign early_jal_restore_ghr  = f3_ej_cand_ghr;
+    assign early_jal_restore_ras  = f3_ej_cand_ras;
+    assign early_jal_restore_csr  = f3_ej_cand_csr;
 
-    // Packaging into Fetch Queue Entries
-    fetch_queue_entry_t fq_entry0;
-    fetch_queue_entry_t fq_entry1;
+    assign f3_phantom_redirect    = f3_ph_cand_valid && !stall_downstream;
+    assign f3_phantom_target      = f3_seq_blk_pc;
+    assign f3_phantom_restore_ghr = f3_bpu_meta.pred_slot_hw[1] ? f3_bpu_meta.slot1_pre_ghr   : f3_bpu_meta.slot0_pre_ghr;
+    assign f3_phantom_restore_ras = f3_bpu_meta.pred_slot_hw[1] ? f3_bpu_meta.slot1_ras_chkpt : f3_bpu_meta.slot0_ras_chkpt;
+    assign f3_phantom_restore_csr = f3_bpu_meta.pred_slot_hw[1] ? f3_bpu_meta.slot1_csr_chkpt : f3_bpu_meta.slot0_csr_chkpt;
 
-    always_comb begin
-        fq_entry0 = '0;
-        fq_entry0.valid           = slot0_eligible;
-        fq_entry0.pc              = pc_slot0;
-        fq_entry0.inst            = inst_slot0;
-        fq_entry0.exception_valid = f3_exception_valid && slot0_eligible;
-        fq_entry0.exception_cause = f3_exception_cause;
-        fq_entry0.fault_addr      = f3_fault_addr;
-        fq_entry0.pred_taken      = (is_branch0 || is_jal0 || is_jalr0) ? f3_bpu_meta.slot0_pred_taken : 1'b0;
-        fq_entry0.pred_target     = (is_branch0 || is_jal0 || is_jalr0) ? f3_bpu_meta.slot0_pred_target : 64'd0;
-        fq_entry0.is_branch       = is_branch0;
-        fq_entry0.is_jal          = is_jal0;
-        fq_entry0.is_jalr         = is_jalr0;
-        fq_entry0.br_type         = eff_br_type0;
-        fq_entry0.pre_branch_ghr  = f3_bpu_meta.slot0_pre_ghr;
-        fq_entry0.ras_chkpt       = f3_bpu_meta.slot0_ras_chkpt;
-        fq_entry0.csr_chkpt       = f3_bpu_meta.slot0_csr_chkpt;
+    // Stage F3 parcel stepper, intra-line hw0 skip, and cross-line split_hold registers
+    always_ff @(posedge clk_i) begin
+        if (rst_i || !frontend_en_i || any_redirect || fence_i_frontend_purge) begin
+            f3_step_active_q <= 1'b0;
+            f3_step_hw_q     <= 2'd0;
+        end else if (f3_valid && !stall_downstream) begin
+            if (f3_hold_block) begin
+                f3_step_active_q <= 1'b1;
+                f3_step_hw_q     <= f3_next_step_hw;
+            end else begin
+                f3_step_active_q <= 1'b0;
+                f3_step_hw_q     <= 2'd0;
+            end
+        end
 
-        fq_entry1 = '0;
-        // If Slot 0 is predicted taken branch or is a JAL/JALR, Slot 1 must not be enqueued!
-        fq_entry1.valid           = slot1_eligible && !(slot0_eligible && slot0_taken_transfer);
-        fq_entry1.pc              = pc_slot1;
-        fq_entry1.inst            = inst_slot1;
-        fq_entry1.exception_valid = f3_exception_valid && slot1_eligible && !(slot0_eligible && slot0_taken_transfer);
-        fq_entry1.exception_cause = f3_exception_cause;
-        fq_entry1.fault_addr      = f3_fault_addr;
-        fq_entry1.pred_taken      = (is_branch1 || is_jal1 || is_jalr1) ? f3_bpu_meta.slot1_pred_taken : 1'b0;
-        fq_entry1.pred_target     = (is_branch1 || is_jal1 || is_jalr1) ? f3_bpu_meta.slot1_pred_target : 64'd0;
-        fq_entry1.is_branch       = is_branch1;
-        fq_entry1.is_jal          = is_jal1;
-        fq_entry1.is_jalr         = is_jalr1;
-        fq_entry1.br_type         = eff_br_type1;
-        fq_entry1.pre_branch_ghr  = f3_bpu_meta.slot1_pre_ghr;
-        fq_entry1.ras_chkpt       = f3_bpu_meta.slot1_ras_chkpt;
-        fq_entry1.csr_chkpt       = f3_bpu_meta.slot1_csr_chkpt;
+        if (rst_i || !frontend_en_i || backend_flush || early_jal_redirect) begin
+            f3_skip_hw0_q          <= 1'b0;
+            f3_skip_expected_blk_q <= 61'd0;
+            split_hold_q           <= '0;
+        end else if (f3_valid && !stall_downstream) begin
+            if (!f3_hold_block) begin
+                f3_skip_hw0_q          <= f3_set_skip_hw0;
+                f3_skip_expected_blk_q <= f3_pc[63:3] + 61'd1;
+            end
+            if (f3_arm_split_hold) begin
+                split_hold_q.valid     <= 1'b1;
+                split_hold_q.start_pc  <= {f3_pc[63:3], 3'b110};
+                split_hold_q.next_blk  <= f3_pc[63:3] + 61'd1;
+                split_hold_q.low16     <= f3_hw[3];
+                split_hold_q.pre_ghr   <= f3_bpu_meta.slot1_pre_ghr;
+                split_hold_q.ras_chkpt <= f3_bpu_meta.slot1_ras_chkpt;
+                split_hold_q.csr_chkpt <= f3_bpu_meta.slot1_csr_chkpt;
+            end else if (split_hold_q.valid) begin
+                split_hold_q.valid <= 1'b0;
+            end
+        end
     end
+
+`ifndef SYNTHESIS
+    always_ff @(posedge clk_i) begin
+        if (!rst_i && frontend_en_i && f3_valid && split_hold_q.valid && !backend_flush) begin
+            if (f3_pc != (split_hold_q.start_pc + 64'd2)) begin
+                $fatal(1, "[FRONTEND ASSERTION FAILED] split_hold_q next-line PC mismatch: start_pc=0x%h expected=0x%h got=0x%h",
+                       split_hold_q.start_pc, split_hold_q.start_pc + 64'd2, f3_pc);
+            end
+        end
+    end
+`endif
 
     // =========================================================================
     // 5. Stage F4: Decoupled Fetch Queue FIFO (16 Entries)
