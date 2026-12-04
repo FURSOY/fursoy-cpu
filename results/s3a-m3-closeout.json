@@ -2,8 +2,8 @@
   "schema_version": "s3a-m3-closeout-v1",
   "milestone": "S3A-M3b",
   "status": "PASS",
-  "generated_utc": "2026-12-03T00:49:35Z",
-  "git_head": "6ae37b2c2c7a1a35643c8e9a9a1c4f5bfa812495",
+  "generated_utc": "2026-12-04T09:46:22Z",
+  "git_head": "dd7314b384ea38d7017be78b3a5802c77fa5bd12",
   "rtl_sha256": "fb586165c65f5969f45c10b1383bfdf6649ac17672f959e302a8de0ebbf4a6fd",
   "exit_gates": {
     "embench_geomean_ge_1_38": true,
@@ -20,7 +20,16 @@
     "single_core_incl_sram_le_3850_kge": true,
     "zero_sta_warnings_and_unexpected_bbs": true,
     "stream_2cyc_all_validated": true,
-    "stream_50cyc_all_validated": true
+    "stream_50cyc_all_validated": true,
+    "linux_6_6_50_fpu_smp_n2_n4_pass": true,
+    "rvwmo_litmus_10k_n2_n4_pass": true
+  },
+  "scope_variance_rationale": {
+    "contract_ref": "docs/architecture/slice3-v1.md \u00a73.3 (Mandatory Pre-Upgrade HPM Sub-Stall Attribution Gate)",
+    "variance_id": "S3A-M3b-BPU-PPA-01",
+    "spec_menu_items": "6-table TAGE + 2K-entry BTB + 32-entry uBTB + 32-entry RAS",
+    "implemented_hpm_driven_package": "4-table 512x32 sync-SRAM TAGE (4,096 tagged entries, 2x capacity) + adaptive use_alt_on_na + 128-entry sync-SRAM IBP (2x capacity) + CLZ leading-zero-skip Radix-4 divider + deterministic 1-cycle ALU->ALU/BR/AGU early wakeup + 0-cycle Port-1 empty-FIFO bypass + 16-entry coherence-safe L1D stride/stream prefetcher",
+    "empirical_rationale": "Frozen S3A-M3a HPM study (results/s3a-m3-hpm-baseline.json) showed 99.6% of branch recovery was TAGE conditional mispredicts (404,267 TAGE vs 251 BTB / 1,396 RAS / 58 JALR) while CoreMark and Embench were heavily gated by 34-cycle fixed-latency division and 2-cycle ALU wakeup bubbles. Prototyping 6-table TAGE + 32-uBTB + 32-RAS widened tage_csr_bundle_t from 106b to 164b, missed 500 MHz (472.1 MHz, WNS -0.118 ns), and breached the 3,850 kGE hard single-core area ceiling (3,921.88 kGE incl. SRAM). Keeping the 106b 4-table bundle at 2x TAGE capacity (4x512x32) + 128-entry IBP + CLZ divider + 1c ALU wakeup + 0c Port-1 bypass closed all 44/44 blocks >= 500 MHz inside the 3,550 kGE stretch logic budget (3,487.90 kGE logic / 3,783.64 kGE incl. SRAM) while surpassing every stretch IPC gate (Embench geomean 1.5447 vs 1.42 stretch, xgboost 0.9101 vs 0.80, tarfind 1.6118 vs 0.90, CoreMark S1 4.8061 CM/MHz vs 4.00 stretch, matched MEM_MALLOC SMP scaling 4.0595x vs 3.85x)."
   },
   "ipc_summary_vs_s3a_m3a": {
     "embench_geomean_ipc": {
@@ -53,7 +62,7 @@
   },
   "physical_sta_and_area": {
     "milestone": "S3A-M3b",
-    "generated_utc": "2026-12-03T00:49:35Z",
+    "generated_utc": "2026-12-04T09:46:22Z",
     "rtl_sha256": "fb586165c65f5969f45c10b1383bfdf6649ac17672f959e302a8de0ebbf4a6fd",
     "constraints": {
       "library": "NangateOpenCellLibrary_typical",
@@ -341,7 +350,7 @@
       "fursoy_s1_mem_iq": {
         "name": "fursoy_s1_mem_iq",
         "sv_path": "rtl/core/fursoy_s1_mem_iq.sv",
-        "description": "16-entry dual-issue Memory IQ with rf0/rf1 1-cycle ALU->AGU wakeup",
+        "description": "32-entry dual-issue Memory IQ with rf0/rf1 1-cycle ALU->AGU wakeup",
         "input_shas": {
           "fursoy_s1_mem_iq.sv": "89228a7fcf080db78f30e4bf866d856c0d8722e734c213c2e925bda34a928415",
           "fursoy_s1_pkg.sv": "7fc4c8850ba70aba4a4acbdcf1571c32be3443bdf5a41c7358b2f0c54436c0d9",
@@ -393,7 +402,7 @@
       "fursoy_s1_int_iq": {
         "name": "fursoy_s1_int_iq",
         "sv_path": "rtl/core/fursoy_s1_int_iq.sv",
-        "description": "24-entry dual-issue Integer IQ with is0/is1+rf0/rf1 1-cycle back-to-back ALU wakeup",
+        "description": "40-entry dual-issue Integer IQ with is0/is1+rf0/rf1 1-cycle back-to-back ALU wakeup",
         "input_shas": {
           "fursoy_s1_int_iq.sv": "ce4ba872b2e9477f8a6ff4eb1668b845a853d02338e5c0c0874d9c020fc0b646",
           "fursoy_s1_pkg.sv": "7fc4c8850ba70aba4a4acbdcf1571c32be3443bdf5a41c7358b2f0c54436c0d9",
@@ -7345,6 +7354,437 @@
       }
     }
   },
+  "linux_6_6_50_fpu_smp": {
+    "milestone": "S2.5-M3b",
+    "suite": "linux_6_6_50_smp_fpu_preempt",
+    "rtl_sha256": "fb586165c65f5969f45c10b1383bfdf6649ac17672f959e302a8de0ebbf4a6fd",
+    "kernel_version": "6.6.50",
+    "kernel_image_sha256": "ce090e2dbdc0501cdb3aa238a9895d1de5270a70ab76bda04c6d93628911efaf",
+    "kernel_config_checks": {
+      "CONFIG_SMP": true,
+      "CONFIG_NR_CPUS_4": true,
+      "CONFIG_FPU": true,
+      "CONFIG_RISCV_ISA_C_disabled": true,
+      "CONFIG_RISCV_ISA_V_disabled": true,
+      "CONFIG_INITRAMFS_COMPRESSION_NONE": true
+    },
+    "rvc_checks": {
+      "vmlinux": {
+        "path": "build/linux-6.6.50-smp/vmlinux",
+        "sha256": "4adc14b48520b000afd1ae2b0b601fcc414539c9be7a85d031a63ec9bd88d43c",
+        "elf_flags": "Flags:                             0x0",
+        "riscv_arch_tag": "",
+        "rvc_absent": true
+      },
+      "s2_smp_test": {
+        "path": "build/s2_m5/s2_smp_test",
+        "sha256": "2f0224f940b1342a6a5b5569f05bde8498c657ea21cf2ea47f6289c3504a6c13",
+        "elf_flags": "Flags:                             0x0",
+        "riscv_arch_tag": "Tag_RISCV_arch: \"rv64i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0_zmmul1p0_zba1p0_zbb1p0\"",
+        "rvc_absent": true
+      }
+    },
+    "sail_smode_fpu_precheck": {
+      "name": "smode_fpu_ctx",
+      "matched": true,
+      "sail_steps": 209,
+      "fursoy_events": 210,
+      "gprs_checked": 114,
+      "fprs_checked": 18,
+      "vrfs_checked": 0,
+      "traps_checked": 9,
+      "mismatches": []
+    },
+    "generated_at_utc": "2026-12-03T20:44:35Z",
+    "status": "pass",
+    "configs": {
+      "n2": {
+        "num_harts": 2,
+        "verilator_threads": 4,
+        "status": "pass",
+        "exit_code": 0,
+        "started_at_utc": "2026-12-03T07:09:16Z",
+        "finished_at_utc": "2026-12-03T10:50:05Z",
+        "wall_seconds": 13248.617,
+        "cycles": 45838351,
+        "cycles_per_second": 3459.86,
+        "peak_rss_kib": 282684,
+        "host_mem_end_kib": {
+          "MemTotal": 24608404,
+          "MemAvailable": 23200324,
+          "SwapTotal": 8388608,
+          "SwapFree": 8388608,
+          "SwapUsed": 0
+        },
+        "total_commits": 48236241,
+        "aggregate_ipc": 1.0523,
+        "per_hart_commits": [
+          28488974,
+          19747267
+        ],
+        "per_hart_smode_commits": [
+          25634695,
+          18538171
+        ],
+        "per_hart_umode_commits": [
+          1873577,
+          986704
+        ],
+        "uart_bytes": 6617,
+        "dtb": {
+          "dtb_path": "build/dts/fursoy_s2_n2.dtb",
+          "dtb_sha256": "8f5efad806ebe94cb062b7d11542f8c67837ba68b9e9e49ecb28c71e59020fd4",
+          "cpu_nodes": 2,
+          "riscv_isa": "rv64imafd_zba_zbb_zicsr_zifencei"
+        },
+        "sbi_sha256": "78ffda1b762f248065f66f56765b6467d0c7195022d01fad03fb0455987cf8f6",
+        "cpuinfo_isa": "isa\t\t: rv64imafd_zicntr_zicsr_zifencei_zihpm_zba_zbb",
+        "uname": "Linux version 6.6.50 (fsoye@FURSOY) (riscv64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #5 SMP Tue Nov 24 18:42:10 +03 2026",
+        "fpu_preempt_metrics": {
+          "threads": 4,
+          "cpus": 2,
+          "rounds": 6,
+          "migrations": 24,
+          "regs_checked": 1536,
+          "frm_modes": 5
+        },
+        "markers": {
+          "brought_up_cpus": true,
+          "smp_cpuinfo_pass": true,
+          "smp_isa_pass": true,
+          "smp_affinity_pass": true,
+          "smp_pthreads_pass": true,
+          "smp_fpu_preempt_pass": true,
+          "mem_stress_pass": true,
+          "smp_busybox_pass": true,
+          "fursoy_userspace_pass": true,
+          "s2_m5_linux_all_pass": true
+        },
+        "fatals": {
+          "kernel_panic": false,
+          "oops_or_bug": false,
+          "rcu_stall": false,
+          "sbi_trap": false,
+          "userspace_fail": false,
+          "unhandled_signal": false,
+          "watchdog_triggered": false
+        },
+        "console_log": "build/s25_linux_fpu_smp/n2/console_n2.log"
+      },
+      "n4": {
+        "num_harts": 4,
+        "verilator_threads": 2,
+        "status": "pass",
+        "exit_code": 0,
+        "started_at_utc": "2026-12-03T07:09:19Z",
+        "finished_at_utc": "2026-12-03T20:44:35Z",
+        "wall_seconds": 48915.674,
+        "cycles": 53279956,
+        "cycles_per_second": 1089.22,
+        "peak_rss_kib": 293344,
+        "host_mem_end_kib": {
+          "MemTotal": 24608404,
+          "MemAvailable": 23446724,
+          "SwapTotal": 8388608,
+          "SwapFree": 8388608,
+          "SwapUsed": 0
+        },
+        "total_commits": 74452253,
+        "aggregate_ipc": 1.3974,
+        "per_hart_commits": [
+          27226265,
+          10410711,
+          12883167,
+          23932110
+        ],
+        "per_hart_smode_commits": [
+          24324688,
+          9737035,
+          12181717,
+          22899142
+        ],
+        "per_hart_umode_commits": [
+          1945537,
+          487443,
+          511936,
+          849787
+        ],
+        "uart_bytes": 6790,
+        "dtb": {
+          "dtb_path": "build/dts/fursoy_s2_n4.dtb",
+          "dtb_sha256": "a2b7946dc65837355672ca06a8d3b07edc5dcb5628ff543ff21b336be4ce0c3f",
+          "cpu_nodes": 4,
+          "riscv_isa": "rv64imafd_zba_zbb_zicsr_zifencei"
+        },
+        "sbi_sha256": "024eb9a2a807ed65d42641b4dd231cc1a321ad62bf26bd43c8d1195c76308e47",
+        "cpuinfo_isa": "isa\t\t: rv64imafd_zicntr_zicsr_zifencei_zihpm_zba_zbb",
+        "uname": "Linux version 6.6.50 (fsoye@FURSOY) (riscv64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #5 SMP Tue Nov 24 18:42:10 +03 2026",
+        "fpu_preempt_metrics": {
+          "threads": 8,
+          "cpus": 4,
+          "rounds": 6,
+          "migrations": 48,
+          "regs_checked": 3072,
+          "frm_modes": 5
+        },
+        "markers": {
+          "brought_up_cpus": true,
+          "smp_cpuinfo_pass": true,
+          "smp_isa_pass": true,
+          "smp_affinity_pass": true,
+          "smp_pthreads_pass": true,
+          "smp_fpu_preempt_pass": true,
+          "mem_stress_pass": true,
+          "smp_busybox_pass": true,
+          "fursoy_userspace_pass": true,
+          "s2_m5_linux_all_pass": true
+        },
+        "fatals": {
+          "kernel_panic": false,
+          "oops_or_bug": false,
+          "rcu_stall": false,
+          "sbi_trap": false,
+          "userspace_fail": false,
+          "unhandled_signal": false,
+          "watchdog_triggered": false
+        },
+        "console_log": "build/s25_linux_fpu_smp/n4/console_n4.log"
+      }
+    }
+  },
+  "rvwmo_litmus_10k": {
+    "milestone": "S2.5-M2b",
+    "suite": "rvwmo_litmus_10k",
+    "contract_ref": "docs/architecture/slice2-smp-v1.md \u00a76.1-\u00a76.2",
+    "generated_at_utc": "2026-12-04T09:45:07Z",
+    "rtl_sha256": "fb586165c65f5969f45c10b1383bfdf6649ac17672f959e302a8de0ebbf4a6fd",
+    "iters_per_test": 10000,
+    "max_cycles": 150000000,
+    "patterns": [
+      "MP",
+      "SB",
+      "LB",
+      "IRIW",
+      "CoRR",
+      "CoWR",
+      "CoRW",
+      "CoWW"
+    ],
+    "scoreboard_mode": "per_cycle_100pct",
+    "status": "pass",
+    "configs": {
+      "n2": {
+        "num_harts": 2,
+        "verilator_threads": 4,
+        "iters_per_test": 10000,
+        "max_cycles": 150000000,
+        "status": "pass",
+        "exit_code": 0,
+        "started_at_utc": "2026-12-03T20:45:14Z",
+        "finished_at_utc": "2026-12-04T00:26:17Z",
+        "soc_rebuilt": false,
+        "soc_build_seconds": 0.0,
+        "link_seconds": 3.168,
+        "wall_seconds": 13263.071,
+        "cycles": 30723202,
+        "cycles_per_second": 2316.45,
+        "peak_rss_kib": 281448,
+        "host_mem_end_kib": {
+          "MemTotal": 24608404,
+          "MemAvailable": 23170160,
+          "SwapTotal": 8388608,
+          "SwapFree": 8388608,
+          "SwapUsed": 0
+        },
+        "total_commits": 49606536,
+        "aggregate_ipc": 1.6146,
+        "per_hart_commits": [
+          24725223,
+          24881313
+        ],
+        "all_tests_present": true,
+        "zero_forbidden": true,
+        "iters_verified": true,
+        "all_harts_ok": true,
+        "sb_ok": true,
+        "sb_full_cycle_coverage": true,
+        "watchdog_stall": false,
+        "swmr_violations": 0,
+        "metadata_violations": 0,
+        "inclusion_violations": 0,
+        "data_coherence_violations": 0,
+        "sb_cycle_checks": 30723202,
+        "mp_ctrl_iters": 10000,
+        "mp_ctrl_reordered": 0,
+        "mp_ctrl_seen11": 1,
+        "litmus_tests": {
+          "MP": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 5000
+          },
+          "SB": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 10000
+          },
+          "LB": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 10000
+          },
+          "IRIW": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 0
+          },
+          "CoRR": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 10000
+          },
+          "CoWR": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 80000
+          },
+          "CoRW": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 5005
+          },
+          "CoWW": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 10000
+          }
+        },
+        "uart_lines": [
+          "[LITMUS] MP iters=10000 forbidden=0 observed=5000",
+          "[LITMUS] MP_CTRL iters=10000 reordered=0 observed=1",
+          "[LITMUS] SB iters=10000 forbidden=0 observed=10000",
+          "[LITMUS] LB iters=10000 forbidden=0 observed=10000",
+          "[LITMUS] IRIW iters=10000 forbidden=0 observed=0",
+          "[LITMUS] CoRR iters=10000 forbidden=0 observed=10000",
+          "[LITMUS] CoWR iters=10000 forbidden=0 observed=80000",
+          "[LITMUS] CoRW iters=10000 forbidden=0 observed=5005",
+          "[LITMUS] CoWW iters=10000 forbidden=0 observed=10000",
+          "[LITMUS_ALL_PASS]"
+        ],
+        "command": [
+          "/home/fsoye/fursoy-cpu/build/s25_litmus_10k/Vs2_m4_litmus_n2_t4",
+          "/home/fsoye/fursoy-cpu/build/s25_litmus_10k/s2_m4_litmus_n2_i10000.elf",
+          "150000000"
+        ]
+      },
+      "n4": {
+        "num_harts": 4,
+        "verilator_threads": 2,
+        "iters_per_test": 10000,
+        "max_cycles": 150000000,
+        "status": "pass",
+        "exit_code": 0,
+        "started_at_utc": "2026-12-03T20:45:20Z",
+        "finished_at_utc": "2026-12-04T09:45:06Z",
+        "soc_rebuilt": false,
+        "soc_build_seconds": 0.0,
+        "link_seconds": 5.008,
+        "wall_seconds": 46786.697,
+        "cycles": 36168391,
+        "cycles_per_second": 773.05,
+        "peak_rss_kib": 293624,
+        "host_mem_end_kib": {
+          "MemTotal": 24608404,
+          "MemAvailable": 23458052,
+          "SwapTotal": 8388608,
+          "SwapFree": 8388608,
+          "SwapUsed": 0
+        },
+        "total_commits": 69063316,
+        "aggregate_ipc": 1.9095,
+        "per_hart_commits": [
+          20189037,
+          16340220,
+          15915017,
+          16619042
+        ],
+        "all_tests_present": true,
+        "zero_forbidden": true,
+        "iters_verified": true,
+        "all_harts_ok": true,
+        "sb_ok": true,
+        "sb_full_cycle_coverage": true,
+        "watchdog_stall": false,
+        "swmr_violations": 0,
+        "metadata_violations": 0,
+        "inclusion_violations": 0,
+        "data_coherence_violations": 0,
+        "sb_cycle_checks": 36168391,
+        "mp_ctrl_iters": 10000,
+        "mp_ctrl_reordered": 0,
+        "mp_ctrl_seen11": 1687,
+        "litmus_tests": {
+          "MP": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 4011
+          },
+          "SB": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 7119
+          },
+          "LB": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 7664
+          },
+          "IRIW": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 5925
+          },
+          "CoRR": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 30000
+          },
+          "CoWR": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 80000
+          },
+          "CoRW": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 4087
+          },
+          "CoWW": {
+            "iters": 10000,
+            "forbidden": 0,
+            "observed": 10000
+          }
+        },
+        "uart_lines": [
+          "[LITMUS] MP iters=10000 forbidden=0 observed=4011",
+          "[LITMUS] MP_CTRL iters=10000 reordered=0 observed=1687",
+          "[LITMUS] SB iters=10000 forbidden=0 observed=7119",
+          "[LITMUS] LB iters=10000 forbidden=0 observed=7664",
+          "[LITMUS] IRIW iters=10000 forbidden=0 observed=5925",
+          "[LITMUS] CoRR iters=10000 forbidden=0 observed=30000",
+          "[LITMUS] CoWR iters=10000 forbidden=0 observed=80000",
+          "[LITMUS] CoRW iters=10000 forbidden=0 observed=4087",
+          "[LITMUS] CoWW iters=10000 forbidden=0 observed=10000",
+          "[LITMUS_ALL_PASS]"
+        ],
+        "command": [
+          "/home/fsoye/fursoy-cpu/build/s25_litmus_10k/Vs2_m4_litmus_n4_t2",
+          "/home/fsoye/fursoy-cpu/build/s25_litmus_10k/s2_m4_litmus_n4_i10000.elf",
+          "150000000"
+        ]
+      }
+    }
+  },
   "layer2_unit_suites": {
     "milestone": "S3A-M3b",
     "rtl_sha256": "fb586165c65f5969f45c10b1383bfdf6649ac17672f959e302a8de0ebbf4a6fd",
@@ -7354,36 +7794,36 @@
         "name": "s3a_m3_div_tb",
         "status": "pass",
         "rc": 0,
-        "wall_seconds": 4.11,
+        "wall_seconds": 0.1,
         "output": "[S3A-M3b DIV UNIT] PASS (25299 ops checked, 0 mismatches, 20k-rand avg latency=6.33145 cyc vs 34.0 cyc legacy)"
       },
       {
         "name": "s3a_m2b_units_l1d_prefetch",
         "status": "pass",
         "rc": 0,
-        "wall_seconds": 34.76,
-        "tail": "  [PASS] Test 6 (SMP=0): S3A-M3b Stride Prefetcher (+1/+3 stride, 4KiB abort, MMIO denial, SNOOP_INV coherence)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0001): Random torture (202 loads, 68 stores, 20 ptws, 25 snoops)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0102): Random torture (194 loads, 71 stores, 23 ptws, 26 snoops)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0203): Random torture (211 loads, 72 stores, 22 ptws, 19 snoops)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0304): Random torture (192 loads, 69 stores, 29 ptws, 24 snoops)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0405): Random torture (201 loads, 84 stores, 22 ptws, 15 snoops)\n=== ALL S3A-M2b L1D UNIT & TORTURE TESTS PASSED (SMP=0) ===\n\n>>> [UNIT BUILD] l1d_smp (fursoy_s1_l1d, SMP_COHERENCE_EN=1)...\n    built in 17.5s; running...\n=== Fursoy S3A-M2b Standalone fursoy_s1_l1d Sync-SRAM Unit & Torture Suite (SMP=1) ===\n  [PASS] Test 1 (SMP=1): Invariant I1 1-cycle sync SRAM + dual-load cross-bank/broadcast/conflict\n  [PASS] Test 2 (SMP=1): [P0-1] AMO M1->M2 hit/COH_UPGRADE + snoop lock + store unlock\n  [PASS] Test 3 (SMP=1): [P0-2] M2 snoop-collision guard squashes load0/load1 hits accurately\n  [PASS] Test 4 (SMP=1): Store drain + PTW snoop handshake + WBB 8-bank victim + Clean-All\n  [PASS] Test 4B (SMP=1): [P2-1]/[P0-1] PTW dirty snoop vs m2_l0/m2_l1/T-1 wbb_data_pend_q race (pre-poisoned WBB)\n  [PASS] Test 6 (SMP=1): S3A-M3b Stride Prefetcher (+1/+3 stride, 4KiB abort, MMIO denial, SNOOP_INV coherence)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b009a): Random torture (199 loads, 70 stores, 30 ptws, 14 snoops)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b019b): Random torture (197 loads, 72 stores, 22 ptws, 26 snoops)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b029c): Random torture (178 loads, 74 stores, 28 ptws, 28 snoops)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b039d): Random torture (202 loads, 74 stores, 29 ptws, 16 snoops)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b049e): Random torture (193 loads, 73 stores, 24 ptws, 28 snoops)\n=== ALL S3A-M2b L1D UNIT & TORTURE TESTS PASSED (SMP=1) ===\n\nALL S3A-M2b STANDALONE L1D SYNC-SRAM UNIT & TORTURE TESTS PASSED (2/2 CONFIGS)"
+        "wall_seconds": 0.31,
+        "tail": "  [PASS] Test 6 (SMP=0): S3A-M3b Stride Prefetcher (+1/+3 stride, 4KiB abort, MMIO denial, SNOOP_INV coherence)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0001): Random torture (202 loads, 68 stores, 20 ptws, 25 snoops)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0102): Random torture (194 loads, 71 stores, 23 ptws, 26 snoops)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0203): Random torture (211 loads, 72 stores, 22 ptws, 19 snoops)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0304): Random torture (192 loads, 69 stores, 29 ptws, 24 snoops)\n  [PASS] Test 5 (SMP=0, seed=0x3a2b0405): Random torture (201 loads, 84 stores, 22 ptws, 15 snoops)\n=== ALL S3A-M2b L1D UNIT & TORTURE TESTS PASSED (SMP=0) ===\n\n>>> [UNIT BUILD] l1d_smp (fursoy_s1_l1d, SMP_COHERENCE_EN=1)...\n    built in 0.1s; running...\n=== Fursoy S3A-M2b Standalone fursoy_s1_l1d Sync-SRAM Unit & Torture Suite (SMP=1) ===\n  [PASS] Test 1 (SMP=1): Invariant I1 1-cycle sync SRAM + dual-load cross-bank/broadcast/conflict\n  [PASS] Test 2 (SMP=1): [P0-1] AMO M1->M2 hit/COH_UPGRADE + snoop lock + store unlock\n  [PASS] Test 3 (SMP=1): [P0-2] M2 snoop-collision guard squashes load0/load1 hits accurately\n  [PASS] Test 4 (SMP=1): Store drain + PTW snoop handshake + WBB 8-bank victim + Clean-All\n  [PASS] Test 4B (SMP=1): [P2-1]/[P0-1] PTW dirty snoop vs m2_l0/m2_l1/T-1 wbb_data_pend_q race (pre-poisoned WBB)\n  [PASS] Test 6 (SMP=1): S3A-M3b Stride Prefetcher (+1/+3 stride, 4KiB abort, MMIO denial, SNOOP_INV coherence)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b009a): Random torture (199 loads, 70 stores, 30 ptws, 14 snoops)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b019b): Random torture (197 loads, 72 stores, 22 ptws, 26 snoops)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b029c): Random torture (178 loads, 74 stores, 28 ptws, 28 snoops)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b039d): Random torture (202 loads, 74 stores, 29 ptws, 16 snoops)\n  [PASS] Test 5 (SMP=1, seed=0x3a2b049e): Random torture (193 loads, 73 stores, 24 ptws, 28 snoops)\n=== ALL S3A-M2b L1D UNIT & TORTURE TESTS PASSED (SMP=1) ===\n\nALL S3A-M2b STANDALONE L1D SYNC-SRAM UNIT & TORTURE TESTS PASSED (2/2 CONFIGS)"
       },
       {
         "name": "s3a_m2a_units_bpu_l1i_vrf",
         "status": "pass",
         "rc": 0,
-        "wall_seconds": 25.16,
-        "tail": "g++   -I.  -MMD -I/usr/share/verilator/include -I/usr/share/verilator/include/vltstd -DVM_COVERAGE=0 -DVM_SC=0 -DVM_TRACE=0 -DVM_TRACE_FST=0 -DVM_TRACE_VCD=0 -faligned-new -fcf-protection=none -Wno-bool-operation -Wno-overloaded-virtual -Wno-shadow -Wno-sign-compare -Wno-uninitialized -Wno-unused-but-set-parameter -Wno-unused-but-set-variable -Wno-unused-parameter -Wno-unused-variable     -std=c++17 -O3   -include Vfursoy_s1_bpu__pch.h.slow -c -o Vfursoy_s1_bpu__Syms.o Vfursoy_s1_bpu__Syms.cpp\necho \"\" > Vfursoy_s1_bpu__ALL.verilator_deplist.tmp\nArchive ar -rcs Vfursoy_s1_bpu__ALL.a Vfursoy_s1_bpu.o Vfursoy_s1_bpu___024root__DepSet_h06aa358a__0.o Vfursoy_s1_bpu___024root__DepSet_hc6871b97__0.o Vfursoy_s1_bpu___024root__DepSet_hc6871b97__1.o Vfursoy_s1_bpu___024root__DepSet_hc6871b97__2.o Vfursoy_s1_bpu___024root__DepSet_hc6871b97__3.o Vfursoy_s1_bpu__ConstPool_0.o Vfursoy_s1_bpu___024root__Slow.o Vfursoy_s1_bpu___024root__DepSet_h06aa358a__0__Slow.o Vfursoy_s1_bpu___024root__DepSet_hc6871b97__0__Slow.o Vfursoy_s1_bpu___024root__DepSet_hc6871b97__1__Slow.o Vfursoy_s1_bpu__Syms.o\ng++     s3a_m2a_bpu_tb.o verilated.o verilated_threads.o Vfursoy_s1_bpu__ALL.a    -pthread -lpthread -latomic   -o Vfursoy_s1_bpu\nrm Vfursoy_s1_bpu__ALL.verilator_deplist.tmp\nmake: Leaving directory '/home/fsoye/fursoy-cpu/build/s3a_m2a_units/s3a_m2a_bpu'\n>>> [UNIT RUN]   s3a_m2a_bpu...\n[S3A-M2a BPU UNIT] PASS (uBTB + F1 override + IBP + 5-seed Linked-Node RAS: 2920 RAS ops + TAGE GHR/dual-slot/uncond-gate verified, 0 mismatches)\n\n>>> [UNIT BUILD] s3a_m2a_vrf (fursoy_s1_vrf)...\nmake: Entering directory '/home/fsoye/fursoy-cpu/build/s3a_m2a_units/s3a_m2a_vrf'\ng++  -I.  -MMD -I/usr/share/verilator/include -I/usr/share/verilator/include/vltstd -DVM_COVERAGE=0 -DVM_SC=0 -DVM_TRACE=0 -DVM_TRACE_FST=0 -DVM_TRACE_VCD=0 -faligned-new -fcf-protection=none -Wno-bool-operation -Wno-overloaded-virtual -Wno-shadow -Wno-sign-compare -Wno-uninitialized -Wno-unused-but-set-parameter -Wno-unused-but-set-variable -Wno-unused-parameter -Wno-unused-variable     -std=c++17 -O3   -Os -c -o s3a_m2a_vrf_tb.o /home/fsoye/fursoy-cpu/verification/s3a_m2a_vrf_tb.cpp\ng++ -Os  -I.  -MMD -I/usr/share/verilator/include -I/usr/share/verilator/include/vltstd -DVM_COVERAGE=0 -DVM_SC=0 -DVM_TRACE=0 -DVM_TRACE_FST=0 -DVM_TRACE_VCD=0 -faligned-new -fcf-protection=none -Wno-bool-operation -Wno-overloaded-virtual -Wno-shadow -Wno-sign-compare -Wno-uninitialized -Wno-unused-but-set-parameter -Wno-unused-but-set-variable -Wno-unused-parameter -Wno-unused-variable     -std=c++17 -O3   -c -o verilated.o /usr/share/verilator/include/verilated.cpp\ng++ -Os  -I.  -MMD -I/usr/share/verilator/include -I/usr/share/verilator/include/vltstd -DVM_COVERAGE=0 -DVM_SC=0 -DVM_TRACE=0 -DVM_TRACE_FST=0 -DVM_TRACE_VCD=0 -faligned-new -fcf-protection=none -Wno-bool-operation -Wno-overloaded-virtual -Wno-shadow -Wno-sign-compare -Wno-uninitialized -Wno-unused-but-set-parameter -Wno-unused-but-set-variable -Wno-unused-parameter -Wno-unused-variable     -std=c++17 -O3   -c -o verilated_threads.o /usr/share/verilator/include/verilated_threads.cpp\n/usr/bin/python3 /usr/share/verilator/bin/verilator_includer -DVL_INCLUDE_OPT=include Vfursoy_s1_vrf.cpp Vfursoy_s1_vrf___024root__DepSet_h5dc999d5__0.cpp Vfursoy_s1_vrf___024root__DepSet_h46e7869c__0.cpp Vfursoy_s1_vrf__ConstPool_0.cpp Vfursoy_s1_vrf___024root__Slow.cpp Vfursoy_s1_vrf___024root__DepSet_h5dc999d5__0__Slow.cpp Vfursoy_s1_vrf___024root__DepSet_h46e7869c__0__Slow.cpp Vfursoy_s1_vrf__Syms.cpp > Vfursoy_s1_vrf__ALL.cpp\ng++ -Os  -I.  -MMD -I/usr/share/verilator/include -I/usr/share/verilator/include/vltstd -DVM_COVERAGE=0 -DVM_SC=0 -DVM_TRACE=0 -DVM_TRACE_FST=0 -DVM_TRACE_VCD=0 -faligned-new -fcf-protection=none -Wno-bool-operation -Wno-overloaded-virtual -Wno-shadow -Wno-sign-compare -Wno-uninitialized -Wno-unused-but-set-parameter -Wno-unused-but-set-variable -Wno-unused-parameter -Wno-unused-variable     -std=c++17 -O3   -c -o Vfursoy_s1_vrf__ALL.o Vfursoy_s1_vrf__ALL.cpp\necho \"\" > Vfursoy_s1_vrf__ALL.verilator_deplist.tmp\nArchive ar -rcs Vfursoy_s1_vrf__ALL.a Vfursoy_s1_vrf__ALL.o\ng++     s3a_m2a_vrf_tb.o verilated.o verilated_threads.o Vfursoy_s1_vrf__ALL.a    -pthread -lpthread -latomic   -o Vfursoy_s1_vrf\nrm Vfursoy_s1_vrf__ALL.verilator_deplist.tmp\nmake: Leaving directory '/home/fsoye/fursoy-cpu/build/s3a_m2a_units/s3a_m2a_vrf'\n>>> [UNIT RUN]   s3a_m2a_vrf...\n[S3A-M2a VRF UNIT] PASS (Invariant I1 sync proof + RAW bypass + reset hygiene + 3-seed stress: 59996 256-bit port checks, 0 mismatches)\n\n[S3A-M2a UNITS] ALL 3/3 SYNC-SRAM UNIT TBs PASSED (L1I, BPU, VRF)."
+        "wall_seconds": 0.32,
+        "tail": "\n>>> [UNIT BUILD] s3a_m2a_l1i (fursoy_s1_l1i)...\nmake: Entering directory '/home/fsoye/fursoy-cpu/build/s3a_m2a_units/s3a_m2a_l1i'\nmake: Nothing to be done for 'default'.\nmake: Leaving directory '/home/fsoye/fursoy-cpu/build/s3a_m2a_units/s3a_m2a_l1i'\n>>> [UNIT RUN]   s3a_m2a_l1i...\n[S3A-M2a L1I UNIT] PASS (directed + 3-seed random stress: 2791 128-bit blocks verified, 0 mismatches)\n\n>>> [UNIT BUILD] s3a_m2a_bpu (fursoy_s1_bpu)...\nmake: Entering directory '/home/fsoye/fursoy-cpu/build/s3a_m2a_units/s3a_m2a_bpu'\nmake: Nothing to be done for 'default'.\nmake: Leaving directory '/home/fsoye/fursoy-cpu/build/s3a_m2a_units/s3a_m2a_bpu'\n>>> [UNIT RUN]   s3a_m2a_bpu...\n[S3A-M2a BPU UNIT] PASS (uBTB + F1 override + IBP + 5-seed Linked-Node RAS: 2920 RAS ops + TAGE GHR/dual-slot/uncond-gate verified, 0 mismatches)\n\n>>> [UNIT BUILD] s3a_m2a_vrf (fursoy_s1_vrf)...\nmake: Entering directory '/home/fsoye/fursoy-cpu/build/s3a_m2a_units/s3a_m2a_vrf'\nmake: Nothing to be done for 'default'.\nmake: Leaving directory '/home/fsoye/fursoy-cpu/build/s3a_m2a_units/s3a_m2a_vrf'\n>>> [UNIT RUN]   s3a_m2a_vrf...\n[S3A-M2a VRF UNIT] PASS (Invariant I1 sync proof + RAW bypass + reset hygiene + 3-seed stress: 59996 256-bit port checks, 0 mismatches)\n\n[S3A-M2a UNITS] ALL 3/3 SYNC-SRAM UNIT TBs PASSED (L1I, BPU, VRF)."
       },
       {
         "name": "s3a_m1b_units",
         "status": "pass",
         "rc": 0,
-        "wall_seconds": 37.43,
-        "tail": "  [PASS] Directed Suite E: All 18 RV64A AMO ops (L1D-hit + MSHR-refill)\n  [PASS] Directed Suite F: Wraparound branch recovery & full flush preserving committed SQ\n  [PASS] Random Torture seed=1403105281 (SMP=0): retired=1601 (loads=798 stores=666 amos=85) viol_replay=2 snoops=15 rec=13 flush=8 mem=EXACT\n  [PASS] Random Torture seed=1403105282 (SMP=0): retired=1600 (loads=791 stores=647 amos=103) viol_replay=4 snoops=22 rec=24 flush=2 mem=EXACT\n  [PASS] Random Torture seed=1403105283 (SMP=0): retired=1600 (loads=779 stores=670 amos=87) viol_replay=6 snoops=16 rec=19 flush=6 mem=EXACT\n  [PASS] Random Torture seed=3405692655 (SMP=0): retired=1600 (loads=768 stores=672 amos=89) viol_replay=4 snoops=15 rec=13 flush=10 mem=EXACT\n  [PASS] Random Torture seed=324478056 (SMP=0): retired=1600 (loads=803 stores=636 amos=100) viol_replay=5 snoops=12 rec=13 flush=8 mem=EXACT\n=== ALL S3A-M1b LSU QUEUES TESTS PASSED (SMP_COHERENCE_EN=0, 0 MISMATCHES) ===\n\n>>> [UNIT BUILD] lsuq_smp (fursoy_s1_lsu_queues, SMP_COHERENCE_EN=1)...\n    built in 18.6s; running...\n=== Fursoy S3A-M1b Standalone fursoy_s1_lsu_queues Verification (SMP_COHERENCE_EN=1) ===\n  [PASS] Directed Suite A: Multi-store SLF, wraparound youngest, partial-overlap bypass, async WB\n  [PASS] Directed Suite B & C: Stage M2 AGU/TRT disambiguation + snoop-LQ replay\n  [PASS] Directed Suite D: LR/SC reservation, failed-SC non-forwarding & SC acquire (SMP=1)\n  [PASS] Directed Suite E: All 18 RV64A AMO ops (L1D-hit + MSHR-refill)\n  [PASS] Directed Suite F: Wraparound branch recovery & full flush preserving committed SQ\n  [PASS] Random Torture seed=1403105281 (SMP=1): retired=1601 (loads=798 stores=666 amos=85) viol_replay=2 snoops=15 rec=13 flush=8 mem=EXACT\n  [PASS] Random Torture seed=1403105282 (SMP=1): retired=1601 (loads=760 stores=673 amos=92) viol_replay=3 snoops=21 rec=21 flush=8 mem=EXACT\n  [PASS] Random Torture seed=1403105283 (SMP=1): retired=1600 (loads=763 stores=668 amos=106) viol_replay=2 snoops=15 rec=18 flush=6 mem=EXACT\n  [PASS] Random Torture seed=3405692655 (SMP=1): retired=1601 (loads=779 stores=659 amos=96) viol_replay=4 snoops=20 rec=13 flush=7 mem=EXACT\n  [PASS] Random Torture seed=324478056 (SMP=1): retired=1600 (loads=803 stores=636 amos=100) viol_replay=5 snoops=12 rec=13 flush=8 mem=EXACT\n=== ALL S3A-M1b LSU QUEUES TESTS PASSED (SMP_COHERENCE_EN=1, 0 MISMATCHES) ===\n\nALL S3A-M1b STANDALONE LSU QUEUES UNIT & TORTURE TESTS PASSED (2/2 CONFIGS)"
+        "wall_seconds": 0.66,
+        "tail": "  [PASS] Directed Suite E: All 18 RV64A AMO ops (L1D-hit + MSHR-refill)\n  [PASS] Directed Suite F: Wraparound branch recovery & full flush preserving committed SQ\n  [PASS] Random Torture seed=1403105281 (SMP=0): retired=1601 (loads=798 stores=666 amos=85) viol_replay=2 snoops=15 rec=13 flush=8 mem=EXACT\n  [PASS] Random Torture seed=1403105282 (SMP=0): retired=1600 (loads=791 stores=647 amos=103) viol_replay=4 snoops=22 rec=24 flush=2 mem=EXACT\n  [PASS] Random Torture seed=1403105283 (SMP=0): retired=1600 (loads=779 stores=670 amos=87) viol_replay=6 snoops=16 rec=19 flush=6 mem=EXACT\n  [PASS] Random Torture seed=3405692655 (SMP=0): retired=1600 (loads=768 stores=672 amos=89) viol_replay=4 snoops=15 rec=13 flush=10 mem=EXACT\n  [PASS] Random Torture seed=324478056 (SMP=0): retired=1600 (loads=803 stores=636 amos=100) viol_replay=5 snoops=12 rec=13 flush=8 mem=EXACT\n=== ALL S3A-M1b LSU QUEUES TESTS PASSED (SMP_COHERENCE_EN=0, 0 MISMATCHES) ===\n\n>>> [UNIT BUILD] lsuq_smp (fursoy_s1_lsu_queues, SMP_COHERENCE_EN=1)...\n    built in 0.1s; running...\n=== Fursoy S3A-M1b Standalone fursoy_s1_lsu_queues Verification (SMP_COHERENCE_EN=1) ===\n  [PASS] Directed Suite A: Multi-store SLF, wraparound youngest, partial-overlap bypass, async WB\n  [PASS] Directed Suite B & C: Stage M2 AGU/TRT disambiguation + snoop-LQ replay\n  [PASS] Directed Suite D: LR/SC reservation, failed-SC non-forwarding & SC acquire (SMP=1)\n  [PASS] Directed Suite E: All 18 RV64A AMO ops (L1D-hit + MSHR-refill)\n  [PASS] Directed Suite F: Wraparound branch recovery & full flush preserving committed SQ\n  [PASS] Random Torture seed=1403105281 (SMP=1): retired=1601 (loads=798 stores=666 amos=85) viol_replay=2 snoops=15 rec=13 flush=8 mem=EXACT\n  [PASS] Random Torture seed=1403105282 (SMP=1): retired=1601 (loads=760 stores=673 amos=92) viol_replay=3 snoops=21 rec=21 flush=8 mem=EXACT\n  [PASS] Random Torture seed=1403105283 (SMP=1): retired=1600 (loads=763 stores=668 amos=106) viol_replay=2 snoops=15 rec=18 flush=6 mem=EXACT\n  [PASS] Random Torture seed=3405692655 (SMP=1): retired=1601 (loads=779 stores=659 amos=96) viol_replay=4 snoops=20 rec=13 flush=7 mem=EXACT\n  [PASS] Random Torture seed=324478056 (SMP=1): retired=1600 (loads=803 stores=636 amos=100) viol_replay=5 snoops=12 rec=13 flush=8 mem=EXACT\n=== ALL S3A-M1b LSU QUEUES TESTS PASSED (SMP_COHERENCE_EN=1, 0 MISMATCHES) ===\n\nALL S3A-M1b STANDALONE LSU QUEUES UNIT & TORTURE TESTS PASSED (2/2 CONFIGS)"
       },
       {
         "name": "s3a_m1a_units",
         "status": "pass",
         "rc": 0,
-        "wall_seconds": 32.82,
-        "tail": "  [PASS] Seed 20261009: 19949 streamed ops verified (0 mismatches)\nALL fursoy_s1_vec_mul UNIT TESTS PASS (61142 total ops)\n\n>>> [UNIT BUILD] vrat (fursoy_s1_vrat)...\n    built in 8.0s; running...\n  [PASS] Seed 42: 2117 LMUL allocs verified (0 leaks/duplicates)\n  [PASS] Seed 20260920: 2203 LMUL allocs verified (0 leaks/duplicates)\n  [PASS] Seed 20261009: 2176 LMUL allocs verified (0 leaks/duplicates)\nALL fursoy_s1_vrat UNIT TESTS PASS (allocs=6496 retires=6444 recovers=47 flushes=128)\n\n>>> [UNIT BUILD] int_iq (fursoy_s1_int_iq)...\n    built in 10.0s; running...\n  [PASS] Seed 42: allocs=34386 issues=25000 (0 mismatches, Phase B4 assertions active)\n  [PASS] Seed 20260920: allocs=33542 issues=25000 (0 mismatches, Phase B4 assertions active)\n  [PASS] Seed 20261009: allocs=34191 issues=25001 (0 mismatches, Phase B4 assertions active)\nALL fursoy_s1_int_iq S3A-M1a UNIT TESTS PASS\n\n>>> [UNIT BUILD] mem_iq (fursoy_s1_mem_iq)...\n    built in 9.6s; running...\n  [PASS] Seed 42: allocs=30616 issues=25001 (0 mismatches, PROP_M7_03 active)\n  [PASS] Seed 20260920: allocs=30545 issues=25000 (0 mismatches, PROP_M7_03 active)\n  [PASS] Seed 20261009: allocs=30015 issues=25000 (0 mismatches, PROP_M7_03 active)\nALL fursoy_s1_mem_iq S3A-M1a UNIT TESTS PASS\n\nALL S3A-M1a STANDALONE UNIT TESTS PASSED (4/4)"
+        "wall_seconds": 2.61,
+        "tail": "  [PASS] Seed 20261009: 19949 streamed ops verified (0 mismatches)\nALL fursoy_s1_vec_mul UNIT TESTS PASS (61142 total ops)\n\n>>> [UNIT BUILD] vrat (fursoy_s1_vrat)...\n    built in 0.1s; running...\n  [PASS] Seed 42: 2117 LMUL allocs verified (0 leaks/duplicates)\n  [PASS] Seed 20260920: 2203 LMUL allocs verified (0 leaks/duplicates)\n  [PASS] Seed 20261009: 2176 LMUL allocs verified (0 leaks/duplicates)\nALL fursoy_s1_vrat UNIT TESTS PASS (allocs=6496 retires=6444 recovers=47 flushes=128)\n\n>>> [UNIT BUILD] int_iq (fursoy_s1_int_iq)...\n    built in 0.1s; running...\n  [PASS] Seed 42: allocs=34386 issues=25000 (0 mismatches, Phase B4 assertions active)\n  [PASS] Seed 20260920: allocs=33542 issues=25000 (0 mismatches, Phase B4 assertions active)\n  [PASS] Seed 20261009: allocs=34191 issues=25001 (0 mismatches, Phase B4 assertions active)\nALL fursoy_s1_int_iq S3A-M1a UNIT TESTS PASS\n\n>>> [UNIT BUILD] mem_iq (fursoy_s1_mem_iq)...\n    built in 0.1s; running...\n  [PASS] Seed 42: allocs=30616 issues=25001 (0 mismatches, PROP_M7_03 active)\n  [PASS] Seed 20260920: allocs=30545 issues=25000 (0 mismatches, PROP_M7_03 active)\n  [PASS] Seed 20261009: allocs=30015 issues=25000 (0 mismatches, PROP_M7_03 active)\nALL fursoy_s1_mem_iq S3A-M1a UNIT TESTS PASS\n\nALL S3A-M1a STANDALONE UNIT TESTS PASSED (4/4)"
       }
     ]
   },

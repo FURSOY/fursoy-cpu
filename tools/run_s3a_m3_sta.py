@@ -129,7 +129,7 @@ TARGET_MODULES: list[tuple[str, str, bool, str, str, str, int]] = [
         False,
         "",
         "abc_d1000",
-        "16-entry dual-issue Memory IQ with rf0/rf1 1-cycle ALU->AGU wakeup",
+        "32-entry dual-issue Memory IQ with rf0/rf1 1-cycle ALU->AGU wakeup",
         900,
     ),
     (
@@ -138,7 +138,7 @@ TARGET_MODULES: list[tuple[str, str, bool, str, str, str, int]] = [
         False,
         "",
         "abc_d1000",
-        "24-entry dual-issue Integer IQ with is0/is1+rf0/rf1 1-cycle back-to-back ALU wakeup",
+        "40-entry dual-issue Integer IQ with is0/is1+rf0/rf1 1-cycle back-to-back ALU wakeup",
         1200,
     ),
     (
