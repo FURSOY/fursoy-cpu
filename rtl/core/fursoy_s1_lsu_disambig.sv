@@ -373,7 +373,7 @@ module fursoy_s1_lsu_disambig
     always_comb begin
         for (int l = 0; l < LQ_DEPTH; l++) begin
             logic l_fault_ready, l_norm_ready;
-            l_fault_ready        = lq_valid_i[l] && (lq_align_fault_i[l] || lq_page_fault_i[l] || lq_access_fault_i[l]) && !lq_completed_i[l];
+            l_fault_ready        = lq_valid_i[l] && (lq_align_fault_i[l] || lq_page_fault_i[l] || lq_access_fault_i[l]) && !lq_completed_i[l] && !lq_wb_done_i[l];
             l_norm_ready         = lq_valid_i[l] && lq_completed_i[l] && !lq_wb_done_i[l] && !lq_align_fault_i[l];
             lq_comp_exc_vec[l]   = l_fault_ready;
             lq_ready_comp_vec[l] = l_fault_ready || l_norm_ready;

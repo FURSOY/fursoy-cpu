@@ -40,6 +40,7 @@ from s2_verilator_lib import compute_rtl_sha256  # noqa: E402
 BUILD_DIR = ROOT / "build/s3b_m1/sail_cosim_rvc"
 REPORT_PATH = ROOT / "build/s3b_m1/sail_cosim_rvc.json"
 RVC_SAIL_CFG = ROOT / "tools/sail/fursoy_s3b_rvc_sail_config.json"
+PMP_SAIL_CFG = ROOT / "tools/sail/fursoy_s3b_m2_sail_config.json"
 
 SAIL_EXC_FETCH_RE = re.compile(r"^handling\s+exc#(\S+)\s+at\s+priv\s+(?:H?)([MSU])")
 
@@ -307,6 +308,11 @@ align_scratch:
 .section .text.init
 .globl _start
 _start:
+    # S3B-M2a (Invariant I5): permissive PMP entry 0 before entering S-mode
+    li   t0, -1
+    csrw pmpaddr0, t0
+    li   t0, 0x1f
+    csrw pmpcfg0, t0
     la   t0, m_trap_handler
     csrw mtvec, t0
     la   t0, s_trap_handler
@@ -868,11 +874,12 @@ def run_suite(tb_exe: Path, ld_path: Path, name: str, src: str, march: str) -> d
     htif_pc = s1.get_symbol_address(elf_path, "_htif_halt")
     segs = s1.parse_elf_segments(elf_path, BUILD_DIR, name)
 
+    sail_cfg = RVC_SAIL_CFG if "rvv" in name else PMP_SAIL_CFG
     sail_log_path = BUILD_DIR / f"{name}.sail.log"
     sail_cmd = [
         str(s1.SAIL_BIN),
         "--config",
-        str(RVC_SAIL_CFG),
+        str(sail_cfg),
         "--trace-instr",
         "--trace-reg",
         "--trace-exception",

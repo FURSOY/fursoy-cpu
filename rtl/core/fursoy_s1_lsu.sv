@@ -218,10 +218,11 @@ module fursoy_s1_lsu
     input  logic              sfence_vma_rs1_zero_i,
     input  logic              sfence_vma_rs2_zero_i,
 
-    // Architectural Privileged State for LSU DTLB Translation
+    // Architectural Privileged State for LSU DTLB Translation & Data PMP
     input  logic [1:0]        priv_mode_i,
     input  logic [63:0]       satp_i,
     input  logic [63:0]       mstatus_i,
+    input  pmp_bus_t          pmp_bus_i,
 
     // L1D Maintenance & Serialization (M4)
     input  logic              dcache_clean_all_req_i,
@@ -401,14 +402,19 @@ module fursoy_s1_lsu
         VMEM_IDLE        = 3'd0,
         VMEM_DTLB_CHK    = 3'd1,
         VMEM_WAIT_TRT    = 3'd2,
-        VMEM_L1D_LD_REQ  = 3'd3,
-        VMEM_L1D_LD_WAIT = 3'd4,
-        VMEM_L1D_ST_WAIT = 3'd5
+        VMEM_PMP_CHK     = 3'd3,
+        VMEM_L1D_LD_REQ  = 3'd4,
+        VMEM_L1D_LD_WAIT = 3'd5,
+        VMEM_L1D_ST_WAIT = 3'd6
     } vmem_state_t;
 
     vmem_state_t vmem_state_q;
     logic        vmem_trt_alloc_q;
     logic [55:0] vmem_pa_q;
+    logic        vmem_pmp_rsp_valid;
+    logic        vmem_pmp_allow;
+    logic        l1d_load0_m2_kill;
+    logic        l1d_load1_m2_kill;
     wire       vmem_active = (vmem_state_q != VMEM_IDLE);
     wire [7:0] vmem_base_mask = (vec_mem_req_size_i == MEM_SIZE_BYTE) ? 8'h01 :
                                 (vec_mem_req_size_i == MEM_SIZE_HALF) ? 8'h03 :
@@ -818,6 +824,7 @@ module fursoy_s1_lsu
         .load0_req_rob_idx_i        (vmem_active ? vec_mem_req_rob_idx_i   : l1d_load0_req_rob_idx),
         .load0_req_rob_epoch_i      (vmem_active ? vec_mem_req_rob_epoch_i : l1d_load0_req_rob_epoch),
         .load0_req_is_amo_i         (vmem_active ? 1'b0                    : l1d_load0_req_is_amo),
+        .load0_m2_kill_i            (vmem_active ? 1'b0                    : l1d_load0_m2_kill),
         .load0_req_ready_o          (l1d_load0_req_ready),
 
         .load0_rsp_valid_o          (l1d_load0_rsp_valid),
@@ -837,6 +844,7 @@ module fursoy_s1_lsu
         .load1_req_pnew_i           (l1d_load1_req_pnew),
         .load1_req_rob_idx_i        (l1d_load1_req_rob_idx),
         .load1_req_rob_epoch_i      (l1d_load1_req_rob_epoch),
+        .load1_m2_kill_i            (vmem_active ? 1'b0                    : l1d_load1_m2_kill),
         .load1_req_ready_o          (l1d_load1_req_ready),
 
         .load1_rsp_valid_o          (l1d_load1_rsp_valid),
@@ -1193,7 +1201,20 @@ module fursoy_s1_lsu
         .mmio_rsp_valid_i           (mmio_rsp_valid_i),
         .mmio_rsp_rdata_i           (mmio_rsp_rdata_i),
         .mmio_rsp_error_i           (mmio_rsp_error_i),
-        .mmio_rsp_ready_o           (mmio_rsp_ready_o)
+        .mmio_rsp_ready_o           (mmio_rsp_ready_o),
+
+        .pmp_check_en_i             (1'b1),
+        .priv_mode_i                (priv_mode_i),
+        .mstatus_i                  (mstatus_i),
+        .pmp_bus_i                  (pmp_bus_i),
+        .l1d_load0_m2_kill_o        (l1d_load0_m2_kill),
+        .l1d_load1_m2_kill_o        (l1d_load1_m2_kill),
+        .vmem_pmp_req_valid_i       (vmem_state_q == VMEM_PMP_CHK),
+        .vmem_pmp_req_is_store_i    (vec_mem_req_is_store_i),
+        .vmem_pmp_req_size_i        (vec_mem_req_size_i),
+        .vmem_pmp_req_pa_i          (vmem_pa_q),
+        .vmem_pmp_rsp_valid_o       (vmem_pmp_rsp_valid),
+        .vmem_pmp_allow_o           (vmem_pmp_allow)
     );
 
     // =========================================================================
@@ -1240,7 +1261,7 @@ module fursoy_s1_lsu
                             vmem_state_q            <= VMEM_IDLE;
                         end else begin
                             vmem_pa_q    <= dtlb0_pa;
-                            vmem_state_q <= vec_mem_req_is_store_i ? VMEM_L1D_ST_WAIT : VMEM_L1D_LD_REQ;
+                            vmem_state_q <= VMEM_PMP_CHK;
                         end
                     end else begin
                         vmem_trt_alloc_q <= 1'b1;
@@ -1264,6 +1285,19 @@ module fursoy_s1_lsu
                             vmem_state_q            <= VMEM_IDLE;
                         end else begin
                             vmem_pa_q    <= resolved_pa;
+                            vmem_state_q <= VMEM_PMP_CHK;
+                        end
+                    end
+                end
+
+                VMEM_PMP_CHK: begin
+                    if (vmem_pmp_rsp_valid) begin
+                        if (!vmem_pmp_allow) begin
+                            vec_mem_rsp_valid_o     <= 1'b1;
+                            vec_mem_rsp_exception_o <= 1'b1;
+                            vec_mem_rsp_cause_o     <= vec_mem_req_is_store_i ? 5'd7 : 5'd5;
+                            vmem_state_q            <= VMEM_IDLE;
+                        end else begin
                             vmem_state_q <= vec_mem_req_is_store_i ? VMEM_L1D_ST_WAIT : VMEM_L1D_LD_REQ;
                         end
                     end

@@ -50,6 +50,11 @@ _start:
     li   t0, 7
     csrw mcounteren, t0
     csrw scounteren, t0
+    # S3B-M2a (Invariant I5): permissive PMP entry 0 before S-mode PLIC test
+    li   t0, -1
+    csrw pmpaddr0, t0
+    li   t0, 0x1f
+    csrw pmpcfg0, t0
 
     # -------------------------------------------------------------------------
     # Test 1: Private per-hart DRAM store/load verification (non-shared line)

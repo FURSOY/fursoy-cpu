@@ -350,10 +350,7 @@ module fursoy_s2_soc
 
         for (genvar h = 0; h < NUM_HARTS; h++) begin : gen_mem_decode_coh
             wire [63:0] l1i_byte_addr = {8'b0, l1i_bus_rd_req_addr[h], 6'b0};
-            wire        l1i_pmp_deny  = (csr_priv_mode_o[h] != 2'b11) &&
-                                        (l1i_byte_addr >= DRAM_BASE_ADDR) &&
-                                        (l1i_byte_addr < (DRAM_BASE_ADDR + 64'h20_0000));
-            wire        l1i_in_dram   = (l1i_byte_addr >= DRAM_BASE_ADDR) && (l1i_byte_addr < DRAM_END_ADDR) && !l1i_pmp_deny;
+            wire        l1i_in_dram   = (l1i_byte_addr >= DRAM_BASE_ADDR) && (l1i_byte_addr < DRAM_END_ADDR);
             wire        l1i_unmapped  = l1i_bus_rd_req_valid[h] && !l1i_in_dram;
 
             wire [63:0] ptw_byte_addr = {8'h0, ptw_mem_req_addr[h]};
@@ -519,10 +516,7 @@ module fursoy_s2_soc
 
         for (genvar h = 0; h < NUM_HARTS; h++) begin : gen_mem_decode
             wire [63:0] l1i_byte_addr = {8'b0, l1i_bus_rd_req_addr[h], 6'b0};
-            wire        l1i_pmp_deny  = (csr_priv_mode_o[h] != 2'b11) &&
-                                        (l1i_byte_addr >= DRAM_BASE_ADDR) &&
-                                        (l1i_byte_addr < (DRAM_BASE_ADDR + 64'h20_0000));
-            wire        l1i_in_dram   = (l1i_byte_addr >= DRAM_BASE_ADDR) && (l1i_byte_addr < DRAM_END_ADDR) && !l1i_pmp_deny;
+            wire        l1i_in_dram   = (l1i_byte_addr >= DRAM_BASE_ADDR) && (l1i_byte_addr < DRAM_END_ADDR);
             wire        l1i_unmapped  = l1i_bus_rd_req_valid[h] && !l1i_in_dram;
 
             wire [63:0] ptw_byte_addr = {8'h0, ptw_mem_req_addr[h]};

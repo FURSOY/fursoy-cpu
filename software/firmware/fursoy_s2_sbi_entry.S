@@ -40,6 +40,12 @@ _start:
     csrw    mcounteren, t0
     csrw    scounteren, t0
 
+    /* S3B-M2a (Invariant I5): Program permissive NAPOT PMP entry 0 for S/U-mode payload */
+    li      t0, -1
+    csrw    pmpaddr0, t0
+    li      t0, 0x1f            /* A=NAPOT (11), X=1, W=1, R=1, L=0 */
+    csrw    pmpcfg0, t0
+
     /* Enable M-mode software interrupt (MSIE, bit 3) */
     li      t0, (1 << 3)
     csrw    mie, t0

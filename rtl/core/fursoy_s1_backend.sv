@@ -225,10 +225,11 @@ module fursoy_s1_backend
     input  logic              sfence_vma_rs1_zero_i,
     input  logic              sfence_vma_rs2_zero_i,
 
-    // Architectural Privileged State for LSU DTLB Translation
+    // Architectural Privileged State for LSU DTLB Translation & Data PMP
     input  logic [1:0]        priv_mode_i,
     input  logic [63:0]       satp_i,
     input  logic [63:0]       mstatus_i,
+    input  pmp_bus_t          pmp_bus_i,
 
     // L1D Maintenance & Serialization (M4)
     input  logic              dcache_clean_all_req_i,
@@ -1498,6 +1499,7 @@ module fursoy_s1_backend
         .priv_mode_i             (priv_mode_i),
         .satp_i                  (satp_i),
         .mstatus_i               (mstatus_i),
+        .pmp_bus_i               (pmp_bus_i),
 
         .dcache_clean_all_req_i  (dcache_clean_all_req_i),
         .dcache_clean_all_done_o (dcache_clean_all_done_o),

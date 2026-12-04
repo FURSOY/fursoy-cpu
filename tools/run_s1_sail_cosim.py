@@ -26,6 +26,7 @@ REPORT = ROOT / "results/s1-sail-cosim.json"
 
 SAIL_BIN = ROOT / "tools/sail/bin/bin/sail_riscv_sim"
 SAIL_CFG = ROOT / "tools/sail/fursoy_s1_sail_config.json"
+PMP_SAIL_CFG = ROOT / "tools/sail/fursoy_s3b_m2_sail_config.json"
 TB_CPP = ROOT / "verification/s1_sail_cosim_tb.cpp"
 
 LINKER_SCRIPT = r"""
@@ -408,6 +409,11 @@ vec_dst:
 .section .text.init
 .globl _start
 _start:
+    # S3B-M2a (Invariant I5): permissive PMP entry 0 before entering S-mode
+    li   t0, -1
+    csrw pmpaddr0, t0
+    li   t0, 0x1f
+    csrw pmpcfg0, t0
     la   t0, m_trap_handler
     csrw mtvec, t0
     la   t0, s_trap_handler
@@ -651,6 +657,11 @@ amo_dword:
 .section .text.init
 .globl _start
 _start:
+    # S3B-M2a (Invariant I5): permissive PMP entry 0 before MPRV/S-mode tests
+    li   t0, -1
+    csrw pmpaddr0, t0
+    li   t0, 0x1f
+    csrw pmpcfg0, t0
     la   t0, m_trap_handler
     csrw mtvec, t0
     csrw mstatus, zero        # Align reset MPP=0 across Sail & Fursoy before MPRV test
@@ -1384,11 +1395,12 @@ def main() -> int:
         segs = parse_elf_segments(elf_path, BUILD_DIR, name)
 
         # 1. Run Sail Golden Reference
+        sail_cfg = SAIL_CFG if "rvv" in name else PMP_SAIL_CFG
         sail_log_path = BUILD_DIR / f"{name}.sail.log"
         sail_cmd = [
             str(SAIL_BIN),
             "--config",
-            str(SAIL_CFG),
+            str(sail_cfg),
             "--trace-instr",
             "--trace-arch-regs",
             "--trace-csr",

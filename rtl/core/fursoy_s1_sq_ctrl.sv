@@ -88,6 +88,10 @@ module fursoy_s1_sq_ctrl
     input  rob_epoch_t        trt_delivery_rob_epoch_i,
     input  logic              trt_sq_is_dram_i,
 
+    // S3B-M2a Registered 1-Cycle Store/AMO/SC/MMIO PMP Check Results
+    input  logic [SQ_DEPTH-1:0] sq_pmp_done_set_i,
+    input  logic [SQ_DEPTH-1:0] sq_pmp_deny_set_i,
+
     // Store Data Snoop & Dispatch Data Inputs
     input  logic [63:0]       prf_r5_data_i,
     input  logic [63:0]       fprf_r3_data_i,
@@ -159,6 +163,9 @@ module fursoy_s1_sq_ctrl
     output logic [SQ_DEPTH*8-1:0]        sq_mask_flat_o,
     output logic [SQ_DEPTH-1:0]          sq_data_valid_o,
     output logic [SQ_DEPTH-1:0]          sq_is_sc_o,
+    output logic [SQ_DEPTH-1:0]          sq_is_amo_o,
+    output logic [SQ_DEPTH-1:0]          sq_is_fence_o,
+    output logic [SQ_DEPTH*2-1:0]        sq_size_flat_o,
     output logic [SQ_DEPTH-1:0]          sq_completed_o,
     output logic [SQ_DEPTH-1:0]          sq_sc_success_o,
     output logic [SQ_DEPTH-1:0]          sq_blocks_spec_o,
@@ -178,6 +185,7 @@ module fursoy_s1_sq_ctrl
     output logic                sq_hd_is_amo_o,
     output logic                sq_hd_is_mmio_o,
     output logic                sq_hd_pa_valid_o,
+    output logic                sq_hd_pmp_done_o,
     output logic                sq_hd_data_valid_o,
     output logic                sq_hd_is_fp_o,
     output logic                sq_hd_head_match_o,
@@ -307,6 +315,7 @@ module fursoy_s1_sq_ctrl
     logic [SQ_DEPTH-1:0] sq_sc_success_q;
     logic [SQ_DEPTH-1:0] sq_exc_pend_q;
     logic [4:0]          sq_exc_cause_q  [SQ_DEPTH];
+    logic [SQ_DEPTH-1:0] sq_pmp_done_q;
     logic [SQ_DEPTH-1:0] sq_completed_q;
     logic [SQ_DEPTH-1:0] sq_committed_q;
     logic [SQ_DEPTH-1:0] sq_drained_q;
@@ -328,6 +337,7 @@ module fursoy_s1_sq_ctrl
         for (gp = 0; gp < SQ_DEPTH; gp++) begin : gen_pack_sq
             assign sq_pa_word_flat_o[gp*53 +: 53]             = sq_pa_q[gp][55:3];
             assign sq_mask_flat_o[gp*8 +: 8]                  = sq_mask_q[gp];
+            assign sq_size_flat_o[gp*2 +: 2]                  = sq_size_q[gp];
             assign sq_age_col_flat_o[gp*SQ_DEPTH +: SQ_DEPTH] = sq_age_col_q[gp];
         end
     endgenerate
@@ -337,6 +347,8 @@ module fursoy_s1_sq_ctrl
     assign sq_pa_valid_o      = sq_pa_valid_q;
     assign sq_data_valid_o    = sq_data_valid_q;
     assign sq_is_sc_o         = sq_is_sc_q;
+    assign sq_is_amo_o        = sq_is_amo_q;
+    assign sq_is_fence_o      = sq_is_fence_q;
     assign sq_completed_o     = sq_completed_q;
     assign sq_sc_success_o    = sq_sc_success_q;
     assign sq_blocks_spec_o   = sq_blocks_spec_q;
@@ -397,7 +409,7 @@ module fursoy_s1_sq_ctrl
     // -------------------------------------------------------------------------
     logic        sq_hd_valid, sq_hd_committed, sq_hd_completed, sq_hd_drained;
     logic        sq_hd_exc_pend, sq_hd_is_sc, sq_hd_sc_succ, sq_hd_is_amo;
-    logic        sq_hd_is_fence, sq_hd_is_mmio, sq_hd_pa_valid, sq_hd_data_valid, sq_hd_is_fp;
+    logic        sq_hd_is_fence, sq_hd_is_mmio, sq_hd_pa_valid, sq_hd_pmp_done, sq_hd_data_valid, sq_hd_is_fp;
     logic        sq_hd_head_match;
     logic [55:0] sq_hd_pa;
     logic [7:0]  sq_hd_mask;
@@ -419,6 +431,7 @@ module fursoy_s1_sq_ctrl
         sq_hd_is_fence   = |(sq_drain_head_oh_q & sq_is_fence_q);
         sq_hd_is_mmio    = |(sq_drain_head_oh_q & sq_is_mmio_q);
         sq_hd_pa_valid   = |(sq_drain_head_oh_q & sq_pa_valid_q);
+        sq_hd_pmp_done   = |(sq_drain_head_oh_q & sq_pmp_done_q);
         sq_hd_data_valid = |(sq_drain_head_oh_q & sq_data_valid_q);
         sq_hd_is_fp      = |(sq_drain_head_oh_q & sq_is_fp_q);
         sq_hd_head_match = |(sq_drain_head_oh_q & sq_head_match_q);
@@ -455,6 +468,7 @@ module fursoy_s1_sq_ctrl
     assign sq_hd_is_amo_o          = sq_hd_is_amo;
     assign sq_hd_is_mmio_o         = sq_hd_is_mmio;
     assign sq_hd_pa_valid_o        = sq_hd_pa_valid;
+    assign sq_hd_pmp_done_o        = sq_hd_pmp_done;
     assign sq_hd_data_valid_o      = sq_hd_data_valid;
     assign sq_hd_is_fp_o           = sq_hd_is_fp;
     assign sq_hd_head_match_o      = sq_hd_head_match;
@@ -620,8 +634,8 @@ module fursoy_s1_sq_ctrl
             s_at_drain   = sq_drain_head_oh_q[s];
             s_at_rob_hd  = sq_head_match_q[s];
             s_exc_ok     = sq_valid_q[s] && !sq_committed_q[s] && sq_exc_pend_q[s] && !sq_completed_q[s];
-            s_norm_base  = sq_valid_q[s] && !sq_committed_q[s] && sq_pa_valid_q[s] && sq_data_valid_q[s] &&
-                           !sq_exc_pend_q[s] && !sq_completed_q[s] && !sq_is_mmio_q[s];
+            s_norm_base  = sq_valid_q[s] && !sq_committed_q[s] && sq_pa_valid_q[s] && sq_pmp_done_q[s] &&
+                           sq_data_valid_q[s] && !sq_exc_pend_q[s] && !sq_completed_q[s] && !sq_is_mmio_q[s];
             s_fence_ok   = !sq_is_fence_q[s] || (s_at_drain && l1d_quiescent_i);
             s_sc_ok_gate = !sq_is_sc_q[s] || (!SMP_COHERENCE_EN ? s_at_rob_hd :
                            (s_at_drain && s_at_rob_hd &&
@@ -917,6 +931,7 @@ module fursoy_s1_sq_ctrl
                     sq_sc_success_q[s] <= 1'b0;
                     sq_exc_pend_q[s]   <= 1'b0;
                     sq_exc_cause_q[s]  <= 5'd0;
+                    sq_pmp_done_q[s]   <= 1'b0;
                     sq_completed_q[s]  <= 1'b0;
                     sq_committed_q[s]  <= 1'b0;
                     sq_drained_q[s]    <= 1'b0;
@@ -945,14 +960,20 @@ module fursoy_s1_sq_ctrl
                                            (s_agu_hit   ? (!sq_is_fence_q[s] && !agu0_is_dram_i)   : sq_is_mmio_q[s]));
                     sq_sc_success_q[s] <= sq_alloc_any_oh[s] ? 1'b0 :
                                           ((sq_p2_comp_oh[s] && sq_is_sc_q[s]) ? sc_ok_i : sq_sc_success_q[s]);
+                    sq_pmp_done_q[s]   <= sq_alloc1_oh[s] ? (uop1_class_i == UOP_FENCE) :
+                                          (sq_alloc0_oh[s] ? (uop0_class_i == UOP_FENCE) :
+                                           (sq_pmp_done_q[s] || sq_pmp_done_set_i[s]));
                     sq_exc_pend_q[s]   <= !sq_alloc_any_oh[s] &&
-                                          (sq_exc_pend_q[s] || (sq_agu_oh[s] && agu_align_fault_i) || s_agu_dtlb_ex || s_trt_ex);
+                                          (sq_exc_pend_q[s] || (sq_agu_oh[s] && agu_align_fault_i) ||
+                                           s_agu_dtlb_ex || s_trt_ex || sq_pmp_deny_set_i[s]);
                     if (s_trt_ex) begin
                         sq_exc_cause_q[s] <= trt_delivery_page_fault_i ? 5'd15 : 5'd7;
                     end else if (sq_agu_oh[s] && agu_align_fault_i) begin
                         sq_exc_cause_q[s] <= agu_exc_cause_i;
                     end else if (s_agu_dtlb_ex) begin
                         sq_exc_cause_q[s] <= dtlb_page_fault_i ? 5'd15 : 5'd7;
+                    end else if (sq_pmp_deny_set_i[s] && !sq_exc_pend_q[s]) begin
+                        sq_exc_cause_q[s] <= 5'd7;
                     end
                 end
             end

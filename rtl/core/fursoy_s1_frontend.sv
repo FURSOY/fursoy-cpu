@@ -45,7 +45,8 @@ module fursoy_s1_frontend
     input  logic [63:0]       satp_i,
     input  logic [2:0]        fcsr_frm_i,
     input  logic [63:0]       vtype_i,
-    input  logic              pmp_allow_i,          // PMP execution permission
+    input  logic              pmp_allow_i,          // Legacy external PMP override (tied 1 in SoC)
+    input  pmp_bus_t          pmp_bus_i,            // Pre-decoded 16-entry PMP bus (Invariant I5)
 
     // -------------------------------------------------------------------------
     // Redirect Interfaces (Deterministic Priority Hierarchy per Section 11)
@@ -345,6 +346,7 @@ module fursoy_s1_frontend
     wire [63:0]  f3_pc;
     wire [63:0]  f3_data;
     wire [127:0] f3_data_128;
+    wire [2:0]   f3_pmp_word_ok;
     wire         f3_exception_valid;
     wire [4:0]  f3_exception_cause;
     wire [63:0] f3_fault_addr;
@@ -496,6 +498,12 @@ module fursoy_s1_frontend
         .event_itlb_miss_o        (itlb_event_miss)
     );
 
+    // Shared Frontend PMP Check wires between u_ptw and u_l1i
+    logic        ptw_pmp_req_valid;
+    logic [55:0] ptw_pmp_req_addr;
+    logic        ptw_pmp_rsp_valid;
+    logic        ptw_pmp_rsp_allow;
+
     // Shared PTW Instance
     fursoy_s1_ptw u_ptw (
         .clk_i                    (clk_i),
@@ -503,6 +511,10 @@ module fursoy_s1_frontend
         .priv_mode_i              (priv_mode_i),
         .mstatus_i                (mstatus_i),
         .satp_i                   (satp_i),
+        .pmp_req_valid_o          (ptw_pmp_req_valid),
+        .pmp_req_addr_o           (ptw_pmp_req_addr),
+        .pmp_rsp_valid_i          (ptw_pmp_rsp_valid),
+        .pmp_rsp_allow_i          (ptw_pmp_rsp_allow),
         .sfence_vma_valid_i       (sfence_vma_valid_i),
         .sfence_active_i          (sfence_active_i),
 
@@ -821,6 +833,13 @@ module fursoy_s1_frontend
         .f1_req_pa_i              (itlb_rsp_pa),
         .f1_req_page_fault_i      (itlb_rsp_page_fault),
         .f1_req_access_fault_i    (itlb_rsp_access_fault),
+        .pmp_check_en_i           (1'b1),
+        .priv_mode_i              (priv_mode_i),
+        .pmp_bus_i                (pmp_bus_i),
+        .ptw_pmp_req_valid_i      (ptw_pmp_req_valid),
+        .ptw_pmp_req_addr_i       (ptw_pmp_req_addr),
+        .ptw_pmp_rsp_valid_o      (ptw_pmp_rsp_valid),
+        .ptw_pmp_rsp_allow_o      (ptw_pmp_rsp_allow),
         .l1i_ready_o              (l1i_ready),
 
         .stall_f3_i               (f3_stall),
@@ -836,6 +855,7 @@ module fursoy_s1_frontend
         .f3_pc_o                  (f3_pc),
         .f3_data_o                (f3_data),
         .f3_data_128_o            (f3_data_128),
+        .f3_pmp_word_ok_o         (f3_pmp_word_ok),
         .f3_exception_valid_o     (f3_exception_valid),
         .f3_exception_cause_o     (f3_exception_cause),
         .f3_fault_addr_o          (f3_fault_addr),
@@ -1051,6 +1071,10 @@ module fursoy_s1_frontend
         logic        p0_cross, p1_cross;
         logic [2:0]  hw_after_0, hw_after_1;
         logic [1:0]  hw1;
+        logic [4:0]  hw_pmp_ok;
+        logic        i0_pmp_fault, i1_pmp_fault;
+        logic [63:0] i0_fault_addr, i1_fault_addr;
+        logic [63:0] f3_pc_next8;
 
         fq_entry0          = '0;
         fq_entry1          = '0;
@@ -1086,6 +1110,13 @@ module fursoy_s1_frontend
         p0_is_32 = 1'b0; p1_is_32 = 1'b0;
         p0_cross = 1'b0; p1_cross = 1'b0;
         hw_after_0 = 3'd0; hw_after_1 = 3'd0; hw1 = 2'd0;
+        // Per-halfword IFetch PMP permissions from L1I F2 tri-word checker ({W2, W1, W0})
+        hw_pmp_ok     = {f3_pmp_word_ok[2], f3_pmp_word_ok[1], f3_pmp_word_ok[1], f3_pmp_word_ok[0], f3_pmp_word_ok[0]};
+        i0_pmp_fault  = 1'b0; i1_pmp_fault  = 1'b0;
+        i0_fault_addr = 64'd0; i1_fault_addr = 64'd0;
+        // Same-64B-line next-8B address (only used when !p0_cross / !p1_cross, i.e., f3_pc[5:3] != 3'b111,
+        // so bit-5 never carries -> 3-bit adder eliminates 61-bit ripple path in frontend glue!)
+        f3_pc_next8   = {f3_pc[63:6], f3_pc[5:3] + 3'd1, 3'b000};
 
         if (f3_valid_eff) begin
             if (f3_exception_valid) begin
@@ -1149,15 +1180,36 @@ module fursoy_s1_frontend
                 fq_entry0.csr_chkpt      = i0_csr_chkpt;
             end else begin
                 // Case 3: Normal 2-wide halfword extraction from pre-decoded hw_*[0..3]
+                // Tier-2 Per-Instruction / 4B-Straddle IFetch PMP check (slice3-v1.md §4.2):
+                //   - Denied 2nd instruction in an 8B block faults cleanly (cause=1, tval=PC).
+                //   - 32-bit instruction straddling a 4B PMP boundary ([PC..PC+1] ok, [PC+2..PC+3]
+                //     denied) traps precisely with cause=1, epc=PC, mtval/stval=PC+2.
+                //   - Instructions after a taken transfer (i0_taken_xfer) are masked before faulting.
                 i0_hw    = f3_cur_hw;
+                i0_pc    = {f3_pc[63:3], i0_hw, 1'b0};
                 p0_is_32 = hw_is_32[i0_hw];
                 p0_cross = p0_is_32 && (i0_hw == 2'd3) && f3_at_line_end;
 
-                if (p0_cross) begin
+                if (!hw_pmp_ok[{1'b0, i0_hw}]) begin
+                    i0_pmp_fault  = 1'b1;
+                    i0_fault_addr = i0_pc;
+                end else if (p0_is_32 && !p0_cross && !hw_pmp_ok[{1'b0, i0_hw} + 3'd1]) begin
+                    i0_pmp_fault  = 1'b1;
+                    i0_fault_addr = (i0_hw == 2'd1) ? {f3_pc[63:3], 3'b100} : f3_pc_next8;
+                end
+
+                if (i0_pmp_fault) begin
+                    fq_entry0.valid           = 1'b1;
+                    fq_entry0.pc              = i0_pc;
+                    fq_entry0.inst            = 32'd0;
+                    fq_entry0.is_rvc          = 1'b0;
+                    fq_entry0.exception_valid = 1'b1;
+                    fq_entry0.exception_cause = 5'd1;
+                    fq_entry0.fault_addr      = i0_fault_addr;
+                end else if (p0_cross) begin
                     f3_arm_split_hold = 1'b1;
                 end else begin
                     i0_valid       = 1'b1;
-                    i0_pc          = {f3_pc[63:3], i0_hw, 1'b0};
                     i0_is_rvc      = !p0_is_32;
                     i0_inst        = hw_inst[i0_hw];
                     i0_is_br       = hw_is_br[i0_hw];
@@ -1179,14 +1231,30 @@ module fursoy_s1_frontend
                         if (hw_after_0 < 3'd4) begin
                             hw1      = hw_after_0[1:0];
                             i1_hw    = hw1;
+                            i1_pc    = {f3_pc[63:3], hw1, 1'b0};
                             p1_is_32 = hw_is_32[hw1];
                             p1_cross = p1_is_32 && (hw1 == 2'd3) && f3_at_line_end;
 
-                            if (p1_cross) begin
+                            if (!hw_pmp_ok[{1'b0, hw1}]) begin
+                                i1_pmp_fault  = 1'b1;
+                                i1_fault_addr = i1_pc;
+                            end else if (p1_is_32 && !p1_cross && !hw_pmp_ok[{1'b0, hw1} + 3'd1]) begin
+                                i1_pmp_fault  = 1'b1;
+                                i1_fault_addr = (hw1 == 2'd1) ? {f3_pc[63:3], 3'b100} : f3_pc_next8;
+                            end
+
+                            if (i1_pmp_fault) begin
+                                fq_entry1.valid           = 1'b1;
+                                fq_entry1.pc              = i1_pc;
+                                fq_entry1.inst            = 32'd0;
+                                fq_entry1.is_rvc          = 1'b0;
+                                fq_entry1.exception_valid = 1'b1;
+                                fq_entry1.exception_cause = 5'd1;
+                                fq_entry1.fault_addr      = i1_fault_addr;
+                            end else if (p1_cross) begin
                                 f3_arm_split_hold = 1'b1;
                             end else begin
                                 i1_valid       = 1'b1;
-                                i1_pc          = {f3_pc[63:3], hw1, 1'b0};
                                 i1_is_rvc      = !p1_is_32;
                                 i1_inst        = hw_inst[hw1];
                                 i1_is_br       = hw_is_br[hw1];
@@ -1218,7 +1286,7 @@ module fursoy_s1_frontend
                     end
                 end
 
-                // Early JAL / C.J redirect candidate
+                // Early JAL / C.J redirect candidate (never fired on PMP-faulted inst)
                 if (i0_jal_redir) begin
                     f3_ej_cand_valid   = 1'b1;
                     f3_ej_cand_base_pc = i0_pc;
@@ -1236,38 +1304,42 @@ module fursoy_s1_frontend
                 end
 
                 // Phantom or cross-64B-line BPU redirect candidate
-                if (!f3_hold_block && !f3_ej_cand_valid &&
+                if (!i0_pmp_fault && !i1_pmp_fault && !f3_hold_block && !f3_ej_cand_valid &&
                     f3_bpu_meta.pred_redirect && !i0_taken_xfer && !i1_taken_xfer) begin
                     f3_ph_cand_valid = 1'b1;
                 end
 
-                fq_entry0.valid          = i0_valid;
-                fq_entry0.pc             = i0_pc;
-                fq_entry0.inst           = i0_inst;
-                fq_entry0.is_rvc         = i0_is_rvc;
-                fq_entry0.pred_taken     = i0_pred_taken;
-                fq_entry0.pred_target    = i0_pred_target;
-                fq_entry0.is_branch      = i0_is_br;
-                fq_entry0.is_jal         = i0_is_jal;
-                fq_entry0.is_jalr        = i0_is_jalr;
-                fq_entry0.br_type        = i0_br_type;
-                fq_entry0.pre_branch_ghr = i0_pre_ghr;
-                fq_entry0.ras_chkpt      = i0_ras_chkpt;
-                fq_entry0.csr_chkpt      = i0_csr_chkpt;
+                if (!i0_pmp_fault) begin
+                    fq_entry0.valid          = i0_valid;
+                    fq_entry0.pc             = i0_pc;
+                    fq_entry0.inst           = i0_inst;
+                    fq_entry0.is_rvc         = i0_is_rvc;
+                    fq_entry0.pred_taken     = i0_pred_taken;
+                    fq_entry0.pred_target    = i0_pred_target;
+                    fq_entry0.is_branch      = i0_is_br;
+                    fq_entry0.is_jal         = i0_is_jal;
+                    fq_entry0.is_jalr        = i0_is_jalr;
+                    fq_entry0.br_type        = i0_br_type;
+                    fq_entry0.pre_branch_ghr = i0_pre_ghr;
+                    fq_entry0.ras_chkpt      = i0_ras_chkpt;
+                    fq_entry0.csr_chkpt      = i0_csr_chkpt;
+                end
 
-                fq_entry1.valid          = i1_valid;
-                fq_entry1.pc             = i1_pc;
-                fq_entry1.inst           = i1_inst;
-                fq_entry1.is_rvc         = i1_is_rvc;
-                fq_entry1.pred_taken     = i1_pred_taken;
-                fq_entry1.pred_target    = i1_pred_target;
-                fq_entry1.is_branch      = i1_is_br;
-                fq_entry1.is_jal         = i1_is_jal;
-                fq_entry1.is_jalr        = i1_is_jalr;
-                fq_entry1.br_type        = i1_br_type;
-                fq_entry1.pre_branch_ghr = i1_pre_ghr;
-                fq_entry1.ras_chkpt      = i1_ras_chkpt;
-                fq_entry1.csr_chkpt      = i1_csr_chkpt;
+                if (!i1_pmp_fault) begin
+                    fq_entry1.valid          = i1_valid;
+                    fq_entry1.pc             = i1_pc;
+                    fq_entry1.inst           = i1_inst;
+                    fq_entry1.is_rvc         = i1_is_rvc;
+                    fq_entry1.pred_taken     = i1_pred_taken;
+                    fq_entry1.pred_target    = i1_pred_target;
+                    fq_entry1.is_branch      = i1_is_br;
+                    fq_entry1.is_jal         = i1_is_jal;
+                    fq_entry1.is_jalr        = i1_is_jalr;
+                    fq_entry1.br_type        = i1_br_type;
+                    fq_entry1.pre_branch_ghr = i1_pre_ghr;
+                    fq_entry1.ras_chkpt      = i1_ras_chkpt;
+                    fq_entry1.csr_chkpt      = i1_csr_chkpt;
+                end
             end
         end
     end

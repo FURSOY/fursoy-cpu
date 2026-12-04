@@ -863,7 +863,11 @@ int main(int argc, char** argv) {
                 saw_illegal_mem_req = true;
             }
             if (tb.dut->test_dtlb_rsp_valid_o) {
-                if (tb.dut->test_dtlb_rsp_page_fault_o) {
+                // S3B-M2a (Invariant I5 / slice3-v1.md §4.2): Non-DRAM PTW PA raises
+                // Access Fault (rsp_access_fault_o=1, rsp_page_fault_o=0), NOT Page Fault.
+                assert(!tb.dut->test_dtlb_rsp_page_fault_o &&
+                       "PROP_M9_12 FAILED: PTW MMIO address raised page_fault instead of access_fault!");
+                if (tb.dut->test_dtlb_rsp_access_fault_o) {
                     saw_ptw_rejection = true;
                     break;
                 }
@@ -880,7 +884,7 @@ int main(int argc, char** argv) {
         tb.step();
 
         assert(!saw_illegal_mem_req && "PROP_M9_12 FAILED: PTW issued memory bus request to MMIO address!");
-        assert(saw_ptw_rejection && "PROP_M9_12 FAILED: PTW MMIO address did not raise page fault!");
+        assert(saw_ptw_rejection && "PROP_M9_12 FAILED: PTW MMIO address did not raise access fault!");
 
         // 2. Unmapped MMIO write error response -> Store Access Fault (mcause=7, mtval=addr)
         uint64_t unmapped_addr = 0x03000020ULL;

@@ -55,6 +55,7 @@ module fursoy_s1_l1d
     input  rob_idx_t          load0_req_rob_idx_i,
     input  rob_epoch_t        load0_req_rob_epoch_i,
     input  logic              load0_req_is_amo_i,
+    input  logic              load0_m2_kill_i,      // S3B-M2a: 1-cycle registered M2 PMP kill (off SRAM path)
     output logic              load0_req_ready_o,
 
     // Stage M2 Response for Port 2 / AGU0 (1 cycle after M1 accept)
@@ -78,6 +79,7 @@ module fursoy_s1_l1d
     input  preg_t             load1_req_pnew_i,
     input  rob_idx_t          load1_req_rob_idx_i,
     input  rob_epoch_t        load1_req_rob_epoch_i,
+    input  logic              load1_m2_kill_i,      // S3B-M2a: 1-cycle registered M2 PMP kill (off SRAM path)
     output logic              load1_req_ready_o,
 
     // Stage M2 Response for Port 3 / AGU1 (1 cycle after M1 accept)
@@ -1211,7 +1213,7 @@ module fursoy_s1_l1d
     assign sc_acquire_ok_o       = sc_case_a_fire || sc_beat1_win;
 
     // --- 2h. Demand Load 0 M2 Evaluation (Parallel 4-Way Format + Shared P0 Compare!) ---
-    wire m2_l0_squashed = flush_valid_i ||
+    wire m2_l0_squashed = flush_valid_i || load0_m2_kill_i ||
                           (recover_valid_i && (rob_dist(m2_l0_q.rob_idx, rob_head_i) > rec_rob_dist));
     wire m2_l0_valid_eff = m2_l0_q.valid && !m2_l0_squashed;
 
@@ -1299,7 +1301,7 @@ module fursoy_s1_l1d
     wire [49:0] m2_l1_line = m2_l1_q.pa[55:6];
     wire [2:0]  m2_l1_bank = m2_l1_q.pa[5:3];
 
-    wire m2_l1_squashed  = flush_valid_i ||
+    wire m2_l1_squashed  = flush_valid_i || load1_m2_kill_i ||
                            (recover_valid_i && (rob_dist(m2_l1_q.rob_idx, rob_head_i) > rec_rob_dist));
     wire m2_l1_valid_eff = m2_l1_q.valid && !m2_l1_squashed;
 

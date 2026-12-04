@@ -1244,6 +1244,29 @@ package fursoy_s1_pkg;
         tage_csr_bundle_t csr_chkpt;
     } fetch_queue_entry_t;
 
+    // -------------------------------------------------------------------------
+    // Slice-3B S3B-M2a Pre-Decoded 16-Entry PMP Types (Invariant I5, G=0)
+    // -------------------------------------------------------------------------
+    localparam int unsigned PMP_ENTRIES    = 16;
+    localparam logic [1:0]  PMP_OP_FETCH   = 2'b00;
+    localparam logic [1:0]  PMP_OP_LOAD    = 2'b01;
+    localparam logic [1:0]  PMP_OP_STORE   = 2'b10;
+    localparam logic [1:0]  PMP_OP_AMO     = 2'b11;
+
+    // Registered pre-decoded PMP broadcast bus (CSR -> Frontend / LSU).
+    // cfg[i]         = {L, A[1:0], X, W, R} (bits [6:5] hardwired 0).
+    // addr[i]        = pmpaddr[i][53:0] (4-byte word granularity, G=0).
+    // napot_k[i]     = Pre-decoded on CSR write: (A==NAPOT) ? min(54, ctz(~addr)+1) : 0.
+    // tor_valid[i]   = Pre-decoded on CSR write: ((i==0 ? 0 : addr[i-1]) < addr[i]).
+    // bank_active[b] = Any entry in 4-entry bank b (4*b..4*b+3) has A != OFF.
+    typedef struct packed {
+        logic [15:0][5:0]  cfg;
+        logic [15:0][53:0] addr;
+        logic [15:0][5:0]  napot_k;
+        logic [15:0]       tor_valid;
+        logic [3:0]        bank_active;
+    } pmp_bus_t;
+
 endpackage
 
 `endif // FURSOY_S1_PKG_SV

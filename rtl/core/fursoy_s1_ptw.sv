@@ -30,6 +30,12 @@ module fursoy_s1_ptw
     input  logic [63:0]       mstatus_i,
     input  logic [63:0]       satp_i,
 
+    // Shared Frontend PMP Check Interface (routed to fursoy_s1_l1i.u_pmp_chk, Invariant I5)
+    output logic              pmp_req_valid_o,
+    output logic [55:0]       pmp_req_addr_o,
+    input  logic              pmp_rsp_valid_i,
+    input  logic              pmp_rsp_allow_i,
+
     // Translation ordering controls (SFENCE.VMA, §4.2.1 of the privileged spec).
     // sfence_vma_valid_i : 1-cycle pulse when SFENCE.VMA retires.
     // sfence_active_i    : high while the post-SFENCE store-queue drain and
@@ -153,20 +159,19 @@ module fursoy_s1_ptw
     logic [1:0]  rsp_level_q;
     logic [63:0] rsp_pte_q;
 
-    // -------------------------------------------------------------------------
-    // Walk ordering against SFENCE.VMA / satp updates
-    // -------------------------------------------------------------------------
-    // PTE reads bypass L1D and read DRAM directly. Page-table stores become
-    // visible to this walker once SFENCE.VMA has drained the store queue and the
-    // L1D clean-all sweep has written dirty lines back (sfence_active_i low).
-    // A walk that is in flight when SFENCE.VMA retires (or satp changes) may have
-    // read stale PTEs, so its result is discarded and the walk restarts from the
-    // root once the clean sweep has completed. No new PTE read is issued while
-    // the sweep is still running.
+    // =========================================================================
+    // 2b. S3B-M2a Shared Frontend PMP Check Handshake for 8B S-Mode PTE Reads
+    // =========================================================================
+    logic        pmp_checked_q;
     logic [63:0] satp_prev_q;
     logic        walk_restart_q;
     wire         walk_order_event = sfence_vma_valid_i || (satp_i != satp_prev_q);
     wire         walk_restart     = walk_restart_q || walk_order_event;
+
+    assign pmp_req_valid_o = (ptw_state_q == PTW_REQ_MEM) && !mem_req_valid_o &&
+                             !(walk_restart || sfence_active_i) &&
+                             is_dram_pa(active_pte_addr) && !pmp_checked_q;
+    assign pmp_req_addr_o  = active_pte_addr;
 
     // Split VPN into 9-bit chunks
     wire [8:0] vpn2 = active_vpn[26:18];
@@ -271,6 +276,7 @@ module fursoy_s1_ptw
             rsp_pte_q               <= 64'd0;
             mem_req_valid_o         <= 1'b0;
             mem_req_addr_o          <= '0;
+            pmp_checked_q           <= 1'b0;
             satp_prev_q             <= satp_i;
             walk_restart_q          <= 1'b0;
         end else begin
@@ -285,6 +291,7 @@ module fursoy_s1_ptw
 
             case (ptw_state_q)
                 PTW_IDLE: begin
+                    pmp_checked_q <= 1'b0;
                     if (arb_grant_itlb) begin
                         active_is_itlb          <= 1'b1;
                         active_itlb_itrt_id     <= itlb_req_itrt_id_i;
@@ -315,6 +322,7 @@ module fursoy_s1_ptw
                         // No PTE read is launched while an SFENCE.VMA clean sweep is
                         // pending; a walk hit by an ordering event restarts from the root.
                         mem_req_valid_o <= 1'b0;
+                        pmp_checked_q   <= 1'b0;
                         if (walk_restart) begin
                             active_level    <= 2'd2;
                             next_base_ppn   <= satp_ppn;
@@ -322,22 +330,41 @@ module fursoy_s1_ptw
                             walk_restart_q  <= 1'b0;
                         end
                     end else if (!is_dram_pa(active_pte_addr)) begin
-                        // reject_ptw_mmio (§2.4, PROP_M9_10 / PROP_M9_12):
-                        // Translation request resolving to address outside DRAM aperture raises page fault without issuing bus request
+                        // S3B-M2a (Invariant I5 & PROP_M9_12): Non-DRAM PTE PA suppresses
+                        // memory bus issue and raises an Access Fault (cause 1/5/7).
                         mem_req_valid_o    <= 1'b0;
+                        pmp_checked_q      <= 1'b0;
                         rsp_valid_q        <= 1'b1;
                         rsp_pa_q           <= '0;
-                        rsp_page_fault_q   <= 1'b1;
-                        rsp_access_fault_q <= 1'b0;
+                        rsp_page_fault_q   <= 1'b0;
+                        rsp_access_fault_q <= 1'b1;
                         rsp_level_q        <= 2'd0;
                         rsp_pte_q          <= 64'd0;
                         ptw_state_q        <= PTW_SEND_RSP;
+                    end else if (!pmp_checked_q) begin
+                        // Wait for shared Frontend PMP checker response (1-cycle fast path)
+                        mem_req_valid_o <= 1'b0;
+                        if (pmp_rsp_valid_i) begin
+                            if (!pmp_rsp_allow_i) begin
+                                rsp_valid_q        <= 1'b1;
+                                rsp_pa_q           <= '0;
+                                rsp_page_fault_q   <= 1'b0;
+                                rsp_access_fault_q <= 1'b1;
+                                rsp_level_q        <= 2'd0;
+                                rsp_pte_q          <= 64'd0;
+                                ptw_state_q        <= PTW_SEND_RSP;
+                            end else begin
+                                pmp_checked_q   <= 1'b1;
+                                mem_req_valid_o <= 1'b1;
+                                mem_req_addr_o  <= active_pte_addr;
+                            end
+                        end
                     end else begin
                         // Registered request: the handshake completes when the
-                        // registered valid is observed together with ready. Valid is
-                        // dropped on that edge so exactly one PTE read is issued.
+                        // registered valid is observed together with ready.
                         if (mem_req_valid_o && mem_req_ready_i) begin
                             mem_req_valid_o <= 1'b0;
+                            pmp_checked_q   <= 1'b0;
                             ptw_state_q     <= PTW_WAIT_RSP;
                         end else begin
                             mem_req_valid_o <= 1'b1;

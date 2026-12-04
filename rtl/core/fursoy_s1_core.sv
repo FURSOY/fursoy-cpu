@@ -540,7 +540,9 @@ module fursoy_s1_core
     logic [4:0]     be_comp_fflags         [4:0];
     logic [2:0]     be_comp_fp_wb_valid;
     fpreg_t         be_comp_fp_wb_preg     [2:0];
+    logic           sub_retire_exception;
     logic [63:0]    sub_retire_exc_val;
+    assign retire_exception_o = sub_retire_exception && !csr_flush_valid;
 
     // Branch Recovery Handshake
     logic           int_recover_valid;
@@ -613,6 +615,7 @@ module fursoy_s1_core
     logic [1:0]        csr_priv_mode;
     logic [63:0]       csr_mstatus;
     logic [63:0]       csr_satp;
+    pmp_bus_t          csr_pmp_bus;
     logic              csr_redirect_valid;
     logic [63:0]       csr_redirect_target;
     logic              csr_flush_valid;
@@ -1106,7 +1109,7 @@ module fursoy_s1_core
         .recover_rob_valid_o     (sub_recover_rob_valid),
         .recover_rob_idx_o       (sub_recover_rob_idx),
 
-        .retire_exception_o      (retire_exception_o),
+        .retire_exception_o      (sub_retire_exception),
         .retire_exc_cause_o      (retire_exc_cause_o),
         .retire_exc_pc_o         (retire_exc_pc_o),
         .retire_exc_val_o        (sub_retire_exc_val),
@@ -1328,6 +1331,7 @@ module fursoy_s1_core
         .priv_mode_i             (eff_priv_mode),
         .satp_i                  (eff_satp),
         .mstatus_i               (eff_mstatus),
+        .pmp_bus_i               (csr_pmp_bus),
 
         // L1D Maintenance & Serialization
         .dcache_clean_all_req_i  (backend_dcache_clean_all_req),
@@ -1598,6 +1602,7 @@ module fursoy_s1_core
         .priv_mode_o             (csr_priv_mode),
         .mstatus_o               (csr_mstatus),
         .satp_o                  (csr_satp),
+        .pmp_bus_o               (csr_pmp_bus),
 
         // Milestone 8 Floating-Point Context Outputs
         .mstatus_fs_o            (mstatus_fs_o),
@@ -3113,6 +3118,7 @@ module fursoy_s1_core
         .fcsr_frm_i              (fcsr_frm_o),
         .vtype_i                 (vtype_o),
         .pmp_allow_i             (pmp_allow_i),
+        .pmp_bus_i               (csr_pmp_bus),
 
         // Redirects
         .trap_valid_i            (eff_trap_valid),

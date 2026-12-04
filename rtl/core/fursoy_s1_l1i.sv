@@ -23,6 +23,7 @@
 
 `include "fursoy_s1_pkg.sv"
 `include "fursoy_s3_sram_macros.sv"
+`include "fursoy_s1_pmp_check.sv"
 
 /* verilator lint_off UNUSEDSIGNAL */
 module fursoy_s1_l1i
@@ -43,6 +44,14 @@ module fursoy_s1_l1i
     input  logic [55:0]       f1_req_pa_i,          // Translated physical address
     input  logic              f1_req_page_fault_i,  // Translation exception
     input  logic              f1_req_access_fault_i,// PMP access fault
+    input  logic              pmp_check_en_i,       // 1 in core/SoC; 0 in legacy standalone L1I TB -> reset M-mode
+    input  logic [1:0]        priv_mode_i,          // Architectural privilege (00=U, 01=S, 11=M)
+    input  pmp_bus_t          pmp_bus_i,            // Pre-decoded 16-entry PMP bus (Invariant I5)
+    // Shared Frontend PMP Check Port for fursoy_s1_ptw (8B aligned S-mode PTE reads)
+    input  logic              ptw_pmp_req_valid_i,
+    input  logic [55:0]       ptw_pmp_req_addr_i,
+    output logic              ptw_pmp_rsp_valid_o,
+    output logic              ptw_pmp_rsp_allow_o,
     output logic              l1i_ready_o,          // Ready to accept F1 request
 
     // Downstream Backpressure & Flush Controls
@@ -62,6 +71,7 @@ module fursoy_s1_l1i
     output logic [63:0]       f3_pc_o,
     output logic [63:0]       f3_data_o,            // Active 64-bit fetch block (f3_data_128_o[63:0])
     output logic [127:0]      f3_data_128_o,        // RVC-ready 128-bit aligned fetch block (I4)
+    output logic [2:0]        f3_pmp_word_ok_o,     // Per-4B-word {W2, W1, W0} IFetch PMP allow mask
     output logic              f3_exception_valid_o,
     output logic [4:0]        f3_exception_cause_o,
     output logic [63:0]       f3_fault_addr_o,
@@ -170,6 +180,7 @@ module fursoy_s1_l1i
         logic        req_sent;      // Bus request was granted/sent
         logic        is_prefetch;   // Speculative NLP prefetch
         logic        suppress_push; // Suppress pipeline delivery to Stage F3
+        logic [2:0]  pmp_word_ok;   // Per-4B-word {W2, W1, W0} IFetch PMP allow mask
     } imshr_entry_t;
 
     imshr_entry_t imshr_q [IMSHR_DEPTH];
@@ -394,18 +405,133 @@ module fursoy_s1_l1i
                                 ({128{way_hit[3]}} & eff_f2_data[3]);
 
     // =========================================================================
-    // 4. MSHR Matching, Skid Buffer & NLP Candidate Evaluation
+    // 4. Shared Frontend 4-Bank Pre-Decoded PMP Checker (PTW + F2 + NLP),
+    //    MSHR Matching, Skid & NLP Candidate
     // =========================================================================
+    // Single 4-entry x 4-bank checker serving ALL THREE Frontend clients:
+    //   Priority 1: PTW 8B aligned S-mode PTE read (registered response)
+    //   Priority 2: L1I F2 {W2, W1, W0} fetch block (1-cycle fast-path when
+    //               bank_active[3:1]==0 OR all 3 words match in bank 0!)
+    //   Priority 3: L1I NLP 64B line prefetch check (registered, zero F2 stall!)
+    wire [1:0] pmp_eff_priv = pmp_check_en_i ? priv_mode_i : 2'b11;
+
+    function automatic logic bank_has_more_active(input logic [1:0] cur_b, input logic [2:0] b_act_hi);
+        case (cur_b)
+            2'd0:    return |b_act_hi[2:0];
+            2'd1:    return |b_act_hi[2:1];
+            2'd2:    return b_act_hi[2];
+            default: return 1'b0;
+        endcase
+    endfunction
+
+    // Client state registers (registered PTW input breaks ptw_pmp_req_valid_i -> u_pmp_chk path!)
+    logic        ptw_pmp_req_valid_q;
+    logic [55:0] ptw_pmp_req_addr_q;
+    logic        ptw_pmp_rsp_valid_q, ptw_pmp_rsp_allow_q;
+    logic [1:0]  ptw_pmp_bank_q;
+    logic        ptw_prev_lt_s_q, ptw_prev_lt_e_q;
+
+    logic        f2_pmp_done_q;
+    logic [1:0]  f2_pmp_bank_q;
+    logic [2:0]  f2_pmp_hit_q;
+    logic [2:0]  f2_pmp_ok_q;
+    logic        f2_prev_lt_w0_q, f2_prev_lt_w1_q, f2_prev_lt_w2_q;
+
+    logic        nlp_pmp_checked_q, nlp_pmp_allow_q;
+    logic [49:0] nlp_pmp_line_q;
+    logic [1:0]  nlp_pmp_priv_q;
+    logic [1:0]  nlp_pmp_bank_q;
+    logic        nlp_prev_lt_s_q, nlp_prev_lt_e_q;
+
+    assign ptw_pmp_rsp_valid_o = ptw_pmp_rsp_valid_q;
+    assign ptw_pmp_rsp_allow_o = ptw_pmp_rsp_allow_q;
+
+    // Forward declarations for NLP candidate address (computed below, needed by shared checker mux)
+    logic [49:0] cand_line_addr_w;
+    logic        nlp_need_pmp_w;
+
+    wire ptw_pmp_active = ptw_pmp_req_valid_q && !ptw_pmp_rsp_valid_q;
+    wire f2_need_pmp    = f2_valid_q && !f2_page_fault_q && !f2_access_fault_q && !f2_pmp_done_q;
+    wire f2_pmp_turn    = !ptw_pmp_active && f2_need_pmp;
+    wire nlp_pmp_turn   = !ptw_pmp_active && !f2_need_pmp && nlp_need_pmp_w;
+
+    // Shared Checker Input Mux (100% registered selects & addresses -> zero input-port fanout!)
+    wire [1:0]  chk_bank_sel = ptw_pmp_active ? ptw_pmp_bank_q :
+                               f2_pmp_turn    ? f2_pmp_bank_q  : nlp_pmp_bank_q;
+    wire        chk_prev_s   = ptw_pmp_active ? ptw_prev_lt_s_q :
+                               f2_pmp_turn    ? f2_prev_lt_w0_q : nlp_prev_lt_s_q;
+    wire        chk_prev_e   = ptw_pmp_active ? ptw_prev_lt_e_q :
+                               f2_pmp_turn    ? f2_prev_lt_w1_q : nlp_prev_lt_e_q;
+    wire        chk_prev_w2  = f2_prev_lt_w2_q;
+    wire [55:0] chk_addr     = ptw_pmp_active ? ptw_pmp_req_addr_q :
+                               f2_pmp_turn    ? {f2_pa_q[55:3], 3'b000} : {cand_line_addr_w, 6'b000000};
+    wire [6:0]  chk_len      = ptw_pmp_active ? 7'd8 :
+                               f2_pmp_turn    ? 7'd4 : 7'd64;
+    wire [1:0]  chk_op       = ptw_pmp_active ? PMP_OP_LOAD : PMP_OP_FETCH;
+    wire [1:0]  chk_priv     = ptw_pmp_active ? 2'b01 : pmp_eff_priv;
+
+    logic       chk_any_ov, chk_allow;
+    logic       chk_last_lt_s, chk_last_lt_e, chk_last_lt_w2;
+    logic [2:0] chk_tri_ov, chk_tri_allow;
+
+    fursoy_s1_pmp_check #(
+        .ALIGNED_SAME_HI (1'b0),
+        .TRI_WORD_MODE   (1'b1)
+    ) u_pmp_chk (
+        .pmp_bus_i       (pmp_bus_i),
+        .bank_sel_i      (chk_bank_sel),
+        .prev_lt_start_i (chk_prev_s),
+        .prev_lt_end_i   (chk_prev_e),
+        .prev_lt_w2_i    (chk_prev_w2),
+        .req_addr_i      (chk_addr),
+        .req_len_bytes_i (chk_len),
+        .req_op_i        (chk_op),
+        .req_priv_i      (chk_priv),
+        .any_ov_o        (chk_any_ov),
+        .allow_o         (chk_allow),
+        .last_lt_start_o (chk_last_lt_s),
+        .last_lt_end_o   (chk_last_lt_e),
+        .last_lt_w2_o    (chk_last_lt_w2),
+        .tri_ov_o        (chk_tri_ov),
+        .tri_allow_o     (chk_tri_allow)
+    );
+
+    wire ptw_has_more = bank_has_more_active(ptw_pmp_bank_q, pmp_bus_i.bank_active[3:1]);
+    wire f2_has_more  = bank_has_more_active(f2_pmp_bank_q,  pmp_bus_i.bank_active[3:1]);
+    wire nlp_has_more = bank_has_more_active(nlp_pmp_bank_q, pmp_bus_i.bank_active[3:1]);
+
+    // Combine per-word first-hit results for L1I F2 {W2, W1, W0}
+    logic [2:0] f2_eff_hit;
+    logic [2:0] f2_eff_ok;
+    always_comb begin
+        for (int k = 0; k < 3; k++) begin
+            f2_eff_hit[k] = f2_pmp_hit_q[k] | chk_tri_ov[k];
+            f2_eff_ok[k]  = f2_pmp_hit_q[k] ? f2_pmp_ok_q[k]
+                          : chk_tri_ov[k]   ? chk_tri_allow[k]
+                          :                   (pmp_eff_priv == 2'b11);
+        end
+    end
+
+    wire       f2_pmp_completing = f2_pmp_turn && ((&f2_eff_hit) || !f2_has_more);
+    wire       f2_pmp_ready      = !pmp_check_en_i || f2_page_fault_q || f2_access_fault_q ||
+                                   f2_pmp_done_q || f2_pmp_completing;
+    wire [2:0] f2_pmp_word_ok    = !pmp_check_en_i ? 3'b111 :
+                                   f2_pmp_done_q   ? f2_pmp_ok_q : f2_eff_ok;
+
+    wire f2_pmp_head_ok      = f2_pc_q[2] ? f2_pmp_word_ok[1] : f2_pmp_word_ok[0];
+    wire f2_access_fault_eff = f2_access_fault_q || (f2_pmp_ready && !f2_pmp_head_ok);
+
     wire mshr0_match = imshr_q[0].valid && (imshr_q[0].line_addr == f2_line_addr);
     wire mshr1_match = imshr_q[1].valid && (imshr_q[1].line_addr == f2_line_addr);
 
-    wire f2_miss = f2_valid_q && !cache_hit && !f2_page_fault_q && !f2_access_fault_q;
+    wire f2_miss = f2_valid_q && f2_pmp_ready && !cache_hit && !f2_page_fault_q && !f2_access_fault_eff;
     wire mshr1_collision = f2_miss && mshr1_match;
 
     typedef struct packed {
         logic         valid;
         logic [63:0]  pc;
         logic [127:0] data_128;
+        logic [2:0]   pmp_word_ok;
         logic         exception_valid;
         logic [4:0]   exception_cause;
         logic [63:0]  fault_addr;
@@ -423,7 +549,7 @@ module fursoy_s1_l1i
 
     // Next-Line Prefetch Candidate Evaluation (§7.1, §7.2, §7.3)
     wire [49:0] nlp_base_line_addr = (imshr_q[0].valid && imshr_q[0].req_sent) ? imshr_q[0].line_addr : f2_line_addr;
-    wire        nlp_trigger_valid  = (imshr_q[0].valid && imshr_q[0].req_sent) || (f2_valid_q && !f2_page_fault_q && !f2_access_fault_q);
+    wire        nlp_trigger_valid  = (imshr_q[0].valid && imshr_q[0].req_sent) || (f2_valid_q && f2_pmp_ready && !f2_page_fault_q && !f2_access_fault_eff);
 
     wire nlp_page_boundary_abort = (nlp_base_line_addr[5:0] == 6'b111111);
 
@@ -431,6 +557,7 @@ module fursoy_s1_l1i
     // so cand_tag == nlp_base_line_addr[49:6] identically (eliminates 50-bit ripple adder!).
     wire [5:0]  cand_set_next  = nlp_base_line_addr[5:0] + 6'd1;
     wire [49:0] cand_line_addr = {nlp_base_line_addr[49:6], cand_set_next};
+    assign      cand_line_addr_w = cand_line_addr;
     assign      cand_set       = cand_set_next;
     wire [43:0] cand_tag       = nlp_base_line_addr[49:6];
 
@@ -462,7 +589,14 @@ module fursoy_s1_l1i
                              mshr1_collision && imshr_q[1].is_prefetch && !imshr_q[1].waiter_valid &&
                              !mshr1_rsp_arriving && !mshr0_has_waiter;
 
-    wire nlp_alloc_eligible = nlp_trigger_valid && nlp_probe_ready &&
+    // Shared-checker registered 64B line PMP gate for speculative NLP prefetch
+    wire nlp_pmp_hit_cache = nlp_pmp_checked_q && (nlp_pmp_line_q == cand_line_addr) &&
+                             (nlp_pmp_priv_q == pmp_eff_priv);
+    assign nlp_need_pmp_w  = pmp_check_en_i && nlp_trigger_valid && !nlp_page_boundary_abort &&
+                             !imshr_q[1].valid && !nlp_pmp_hit_cache;
+    wire nlp_pmp_allow     = !pmp_check_en_i || (nlp_pmp_hit_cache && nlp_pmp_allow_q);
+
+    wire nlp_alloc_eligible = nlp_trigger_valid && nlp_probe_ready && nlp_pmp_allow &&
                               !nlp_page_boundary_abort && !cand_already_resident &&
                               !imshr_q[1].valid && (imshr_discard_cnt_q[1] == 2'd0) && mshr0_idle_or_sent &&
                               (fq_free_count_i >= 5'd2) &&
@@ -496,8 +630,8 @@ module fursoy_s1_l1i
     // -------------------------------------------------------------------------
     // Pipeline Stall, Hold & In-Order Delivery Gating
     // -------------------------------------------------------------------------
-    wire f2_direct_deliver  = f2_valid_q && !f2_skid_q.valid && !any_waiter_pending &&
-                              (f2_page_fault_q || f2_access_fault_q || cache_hit);
+    wire f2_direct_deliver  = f2_valid_q && f2_pmp_ready && !f2_skid_q.valid && !any_waiter_pending &&
+                              (f2_page_fault_q || f2_access_fault_eff || cache_hit);
     wire f2_consumed        = f2_direct_deliver || mshr0_fresh_req || mshr1_can_promote;
     wire f2_stall_condition = f2_valid_q && !f2_consumed;
 
@@ -516,64 +650,78 @@ module fursoy_s1_l1i
     logic         emerging_valid;
     logic [63:0]  emerging_pc;
     logic [127:0] emerging_data_128;
+    logic [2:0]   emerging_pmp_word_ok;
     logic         emerging_exc_valid;
     logic [4:0]   emerging_exc_cause;
     logic [63:0]  emerging_fault_addr;
 
     always_comb begin
-        emerging_valid      = 1'b0;
-        emerging_pc         = '0;
-        emerging_data_128   = '0;
-        emerging_exc_valid  = 1'b0;
-        emerging_exc_cause  = 5'd0;
-        emerging_fault_addr = '0;
+        emerging_valid       = 1'b0;
+        emerging_pc          = '0;
+        emerging_data_128    = '0;
+        emerging_pmp_word_ok = 3'b111;
+        emerging_exc_valid   = 1'b0;
+        emerging_exc_cause   = 5'd0;
+        emerging_fault_addr  = '0;
 
         if (f2_direct_deliver) begin
             if (f2_page_fault_q) begin
-                emerging_valid      = 1'b1;
-                emerging_pc         = f2_pc_q;
-                emerging_data_128   = 128'd0;
-                emerging_exc_valid  = 1'b1;
-                emerging_exc_cause  = 5'd12;
-                emerging_fault_addr = f2_pc_q;
-            end else if (f2_access_fault_q) begin
-                emerging_valid      = 1'b1;
-                emerging_pc         = f2_pc_q;
-                emerging_data_128   = 128'd0;
-                emerging_exc_valid  = 1'b1;
-                emerging_exc_cause  = 5'd1;
-                emerging_fault_addr = f2_pc_q;
+                emerging_valid       = 1'b1;
+                emerging_pc          = f2_pc_q;
+                emerging_data_128    = 128'd0;
+                emerging_pmp_word_ok = 3'b000;
+                emerging_exc_valid   = 1'b1;
+                emerging_exc_cause   = 5'd12;
+                emerging_fault_addr  = f2_pc_q;
+            end else if (f2_access_fault_eff) begin
+                emerging_valid       = 1'b1;
+                emerging_pc          = f2_pc_q;
+                emerging_data_128    = 128'd0;
+                emerging_pmp_word_ok = 3'b000;
+                emerging_exc_valid   = 1'b1;
+                emerging_exc_cause   = 5'd1;
+                emerging_fault_addr  = f2_pc_q;
             end else if (cache_hit) begin
-                emerging_valid      = 1'b1;
-                emerging_pc         = f2_pc_q;
-                emerging_data_128   = hit_data_128;
-                emerging_exc_valid  = 1'b0;
-                emerging_exc_cause  = 5'd0;
-                emerging_fault_addr = 64'd0;
+                emerging_valid       = 1'b1;
+                emerging_pc          = f2_pc_q;
+                emerging_data_128    = hit_data_128;
+                emerging_pmp_word_ok = f2_pmp_word_ok;
+                emerging_exc_valid   = 1'b0;
+                emerging_exc_cause   = 5'd0;
+                emerging_fault_addr  = 64'd0;
             end
         end else if (bus_rd_rsp_valid_i && (bus_rd_rsp_tag_i[0] == 1'b0) && mshr0_has_waiter) begin
-            emerging_valid      = 1'b1;
-            emerging_pc         = imshr_q[0].orig_pc;
-            emerging_data_128   = extract_fetch_block_128(bus_rd_rsp_data_i, imshr_q[0].word_idx);
-            emerging_exc_valid  = bus_rd_rsp_error_i;
-            emerging_exc_cause  = bus_rd_rsp_error_i ? 5'd1 : 5'd0;
-            emerging_fault_addr = imshr_q[0].orig_pc;
+            emerging_valid       = 1'b1;
+            emerging_pc          = imshr_q[0].orig_pc;
+            emerging_data_128    = extract_fetch_block_128(bus_rd_rsp_data_i, imshr_q[0].word_idx);
+            emerging_pmp_word_ok = imshr_q[0].pmp_word_ok;
+            emerging_exc_valid   = bus_rd_rsp_error_i;
+            emerging_exc_cause   = bus_rd_rsp_error_i ? 5'd1 : 5'd0;
+            emerging_fault_addr  = imshr_q[0].orig_pc;
         end else if (bus_rd_rsp_valid_i && (bus_rd_rsp_tag_i[0] == 1'b1) && mshr1_has_waiter) begin
-            emerging_valid      = 1'b1;
-            emerging_pc         = imshr_q[1].orig_pc;
-            emerging_data_128   = extract_fetch_block_128(bus_rd_rsp_data_i, imshr_q[1].word_idx);
-            emerging_exc_valid  = bus_rd_rsp_error_i;
-            emerging_exc_cause  = bus_rd_rsp_error_i ? 5'd1 : 5'd0;
-            emerging_fault_addr = imshr_q[1].orig_pc;
+            emerging_valid       = 1'b1;
+            emerging_pc          = imshr_q[1].orig_pc;
+            emerging_data_128    = extract_fetch_block_128(bus_rd_rsp_data_i, imshr_q[1].word_idx);
+            emerging_pmp_word_ok = imshr_q[1].pmp_word_ok;
+            emerging_exc_valid   = bus_rd_rsp_error_i;
+            emerging_exc_cause   = bus_rd_rsp_error_i ? 5'd1 : 5'd0;
+            emerging_fault_addr  = imshr_q[1].orig_pc;
         end
     end
 
     // Multiplex F3 Outputs (Skid buffer has priority!)
+    // Decouple f3_pmp_word_ok_o from cache_hit (u_tag_sram_dem) so tag SRAM launch never feeds PMP output!
+    wire [2:0] emerging_pmp_fast =
+        (bus_rd_rsp_valid_i && (bus_rd_rsp_tag_i[0] == 1'b0) && mshr0_has_waiter) ? imshr_q[0].pmp_word_ok :
+        (bus_rd_rsp_valid_i && (bus_rd_rsp_tag_i[0] == 1'b1) && mshr1_has_waiter) ? imshr_q[1].pmp_word_ok :
+        f2_pmp_word_ok;
+
     always_comb begin
         if (f2_skid_q.valid) begin
             f3_valid_o           = 1'b1;
             f3_pc_o              = f2_skid_q.pc;
             f3_data_128_o        = f2_skid_q.data_128;
+            f3_pmp_word_ok_o     = f2_skid_q.pmp_word_ok;
             f3_exception_valid_o = f2_skid_q.exception_valid;
             f3_exception_cause_o = f2_skid_q.exception_cause;
             f3_fault_addr_o      = f2_skid_q.fault_addr;
@@ -581,6 +729,7 @@ module fursoy_s1_l1i
             f3_valid_o           = emerging_valid;
             f3_pc_o              = emerging_pc;
             f3_data_128_o        = emerging_data_128;
+            f3_pmp_word_ok_o     = emerging_pmp_fast;
             f3_exception_valid_o = emerging_exc_valid;
             f3_exception_cause_o = emerging_exc_cause;
             f3_fault_addr_o      = emerging_fault_addr;
@@ -590,8 +739,8 @@ module fursoy_s1_l1i
     assign f3_data_o = f3_data_128_o[63:0];
 
     // Observability & Diagnostics
-    assign event_l1i_hit_o          = f2_direct_deliver && cache_hit && !f2_page_fault_q && !f2_access_fault_q;
-    assign event_l1i_miss_o         = f2_valid_q && !f2_page_fault_q && !f2_access_fault_q && !cache_hit && (mshr0_fresh_req || mshr1_can_promote);
+    assign event_l1i_hit_o          = f2_direct_deliver && cache_hit && !f2_page_fault_q && !f2_access_fault_eff;
+    assign event_l1i_miss_o         = f2_valid_q && !f2_page_fault_q && !f2_access_fault_eff && !cache_hit && (mshr0_fresh_req || mshr1_can_promote);
     assign diag_nlp_alloc_o         = mshr1_fresh_req;
     assign diag_nlp_hit_o           = event_l1i_hit_o;
     assign diag_nlp_promote_o       = mshr1_can_promote;
@@ -608,6 +757,27 @@ module fursoy_s1_l1i
             f2_pa_q               <= '0;
             f2_page_fault_q       <= 1'b0;
             f2_access_fault_q     <= 1'b0;
+            ptw_pmp_req_valid_q   <= 1'b0;
+            ptw_pmp_req_addr_q    <= '0;
+            ptw_pmp_rsp_valid_q   <= 1'b0;
+            ptw_pmp_rsp_allow_q   <= 1'b1;
+            ptw_pmp_bank_q        <= 2'd0;
+            ptw_prev_lt_s_q       <= 1'b0;
+            ptw_prev_lt_e_q       <= 1'b0;
+            f2_pmp_done_q         <= 1'b0;
+            f2_pmp_bank_q         <= 2'd0;
+            f2_pmp_hit_q          <= 3'd0;
+            f2_pmp_ok_q           <= 3'b111;
+            f2_prev_lt_w0_q       <= 1'b0;
+            f2_prev_lt_w1_q       <= 1'b0;
+            f2_prev_lt_w2_q       <= 1'b0;
+            nlp_pmp_checked_q     <= 1'b0;
+            nlp_pmp_allow_q       <= 1'b0;
+            nlp_pmp_line_q        <= '0;
+            nlp_pmp_priv_q        <= 2'b11;
+            nlp_pmp_bank_q        <= 2'd0;
+            nlp_prev_lt_s_q       <= 1'b0;
+            nlp_prev_lt_e_q       <= 1'b0;
             f2_skid_q             <= '0;
             for (int s = 0; s < L1I_SETS; s++) begin
                 plru_array[s] <= 3'd0;
@@ -732,12 +902,61 @@ module fursoy_s1_l1i
                     f2_skid_q.valid           <= 1'b1;
                     f2_skid_q.pc              <= emerging_pc;
                     f2_skid_q.data_128        <= emerging_data_128;
+                    f2_skid_q.pmp_word_ok     <= emerging_pmp_word_ok;
                     f2_skid_q.exception_valid <= emerging_exc_valid;
                     f2_skid_q.exception_cause <= emerging_exc_cause;
                     f2_skid_q.fault_addr      <= emerging_fault_addr;
                 end
             end else if (f2_skid_q.valid) begin
                 f2_skid_q <= '0;
+            end
+
+            // -----------------------------------------------------------------
+            // C0. Shared 4-Bank Frontend PMP State Machine (PTW + F2 + NLP)
+            // -----------------------------------------------------------------
+            ptw_pmp_rsp_valid_q <= 1'b0;
+            if (!ptw_pmp_req_valid_i) begin
+                ptw_pmp_req_valid_q <= 1'b0;
+                ptw_pmp_bank_q      <= 2'd0;
+                ptw_prev_lt_s_q     <= 1'b0;
+                ptw_prev_lt_e_q     <= 1'b0;
+            end else if (!ptw_pmp_req_valid_q && !ptw_pmp_rsp_valid_q) begin
+                // Register incoming PTW PMP request (breaks cross-module combinational path)
+                ptw_pmp_req_valid_q <= 1'b1;
+                ptw_pmp_req_addr_q  <= ptw_pmp_req_addr_i;
+                ptw_pmp_bank_q      <= 2'd0;
+                ptw_prev_lt_s_q     <= 1'b0;
+                ptw_prev_lt_e_q     <= 1'b0;
+            end else if (ptw_pmp_active) begin
+                if (chk_any_ov || !ptw_has_more) begin
+                    ptw_pmp_req_valid_q <= 1'b0;
+                    ptw_pmp_rsp_valid_q <= 1'b1;
+                    ptw_pmp_rsp_allow_q <= chk_allow;
+                    ptw_pmp_bank_q      <= 2'd0;
+                end else begin
+                    ptw_pmp_bank_q  <= ptw_pmp_bank_q + 2'd1;
+                    ptw_prev_lt_s_q <= chk_last_lt_s;
+                    ptw_prev_lt_e_q <= chk_last_lt_e;
+                end
+            end
+
+            if (redirect_flush_i || l1i_inval_all_i || sfence_vma_i) begin
+                nlp_pmp_checked_q <= 1'b0;
+                nlp_pmp_bank_q    <= 2'd0;
+            end else if (nlp_pmp_turn) begin
+                if (chk_any_ov || !nlp_has_more) begin
+                    nlp_pmp_checked_q <= 1'b1;
+                    nlp_pmp_allow_q   <= chk_allow;
+                    nlp_pmp_line_q    <= cand_line_addr;
+                    nlp_pmp_priv_q    <= pmp_eff_priv;
+                    nlp_pmp_bank_q    <= 2'd0;
+                end else begin
+                    nlp_pmp_bank_q  <= nlp_pmp_bank_q + 2'd1;
+                    nlp_prev_lt_s_q <= chk_last_lt_s;
+                    nlp_prev_lt_e_q <= chk_last_lt_e;
+                end
+            end else if (!nlp_need_pmp_w) begin
+                nlp_pmp_bank_q <= 2'd0;
             end
 
             // -----------------------------------------------------------------
@@ -749,6 +968,10 @@ module fursoy_s1_l1i
                 f2_pa_q               <= '0;
                 f2_page_fault_q       <= 1'b0;
                 f2_access_fault_q     <= 1'b0;
+                f2_pmp_done_q         <= 1'b0;
+                f2_pmp_bank_q         <= 2'd0;
+                f2_pmp_hit_q          <= 3'd0;
+                f2_pmp_ok_q           <= 3'b111;
                 f2_sram_hold_valid_q  <= 1'b0;
                 f2_refill_byp_valid_q <= 1'b0;
             end else if (!f2_hold) begin
@@ -757,15 +980,32 @@ module fursoy_s1_l1i
                 f2_pa_q               <= f1_req_pa_i;
                 f2_page_fault_q       <= f1_req_page_fault_i;
                 f2_access_fault_q     <= f1_req_access_fault_i;
+                f2_pmp_done_q         <= 1'b0;
+                f2_pmp_bank_q         <= 2'd0;
+                f2_pmp_hit_q          <= 3'd0;
+                f2_pmp_ok_q           <= 3'b111;
                 f2_sram_hold_valid_q  <= 1'b0;
                 f2_refill_byp_valid_q <= refill_install_en && (refill_set == f1_set);
                 f2_refill_byp_way_q   <= refill_victim_way;
                 f2_refill_byp_tag_q   <= refill_tag;
                 f2_refill_byp_data_q  <= extract_fetch_block_128(bus_rd_rsp_data_i, f1_word_idx);
             end else begin
-                // Holding F2 across backpressure: only 1-bit hold valid depends on f2_hold!
+                // Holding F2 across backpressure or multi-bank PMP scan
                 f2_refill_byp_valid_q <= 1'b0;
                 f2_sram_hold_valid_q  <= 1'b1;
+                if (f2_pmp_turn) begin
+                    f2_pmp_hit_q    <= f2_eff_hit;
+                    f2_pmp_ok_q     <= f2_eff_ok;
+                    if ((&f2_eff_hit) || !f2_has_more) begin
+                        f2_pmp_done_q <= 1'b1;
+                        f2_pmp_bank_q <= 2'd0;
+                    end else begin
+                        f2_pmp_bank_q   <= f2_pmp_bank_q + 2'd1;
+                        f2_prev_lt_w0_q <= chk_last_lt_s;
+                        f2_prev_lt_w1_q <= chk_last_lt_e;
+                        f2_prev_lt_w2_q <= chk_last_lt_w2;
+                    end
+                end
             end
 
             // Decoupled F2 SRAM hold payload capture (independent of f2_hold / cache_hit!)
@@ -799,6 +1039,7 @@ module fursoy_s1_l1i
                 imshr_q[0].req_sent      <= bus_rd_req_ready_i;
                 imshr_q[0].is_prefetch   <= 1'b0;
                 imshr_q[0].suppress_push <= 1'b0;
+                imshr_q[0].pmp_word_ok   <= f2_pmp_word_ok;
                 imshr_line_inval_q[0]    <= 1'b0;
             end else if (mshr0_retry_req && bus_rd_req_ready_i) begin
                 imshr_q[0].req_sent      <= 1'b1;
@@ -813,6 +1054,7 @@ module fursoy_s1_l1i
                 imshr_q[1].waiter_valid  <= 1'b1;
                 imshr_q[1].orig_pc       <= f2_pc_q;
                 imshr_q[1].word_idx      <= f2_word_idx;
+                imshr_q[1].pmp_word_ok   <= f2_pmp_word_ok;
                 if (mshr1_retry_req && bus_rd_req_ready_i) begin
                     imshr_q[1].req_sent  <= 1'b1;
                 end
@@ -827,6 +1069,7 @@ module fursoy_s1_l1i
                 imshr_q[1].req_sent      <= 1'b0; // Registered 1-cycle NLP bus launch via mshr1_retry_req
                 imshr_q[1].is_prefetch   <= 1'b1;
                 imshr_q[1].suppress_push <= 1'b1;
+                imshr_q[1].pmp_word_ok   <= 3'b111;
                 imshr_line_inval_q[1]    <= 1'b0;
             end else if (mshr1_retry_req && bus_rd_req_ready_i) begin
                 imshr_q[1].req_sent      <= 1'b1;
@@ -845,7 +1088,7 @@ module fursoy_s1_l1i
                 end
             end
 
-            // Update Tree-PLRU on cache hit
+            // Update Tree-PLRU on cache hit (decoupled from PMP combinational path)
             if (f2_valid_q && cache_hit && !f2_page_fault_q && !f2_access_fault_q) begin
                 plru_array[f2_set] <= plru_update(plru_array[f2_set], hit_way);
             end

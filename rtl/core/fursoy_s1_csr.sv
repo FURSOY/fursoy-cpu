@@ -30,6 +30,7 @@
 
 `include "fursoy_s1_pkg.sv"
 `include "fursoy_s1_ks_adder.sv"
+`include "fursoy_s1_pmp.sv"
 
 module fursoy_s1_csr
     import fursoy_s1_pkg::*;
@@ -99,6 +100,7 @@ module fursoy_s1_csr
     output logic [1:0]        priv_mode_o,
     output logic [63:0]       mstatus_o,
     output logic [63:0]       satp_o,
+    output pmp_bus_t          pmp_bus_o,
 
     // Milestone 8 Floating-Point Context Outputs
     output logic [1:0]        mstatus_fs_o,
@@ -364,6 +366,25 @@ module fursoy_s1_csr
     wire [63:0] captured_pc = (!rob_empty_i) ? rob_head_pc_i : fe_pc_i;
 
     // =========================================================================
+    // 1b. Pre-Decoded 16-Entry PMP CSR Register File (S3B-M2a, Invariant I5)
+    // =========================================================================
+    logic        pmp_csr_hit;
+    logic [63:0] pmp_csr_rdata;
+    logic        pmp_csr_we;
+
+    fursoy_s1_pmp u_pmp (
+        .clk_i       (clk_i),
+        .rst_i       (rst_i),
+        .csr_raddr_i (p0_sys_csr_addr_i),
+        .csr_hit_o   (pmp_csr_hit),
+        .csr_rdata_o (pmp_csr_rdata),
+        .csr_we_i    (pmp_csr_we),
+        .csr_waddr_i (pending_sys_q.csr_addr),
+        .csr_wdata_i (pending_sys_q.write_val),
+        .pmp_bus_o   (pmp_bus_o)
+    );
+
+    // =========================================================================
     // 2. Port 0 Execution Stage: CSR Decode, Privilege Check, and RMW
     // =========================================================================
     logic [63:0] old_csr_val;
@@ -403,7 +424,7 @@ module fursoy_s1_csr
 
             // M-mode CSRs
             12'h300: old_csr_val = eff_mstatus;
-            12'h301: old_csr_val = 64'd0;       // misa (WARL zero)
+            12'h301: old_csr_val = 64'h8000_0000_0014_112D; // misa (MXL=2, I|M|A|F|D|C|S|U, V=0; RO WARL per I2)
             12'h302: old_csr_val = medeleg_q;
             12'h303: old_csr_val = mideleg_q;
             12'h304: old_csr_val = mie_q;
@@ -440,7 +461,11 @@ module fursoy_s1_csr
             12'h180: old_csr_val = satp_q;
 
             default: begin
-                if (hpm_csr_hit_i) begin
+                if (pmp_csr_hit) begin
+                    old_csr_val     = pmp_csr_rdata;
+                    csr_implemented = 1'b1;
+                    csr_read_only   = 1'b0;
+                end else if (hpm_csr_hit_i) begin
                     old_csr_val     = hpm_csr_rdata_i;
                     csr_implemented = 1'b1;
                     csr_read_only   = (p0_sys_csr_addr_i[11:10] == 2'b11);
@@ -576,6 +601,15 @@ module fursoy_s1_csr
         (retire_valid_i[0] && (retire_rob_idx_i[0] == pending_sys_q.rob_idx)) ||
         (retire_valid_i[1] && (retire_rob_idx_i[1] == pending_sys_q.rob_idx))
     );
+
+    wire pending_is_csr_op = (pending_sys_q.sub_op == SYS_CSRRW)  || (pending_sys_q.sub_op == SYS_CSRRS)  ||
+                             (pending_sys_q.sub_op == SYS_CSRRC)  || (pending_sys_q.sub_op == SYS_CSRRWI) ||
+                             (pending_sys_q.sub_op == SYS_CSRRSI) || (pending_sys_q.sub_op == SYS_CSRRCI);
+    wire pending_is_pmp_csr = (pending_sys_q.csr_addr == 12'h3a0) ||
+                              (pending_sys_q.csr_addr == 12'h3a2) ||
+                              (pending_sys_q.csr_addr[11:4] == 8'h3b);
+    assign pmp_csr_we = sys_retire_fire && !retire_exception_i && !wfi_sleep_q &&
+                        pending_is_csr_op && pending_sys_q.write_intent && pending_is_pmp_csr;
 
     assign csr_mie_o            = mie_q;
     assign csr_sfence_active_o  = (sfence_state_q != SFENCE_IDLE);
@@ -1187,7 +1221,16 @@ module fursoy_s1_csr
                                 end
 
                                 default: begin
-                                    if ((pending_sys_q.csr_addr >= 12'hB03 && pending_sys_q.csr_addr <= 12'hB1F) ||
+                                    if ((pending_sys_q.csr_addr == 12'h3a0) ||
+                                        (pending_sys_q.csr_addr == 12'h3a2) ||
+                                        (pending_sys_q.csr_addr[11:4] == 8'h3b)) begin
+                                        // S3B-M2a (Invariant I5): Immediately serialize & flush pipeline on any
+                                        // PMP CSR write so the very next instruction observes updated PMP rules
+                                        // without requiring SFENCE.VMA.
+                                        sys_redirect_valid_o  <= 1'b1;
+                                        sys_redirect_target_o <= pending_sys_q.pc_p4;
+                                        sys_flush_valid_o     <= 1'b1;
+                                    end else if ((pending_sys_q.csr_addr >= 12'hB03 && pending_sys_q.csr_addr <= 12'hB1F) ||
                                         (pending_sys_q.csr_addr >= 12'h323 && pending_sys_q.csr_addr <= 12'h33F)) begin
                                         hpm_we_o    <= 1'b1;
                                         hpm_waddr_o <= pending_sys_q.csr_addr;

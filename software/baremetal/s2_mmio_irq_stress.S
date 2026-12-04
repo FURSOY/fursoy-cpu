@@ -84,6 +84,12 @@ hart0_init:
     li      t0, (1 << 3)
     csrw    mie, t0
 
+    # S3B-M2a (Invariant I5): permissive PMP entry 0 before dropping to S-mode worker
+    li      t0, -1
+    csrw    pmpaddr0, t0
+    li      t0, 0x1f
+    csrw    pmpcfg0, t0
+
     # Prepare S-mode return: MPP=01 (S-mode), MPIE=1, SIE=0
     li      t0, (1 << 11) | (1 << 7)
     csrw    mstatus, t0

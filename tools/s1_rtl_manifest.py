@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE_RTL: list[Path] = [
     ROOT / "rtl/core/fursoy_s1_pkg.sv",
     ROOT / "rtl/core/fursoy_s1_ks_adder.sv",
+    ROOT / "rtl/core/fursoy_s1_pmp.sv",
+    ROOT / "rtl/core/fursoy_s1_pmp_check.sv",
     ROOT / "rtl/core/fursoy_s3_sram_macros.sv",
     ROOT / "rtl/core/fursoy_s1_freelist.sv",
     ROOT / "rtl/core/fursoy_s1_rat.sv",
@@ -81,6 +83,8 @@ M6_M7_CORE_RTL: list[Path] = [p for p in CORE_RTL if p.name not in _M8_ONLY_MODU
 M3_CORE_RTL: list[Path] = [
     ROOT / "rtl/core/fursoy_s1_pkg.sv",
     ROOT / "rtl/core/fursoy_s1_ks_adder.sv",
+    ROOT / "rtl/core/fursoy_s1_pmp.sv",
+    ROOT / "rtl/core/fursoy_s1_pmp_check.sv",
     ROOT / "rtl/core/fursoy_s3_sram_macros.sv",
     ROOT / "rtl/core/fursoy_s1_freelist.sv",
     ROOT / "rtl/core/fursoy_s1_rat.sv",
