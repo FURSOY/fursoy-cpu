@@ -492,6 +492,195 @@ sv39_l0:
     .zero 4096
 .option pop
 """,
+    "rvc_04_dual_slot_phantom_bpu": s1.COMMON_HTIF_MACROS + r"""
+.option push
+.option norvc
+.section .text.init
+.globl _start
+_start:
+    csrw mstatus, zero
+    li   sp, 0x80020000
+    # S3B-M1 Fix 1 [P0-1]: Active dual-slot (slot0 phantom + slot1 real taken/NT/J/JR) BPU hazard test.
+    # Train BOTH slot0 (hw=0 -> target_A) and slot1 (hw=2 -> target_B) strongly taken in the SAME 8B block,
+    # then enter via a 32-bit straddling ADDI at (blk-2) so f3_skip_hw0_q skips hw=0 while F0/F1 BPU
+    # still fires a phantom slot0 redirect to target_A!
+    li   a5, 0
+    li   a4, 0
+    li   s0, 0
+    li   s1, 0
+
+    # --- Phase 1: Train slot0 (dual_blk1 hw=0 -> target_A1) strongly taken (6x) ---
+    li   t6, 6
+    la   t2, dual_blk1
+1:
+    jalr ra, t2, 0
+    addi t6, t6, -1
+    bnez t6, 1b
+
+    # --- Phase 2: Train slot1 (dual_blk1+4 hw=2 -> target_B1) strongly taken (6x) ---
+    li   t6, 6
+    la   t3, dual_blk1_s1
+2:
+    jalr ra, t3, 0
+    addi t6, t6, -1
+    bnez t6, 2b
+
+    # --- Phase 3A: Trigger [P0-1] Hazard (slot0 phantom target_A1 + slot1 REAL TAKEN target_B1) ---
+    li   a5, 0
+    li   s0, 0
+    li   s1, 0
+    la   t2, dual_blk1_straddle
+    jalr ra, t2, 0          # MUST return from target_B1 with a5 == 0x11 (NEVER 0xBAD!)
+    li   t5, 0x11
+    bne  a5, t5, p01_fail
+
+    # --- Phase 3B: Trigger [P0-1] Hazard (slot0 phantom target_A1 + slot1 REAL NOT-TAKEN fall-through) ---
+    li   a4, 0
+    li   a5, 0
+    li   s0, 0
+    li   s1, 1
+    la   t2, dual_blk1_straddle
+    jalr ra, t2, 0          # MUST fall through with a4 == 7, a5 == 0 (NEVER 0xBAD!)
+    li   t5, 7
+    bne  a4, t5, p01_fail
+    bnez a5, p01_fail
+
+    # --- Phase 4: Train slot0 (dual_blk2 hw=0 -> target_A2) + slot1 C.J (dual_blk2+4 -> target_C2) ---
+    li   s0, 0
+    li   t6, 6
+    la   t2, dual_blk2
+3:
+    jalr ra, t2, 0
+    addi t6, t6, -1
+    bnez t6, 3b
+    li   t6, 6
+    la   t3, dual_blk2_s1
+4:
+    jalr ra, t3, 0
+    addi t6, t6, -1
+    bnez t6, 4b
+
+    # Trigger [P0-1] Hazard with slot1 C.J
+    li   a5, 0
+    li   s0, 0
+    la   t2, dual_blk2_straddle
+    jalr ra, t2, 0          # MUST hit target_C2 (a5 == 0x22, NEVER 0xBAD!)
+    li   t5, 0x22
+    bne  a5, t5, p01_fail
+
+    # --- Phase 5: Train slot0 (dual_blk3 hw=0 -> target_A3) + slot1 C.JR t4 (dual_blk3+4 -> target_D3) ---
+    li   s0, 0
+    la   t4, target_D3
+    li   t6, 6
+    la   t2, dual_blk3
+5:
+    jalr ra, t2, 0
+    addi t6, t6, -1
+    bnez t6, 5b
+    li   t6, 6
+    la   t3, dual_blk3_s1
+6:
+    jalr ra, t3, 0
+    addi t6, t6, -1
+    bnez t6, 6b
+
+    # Trigger [P0-1] Hazard with slot1 C.JR
+    li   a5, 0
+    li   s0, 0
+    la   t4, target_D3
+    la   t2, dual_blk3_straddle
+    jalr ra, t2, 0          # MUST hit target_D3 (a5 == 0x33, NEVER 0xBAD!)
+    li   t5, 0x33
+    bne  a5, t5, p01_fail
+
+    HTIF_EXIT 0
+
+p01_fail:
+    HTIF_EXIT 1
+
+.option rvc
+# --- Block 1: slot0 = c.beqz s0, target_A1 (+16); slot1 = c.beqz s1, target_B1 (+24) ---
+.balign 8
+    .half 0x0001            # blk-8: c.nop
+    .half 0x0001            # blk-6: c.nop
+    .half 0x0001            # blk-4: c.nop
+dual_blk1_straddle:
+    .half 0x0293            # blk-2: low16 of 32-bit addi t0, sp, -896 (0xC801_0293)
+dual_blk1:
+    .half 0xC801            # blk+0 (hw0): c.beqz s0, +16 (target_A1 = dual_blk1+16)
+    .half 0x0001            # blk+2 (hw1): c.nop
+dual_blk1_s1:
+    c.beqz s1, target_B1    # blk+4 (hw2): real branch to target_B1
+    c.addi a4, 7            # blk+6 (hw3): fall-through marker
+    c.jr   ra               # blk+8
+    c.nop                   # blk+10
+    c.nop                   # blk+12
+    c.nop                   # blk+14
+target_A1:                  # blk+16 (exact +16 from dual_blk1!)
+    li     a5, 0xBAD        # 4B: poison marker if phantom taken
+    c.jr   ra               # +20
+    c.nop                   # +22
+    c.nop                   # +24
+    c.nop                   # +26
+target_B1:                  # blk+28
+    li     a5, 0x11
+    c.jr   ra
+
+# --- Block 2: slot0 = c.beqz s0, target_A2 (+16); slot1 = c.j target_C2 ---
+.balign 8
+    .half 0x0001
+    .half 0x0001
+    .half 0x0001
+dual_blk2_straddle:
+    .half 0x0293            # low16 of 0xC801_0293 (addi t0, sp, -896)
+dual_blk2:
+    .half 0xC801            # hw0: c.beqz s0, +16 (target_A2)
+    .half 0x0001            # hw1: c.nop
+dual_blk2_s1:
+    c.j    target_C2        # hw2: real C.J to target_C2
+    c.nop                   # hw3
+    c.nop                   # +8
+    c.nop                   # +10
+    c.nop                   # +12
+    c.nop                   # +14
+target_A2:                  # +16
+    li     a5, 0xBAD
+    c.jr   ra
+    c.nop
+    c.nop
+    c.nop
+target_C2:
+    li     a5, 0x22
+    c.jr   ra
+
+# --- Block 3: slot0 = c.beqz s0, target_A3 (+16); slot1 = c.jr t4 (target_D3) ---
+.balign 8
+    .half 0x0001
+    .half 0x0001
+    .half 0x0001
+dual_blk3_straddle:
+    .half 0x0293            # low16 of 0xC801_0293 (addi t0, sp, -896)
+dual_blk3:
+    .half 0xC801            # hw0: c.beqz s0, +16 (target_A3)
+    .half 0x0001            # hw1: c.nop
+dual_blk3_s1:
+    c.jr   t4               # hw2: real C.JR to target_D3
+    c.nop                   # hw3
+    c.nop                   # +8
+    c.nop                   # +10
+    c.nop                   # +12
+    c.nop                   # +14
+target_A3:                  # +16
+    li     a5, 0xBAD
+    c.jr   ra
+    c.nop
+    c.nop
+    c.nop
+target_D3:
+    li     a5, 0x33
+    c.jr   ra
+.option pop
+""",
 }
 
 

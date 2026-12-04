@@ -1368,7 +1368,9 @@ module fursoy_s1_bpu
     assign slot0_pred_target_o = slot0_target;
     assign slot0_br_type_o     = slot0_hit ? slot0_entry.br_type : BR_TYPE_COND;
 
-    assign slot1_pred_taken_o  = slot1_taken;
+    // S3B-M1 Fix 1 [P0-1]: Mask slot1_pred_taken_o when slot0 is predicted taken so
+    // a phantom slot0 redirect can never be suppressed by a concurrent slot1 hit.
+    assign slot1_pred_taken_o  = !slot0_taken && slot1_taken;
     assign slot1_pred_target_o = slot1_target;
     assign slot1_br_type_o     = slot1_hit ? slot1_entry.br_type : BR_TYPE_COND;
 

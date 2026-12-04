@@ -17,6 +17,7 @@
 // =============================================================================
 
 `include "fursoy_s1_pkg.sv"
+`include "fursoy_s1_ks_adder.sv"
 `include "fursoy_s1_bpu.sv"
 `include "fursoy_s1_itlb.sv"
 `include "fursoy_s1_ptw.sv"
@@ -680,11 +681,11 @@ module fursoy_s1_frontend
         tage_csr_bundle_t  slot1_csr_chkpt;
     } bpu_meta_entry_t;
 
-    localparam int BPU_FIFO_DEPTH = 8;
+    localparam int BPU_FIFO_DEPTH = 4;
     bpu_meta_entry_t bpu_fifo_q [BPU_FIFO_DEPTH];
-    logic [2:0]      bpu_fifo_head_q;
-    logic [2:0]      bpu_fifo_tail_q;
-    logic [3:0]      bpu_fifo_count_q;
+    logic [1:0]      bpu_fifo_head_q;
+    logic [1:0]      bpu_fifo_tail_q;
+    logic [2:0]      bpu_fifo_count_q;
 
     // 1-cycle alignment pipeline matching sync-SRAM BPU F1 output to L1I F2 stage
     logic        bpu_pipe_valid_q;
@@ -703,10 +704,23 @@ module fursoy_s1_frontend
         end
     end
 
-    wire f3_stall      = stall_downstream || f3_hold_block;
-    wire bpu_fifo_push = bpu_pipe_valid_q && (bpu_fifo_count_q < 4'd8);
-    wire bpu_fifo_pop  = f3_valid && !f3_stall && ((bpu_fifo_count_q != 4'd0) || bpu_fifo_push);
-    wire bpu_cutthrough = (bpu_fifo_count_q == 4'd0) && bpu_fifo_push && bpu_fifo_pop;
+    // Forward declaration of registered 1-cycle F3 redirect stage (breaks F3 -> F0 critical loop!)
+    typedef struct packed {
+        logic             valid;
+        logic             is_ej;
+        logic [63:0]      base_pc;
+        logic [20:1]      imm20;
+        ghr_t             ghr;
+        ras_chkpt_id_t    ras;
+        tage_csr_bundle_t csr;
+    } f3_redir_t;
+    f3_redir_t f3_redir_q;
+
+    wire f3_valid_eff  = f3_valid && !f3_redir_q.valid;
+    wire f3_stall      = !f3_redir_q.valid && (stall_downstream || f3_hold_block);
+    wire bpu_fifo_push = bpu_pipe_valid_q && (bpu_fifo_count_q < 3'd4);
+    wire bpu_fifo_pop  = f3_valid_eff && !f3_stall && ((bpu_fifo_count_q != 3'd0) || bpu_fifo_push);
+    wire bpu_cutthrough = (bpu_fifo_count_q == 3'd0) && bpu_fifo_push && bpu_fifo_pop;
 
     bpu_meta_entry_t bpu_push_entry;
     always_comb begin
@@ -736,24 +750,24 @@ module fursoy_s1_frontend
 
     always_ff @(posedge clk_i) begin
         if (rst_i || !frontend_en_i || any_redirect || fence_i_frontend_purge) begin
-            bpu_fifo_head_q  <= 3'd0;
-            bpu_fifo_tail_q  <= 3'd0;
-            bpu_fifo_count_q <= 4'd0;
+            bpu_fifo_head_q  <= 2'd0;
+            bpu_fifo_tail_q  <= 2'd0;
+            bpu_fifo_count_q <= 3'd0;
         end else if (!bpu_cutthrough) begin
             case ({bpu_fifo_push, bpu_fifo_pop})
                 2'b10: begin
                     bpu_fifo_q[bpu_fifo_tail_q] <= bpu_push_entry;
-                    bpu_fifo_tail_q             <= bpu_fifo_tail_q + 3'd1;
-                    bpu_fifo_count_q            <= bpu_fifo_count_q + 4'd1;
+                    bpu_fifo_tail_q             <= bpu_fifo_tail_q + 2'd1;
+                    bpu_fifo_count_q            <= bpu_fifo_count_q + 3'd1;
                 end
                 2'b01: begin
-                    bpu_fifo_head_q  <= bpu_fifo_head_q + 3'd1;
-                    bpu_fifo_count_q <= bpu_fifo_count_q - 4'd1;
+                    bpu_fifo_head_q  <= bpu_fifo_head_q + 2'd1;
+                    bpu_fifo_count_q <= bpu_fifo_count_q - 3'd1;
                 end
                 2'b11: begin
                     bpu_fifo_q[bpu_fifo_tail_q] <= bpu_push_entry;
-                    bpu_fifo_tail_q             <= bpu_fifo_tail_q + 3'd1;
-                    bpu_fifo_head_q             <= bpu_fifo_head_q + 3'd1;
+                    bpu_fifo_tail_q             <= bpu_fifo_tail_q + 2'd1;
+                    bpu_fifo_head_q             <= bpu_fifo_head_q + 2'd1;
                 end
                 default: ;
             endcase
@@ -761,13 +775,18 @@ module fursoy_s1_frontend
     end
 
     bpu_meta_entry_t f3_bpu_meta;
-    assign f3_bpu_meta = (bpu_fifo_count_q != 4'd0) ? bpu_fifo_q[bpu_fifo_head_q] :
+    assign f3_bpu_meta = (bpu_fifo_count_q != 3'd0) ? bpu_fifo_q[bpu_fifo_head_q] :
                          (bpu_fifo_push ? bpu_push_entry : '0);
 
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i) begin
-        if (!rst_i && frontend_en_i && f3_valid && !f3_stall && !backend_flush) begin
-            if (((bpu_fifo_count_q == 4'd0) && !bpu_fifo_push) || (f3_bpu_meta.pc != f3_pc)) begin
+        if (!rst_i && frontend_en_i && !any_redirect && !fence_i_frontend_purge) begin
+            if (bpu_pipe_valid_q && (bpu_fifo_count_q == 3'd4) && !bpu_fifo_pop) begin
+                $fatal(1, "[FRONTEND ASSERTION FAILED] BPU FIFO overflow (depth=4)");
+            end
+        end
+        if (!rst_i && frontend_en_i && f3_valid_eff && !f3_stall && !backend_flush) begin
+            if (((bpu_fifo_count_q == 3'd0) && !bpu_fifo_push) || (f3_bpu_meta.pc != f3_pc)) begin
                 $fatal(1, "[FRONTEND ASSERTION FAILED] BPU FIFO PC mismatch: count=%0d push=%0d meta_pc=0x%h f3_pc=0x%h",
                        bpu_fifo_count_q, bpu_fifo_push, f3_bpu_meta.pc, f3_pc);
             end
@@ -847,11 +866,13 @@ module fursoy_s1_frontend
 
     // =========================================================================
     // 4. Stage F3: RV64C 16-Bit Parcel Aligner, Cross-Line Reassembly & Early JAL
+    //    (S3B-M1 Fix 1: [P0-1] pred_slot_hw gating, [P0-2] parallel 4-hw pre-decode
+    //     + carry-free sum_equals_64 + 1-cycle registered f3_redir_q + KS64 adder,
+    //     [P3-1] dead split_hold_q.next_blk removed)
     // =========================================================================
     typedef struct packed {
         logic             valid;
         logic [63:0]      start_pc;
-        logic [60:0]      next_blk;
         logic [15:0]      low16;
         ghr_t             pre_ghr;
         ras_chkpt_id_t    ras_chkpt;
@@ -861,7 +882,9 @@ module fursoy_s1_frontend
     logic        f3_step_active_q;
     logic [1:0]  f3_step_hw_q;
     logic        f3_skip_hw0_q;
+`ifndef SYNTHESIS
     logic [60:0] f3_skip_expected_blk_q;
+`endif
     split_hold_t split_hold_q;
 
     // 5 halfwords of current 8B block + next 16b parcel within same 64B line
@@ -872,11 +895,8 @@ module fursoy_s1_frontend
     assign f3_hw[3] = f3_data_128[63:48];
     assign f3_hw[4] = f3_data_128[79:64];
 
-    wire f3_at_line_end = (f3_pc[5:3] == 3'd7);
-    wire [63:0] f3_seq_blk_pc = {f3_pc[63:3] + 61'd1, 3'b000};
-
-    wire f3_use_skip_hw0 = !f3_step_active_q && f3_skip_hw0_q &&
-                           (f3_pc[63:3] == f3_skip_expected_blk_q) && (f3_pc[2:1] == 2'd0);
+    wire f3_at_line_end  = (f3_pc[5:3] == 3'd7);
+    wire f3_use_skip_hw0 = !f3_step_active_q && f3_skip_hw0_q;
     wire [1:0] f3_cur_hw = f3_step_active_q ? f3_step_hw_q :
                            f3_use_skip_hw0  ? 2'd1 :
                                               f3_pc[2:1];
@@ -894,13 +914,26 @@ module fursoy_s1_frontend
                (i16[6:2] == 5'd0) && (i16[11:7] != 5'd0); // C.JR, C.JALR
     endfunction
 
-    function automatic logic [63:0] calc_jal_imm(input logic [31:0] inst, input logic is_rvc);
+    function automatic logic [20:1] calc_jal_imm20(input logic [31:0] inst, input logic is_rvc);
         if (is_rvc) begin
-            return {{52{inst[12]}}, inst[12], inst[8], inst[10:9], inst[6], inst[7],
-                    inst[2], inst[11], inst[5:3], 1'b0};
+            return {{9{inst[12]}}, inst[12], inst[8], inst[10:9], inst[6], inst[7],
+                    inst[2], inst[11], inst[5:3]};
         end else begin
-            return {{43{inst[31]}}, inst[31], inst[19:12], inst[20], inst[30:21], 1'b0};
+            return {inst[31], inst[19:12], inst[20], inst[30:21]};
         end
+    endfunction
+
+    // Carry-free exact 64-bit (a + b == s) check: zero ripple carry chain!
+    function automatic logic sum_equals_64(
+        input logic [63:0] a,
+        input logic [63:0] b,
+        input logic [63:0] s
+    );
+        logic [63:0] d;
+        logic [63:0] cout;
+        d    = a ^ b ^ s;
+        cout = {(a[62:0] & b[62:0]) | ((a[62:0] | b[62:0]) & ~s[62:0]), 1'b0};
+        return ((d ^ cout) == 64'd0);
     endfunction
 
     function automatic branch_type_t classify_br(
@@ -927,6 +960,60 @@ module fursoy_s1_frontend
         end
     endfunction
 
+    // Parallel 4-halfword pre-decode + carry-free BTB JAL target verification
+    logic         hw_is_32       [4];
+    logic [31:0]  hw_inst        [4];
+    logic         hw_is_br       [4];
+    logic         hw_is_jal      [4];
+    logic         hw_is_jalr     [4];
+    logic         hw_is_ctrl     [4];
+    logic [20:1]  hw_jal_imm20   [4];
+    logic         hw_bpu_hit     [4];
+    logic         hw_pred_taken  [4];
+    logic [63:0]  hw_pred_target [4];
+    branch_type_t hw_br_type     [4];
+    logic         hw_jal_redir   [4];
+    logic         hw_taken_xfer  [4];
+
+    always_comb begin : blk_f3_hw_predec
+        for (int h = 0; h < 4; h++) begin
+            logic        m_s0, m_s1, is_pred_slot, p_taken, j_ok;
+            logic [63:0] p_tgt, h_pc, h_imm64;
+            hw_is_32[h]     = (f3_hw[h][1:0] == 2'b11);
+            hw_inst[h]      = hw_is_32[h] ? {f3_hw[h+1], f3_hw[h]} : {16'd0, f3_hw[h]};
+            hw_is_br[h]     = hw_is_32[h] ? (hw_inst[h][6:0] == 7'b1100011) : rvc_is_branch(f3_hw[h]);
+            hw_is_jal[h]    = hw_is_32[h] ? (hw_inst[h][6:0] == 7'b1101111) : rvc_is_jal(f3_hw[h]);
+            hw_is_jalr[h]   = hw_is_32[h] ? (hw_inst[h][6:0] == 7'b1100111) : rvc_is_jalr(f3_hw[h]);
+            hw_is_ctrl[h]   = hw_is_br[h] || hw_is_jal[h] || hw_is_jalr[h];
+            hw_jal_imm20[h] = calc_jal_imm20(hw_inst[h], !hw_is_32[h]);
+
+            m_s0 = (h < 2)  && f3_bpu_meta.slot0_btb_hit && (f3_bpu_meta.slot0_slot_hw == 2'(h));
+            m_s1 = (h >= 2) && f3_bpu_meta.slot1_btb_hit && (f3_bpu_meta.slot1_slot_hw == 2'(h));
+            hw_bpu_hit[h] = m_s0 || m_s1;
+
+            // [P0-1]: Only the exact predicted redirect halfword may claim pred_taken!
+            is_pred_slot = f3_bpu_meta.pred_redirect && (f3_bpu_meta.pred_slot_hw == 2'(h));
+            p_taken      = hw_is_ctrl[h] && is_pred_slot &&
+                           (m_s0 ? f3_bpu_meta.slot0_pred_taken :
+                            m_s1 ? f3_bpu_meta.slot1_pred_taken : 1'b0);
+            p_tgt        = p_taken
+                         ? (m_s0 ? f3_bpu_meta.slot0_pred_target : f3_bpu_meta.slot1_pred_target)
+                         : 64'd0;
+            hw_pred_taken[h]  = p_taken;
+            hw_pred_target[h] = p_tgt;
+            hw_br_type[h]     = hw_bpu_hit[h]
+                              ? (m_s0 ? f3_bpu_meta.slot0_br_type : f3_bpu_meta.slot1_br_type)
+                              : classify_br(hw_inst[h], !hw_is_32[h], hw_is_br[h], hw_is_jal[h], hw_is_jalr[h]);
+
+            h_pc    = {f3_pc[63:3], 2'(h), 1'b0};
+            h_imm64 = {{43{hw_jal_imm20[h][20]}}, hw_jal_imm20[h], 1'b0};
+            j_ok    = hw_bpu_hit[h] && p_taken && sum_equals_64(h_pc, h_imm64, p_tgt);
+
+            hw_jal_redir[h]  = hw_is_jal[h] && !j_ok;
+            hw_taken_xfer[h] = (hw_is_br[h] && p_taken) || hw_is_jal[h] || hw_is_jalr[h];
+        end
+    end
+
     // Extracted instruction 0 & 1 combinational results
     fetch_queue_entry_t fq_entry0;
     fetch_queue_entry_t fq_entry1;
@@ -934,9 +1021,10 @@ module fursoy_s1_frontend
     logic        f3_set_skip_hw0;
     logic [1:0]  f3_next_step_hw;
 
-    // Pre-stall redirect candidates (split from stall_downstream to avoid UNOPTFLAT)
+    // Pre-register redirect candidates (latched into 1-cycle f3_redir_q at posedge!)
     logic             f3_ej_cand_valid;
-    logic [63:0]      f3_ej_cand_target;
+    logic [63:0]      f3_ej_cand_base_pc;
+    logic [20:1]      f3_ej_cand_imm20;
     ghr_t             f3_ej_cand_ghr;
     ras_chkpt_id_t    f3_ej_cand_ras;
     tage_csr_bundle_t f3_ej_cand_csr;
@@ -948,22 +1036,17 @@ module fursoy_s1_frontend
         logic [31:0] i0_inst, i1_inst;
         logic        i0_is_rvc, i1_is_rvc;
         logic [1:0]  i0_hw, i1_hw;
-        logic        i0_from_split;
-        logic        i0_is_br, i0_is_jal, i0_is_jalr, i0_is_ctrl;
-        logic        i1_is_br, i1_is_jal, i1_is_jalr, i1_is_ctrl;
-        logic        i0_match_s0, i0_match_s1, i0_bpu_hit;
-        logic        i1_match_s0, i1_match_s1, i1_bpu_hit;
+        logic        i0_is_br, i0_is_jal, i0_is_jalr;
+        logic        i1_is_br, i1_is_jal, i1_is_jalr;
         logic        i0_pred_taken, i1_pred_taken;
         logic [63:0] i0_pred_target, i1_pred_target;
         branch_type_t i0_br_type, i1_br_type;
         ghr_t             i0_pre_ghr, i1_pre_ghr;
         ras_chkpt_id_t    i0_ras_chkpt, i1_ras_chkpt;
         tage_csr_bundle_t i0_csr_chkpt, i1_csr_chkpt;
-        logic [63:0] i0_jal_tgt, i1_jal_tgt;
-        logic        i0_jal_ok, i1_jal_ok;
+        logic [20:1] i0_jal_imm20, i1_jal_imm20;
         logic        i0_jal_redir, i1_jal_redir;
         logic        i0_taken_xfer, i1_taken_xfer;
-        logic [15:0] p0_lo, p0_hi, p1_lo, p1_hi;
         logic        p0_is_32, p1_is_32;
         logic        p0_cross, p1_cross;
         logic [2:0]  hw_after_0, hw_after_1;
@@ -977,7 +1060,8 @@ module fursoy_s1_frontend
         f3_set_skip_hw0    = 1'b0;
 
         f3_ej_cand_valid   = 1'b0;
-        f3_ej_cand_target  = 64'd0;
+        f3_ej_cand_base_pc = 64'd0;
+        f3_ej_cand_imm20   = 20'd0;
         f3_ej_cand_ghr     = f3_bpu_meta.slot0_pre_ghr;
         f3_ej_cand_ras     = f3_bpu_meta.slot0_ras_chkpt;
         f3_ej_cand_csr     = f3_bpu_meta.slot0_csr_chkpt;
@@ -988,27 +1072,22 @@ module fursoy_s1_frontend
         i0_inst       = 32'd0; i1_inst      = 32'd0;
         i0_is_rvc     = 1'b0; i1_is_rvc     = 1'b0;
         i0_hw         = 2'd0; i1_hw         = 2'd0;
-        i0_from_split = 1'b0;
-        i0_is_br = 1'b0; i0_is_jal = 1'b0; i0_is_jalr = 1'b0; i0_is_ctrl = 1'b0;
-        i1_is_br = 1'b0; i1_is_jal = 1'b0; i1_is_jalr = 1'b0; i1_is_ctrl = 1'b0;
-        i0_match_s0 = 1'b0; i0_match_s1 = 1'b0; i0_bpu_hit = 1'b0;
-        i1_match_s0 = 1'b0; i1_match_s1 = 1'b0; i1_bpu_hit = 1'b0;
+        i0_is_br = 1'b0; i0_is_jal = 1'b0; i0_is_jalr = 1'b0;
+        i1_is_br = 1'b0; i1_is_jal = 1'b0; i1_is_jalr = 1'b0;
         i0_pred_taken = 1'b0; i1_pred_taken = 1'b0;
         i0_pred_target = 64'd0; i1_pred_target = 64'd0;
         i0_br_type = BR_TYPE_COND; i1_br_type = BR_TYPE_COND;
         i0_pre_ghr = f3_bpu_meta.slot0_pre_ghr; i1_pre_ghr = f3_bpu_meta.slot1_pre_ghr;
         i0_ras_chkpt = f3_bpu_meta.slot0_ras_chkpt; i1_ras_chkpt = f3_bpu_meta.slot1_ras_chkpt;
         i0_csr_chkpt = f3_bpu_meta.slot0_csr_chkpt; i1_csr_chkpt = f3_bpu_meta.slot1_csr_chkpt;
-        i0_jal_tgt = 64'd0; i1_jal_tgt = 64'd0;
-        i0_jal_ok = 1'b0; i1_jal_ok = 1'b0;
+        i0_jal_imm20 = 20'd0; i1_jal_imm20 = 20'd0;
         i0_jal_redir = 1'b0; i1_jal_redir = 1'b0;
         i0_taken_xfer = 1'b0; i1_taken_xfer = 1'b0;
-        p0_lo = 16'd0; p0_hi = 16'd0; p1_lo = 16'd0; p1_hi = 16'd0;
         p0_is_32 = 1'b0; p1_is_32 = 1'b0;
         p0_cross = 1'b0; p1_cross = 1'b0;
         hw_after_0 = 3'd0; hw_after_1 = 3'd0; hw1 = 2'd0;
 
-        if (f3_valid) begin
+        if (f3_valid_eff) begin
             if (f3_exception_valid) begin
                 // Case 1: Fetch exception (ITLB Page Fault / Access Fault)
                 // If split_hold_q is active, attribute epc = start_pc (PC) and fault_addr = f3_fault_addr (PC + 2).
@@ -1022,16 +1101,13 @@ module fursoy_s1_frontend
             end else if (split_hold_q.valid) begin
                 // Case 2: Complete 32-bit cross-64B-line instruction (emitted solo; hold block for hw=1..3 next cycle)
                 i0_valid      = 1'b1;
-                i0_from_split = 1'b1;
                 i0_pc         = split_hold_q.start_pc;
                 i0_inst       = {f3_hw[0], split_hold_q.low16};
                 i0_is_rvc     = 1'b0;
-                i0_hw         = 2'd3;
 
                 i0_is_br   = (i0_inst[6:0] == 7'b1100011);
                 i0_is_jal  = (i0_inst[6:0] == 7'b1101111);
                 i0_is_jalr = (i0_inst[6:0] == 7'b1100111);
-                i0_is_ctrl = i0_is_br || i0_is_jal || i0_is_jalr;
 
                 i0_pred_taken  = 1'b0;
                 i0_pred_target = 64'd0;
@@ -1039,16 +1115,17 @@ module fursoy_s1_frontend
                 i0_pre_ghr     = split_hold_q.pre_ghr;
                 i0_ras_chkpt   = split_hold_q.ras_chkpt;
                 i0_csr_chkpt   = split_hold_q.csr_chkpt;
-                i0_jal_tgt     = i0_pc + calc_jal_imm(i0_inst, 1'b0);
+                i0_jal_imm20   = calc_jal_imm20(i0_inst, 1'b0);
                 i0_jal_redir   = i0_is_jal;
                 i0_taken_xfer  = i0_is_jal || i0_is_jalr;
 
                 if (i0_jal_redir) begin
-                    f3_ej_cand_valid  = 1'b1;
-                    f3_ej_cand_target = i0_jal_tgt;
-                    f3_ej_cand_ghr    = i0_pre_ghr;
-                    f3_ej_cand_ras    = i0_ras_chkpt;
-                    f3_ej_cand_csr    = i0_csr_chkpt;
+                    f3_ej_cand_valid   = 1'b1;
+                    f3_ej_cand_base_pc = i0_pc;
+                    f3_ej_cand_imm20   = i0_jal_imm20;
+                    f3_ej_cand_ghr     = i0_pre_ghr;
+                    f3_ej_cand_ras     = i0_ras_chkpt;
+                    f3_ej_cand_csr     = i0_csr_chkpt;
                 end
 
                 // If not a taken transfer, hold current block so hw=1..3 execute next cycle
@@ -1071,42 +1148,30 @@ module fursoy_s1_frontend
                 fq_entry0.ras_chkpt      = i0_ras_chkpt;
                 fq_entry0.csr_chkpt      = i0_csr_chkpt;
             end else begin
-                // Case 3: Normal 2-wide halfword extraction from f3_data_128
+                // Case 3: Normal 2-wide halfword extraction from pre-decoded hw_*[0..3]
                 i0_hw    = f3_cur_hw;
-                p0_lo    = f3_hw[{1'b0, i0_hw}];
-                p0_hi    = f3_hw[{1'b0, i0_hw} + 3'd1];
-                p0_is_32 = (p0_lo[1:0] == 2'b11);
+                p0_is_32 = hw_is_32[i0_hw];
                 p0_cross = p0_is_32 && (i0_hw == 2'd3) && f3_at_line_end;
 
                 if (p0_cross) begin
                     f3_arm_split_hold = 1'b1;
                 end else begin
-                    i0_valid  = 1'b1;
-                    i0_pc     = {f3_pc[63:3], i0_hw, 1'b0};
-                    i0_is_rvc = !p0_is_32;
-                    i0_inst   = p0_is_32 ? {p0_hi, p0_lo} : {16'd0, p0_lo};
-
-                    i0_is_br   = p0_is_32 ? (i0_inst[6:0] == 7'b1100011) : rvc_is_branch(p0_lo);
-                    i0_is_jal  = p0_is_32 ? (i0_inst[6:0] == 7'b1101111) : rvc_is_jal(p0_lo);
-                    i0_is_jalr = p0_is_32 ? (i0_inst[6:0] == 7'b1100111) : rvc_is_jalr(p0_lo);
-                    i0_is_ctrl = i0_is_br || i0_is_jal || i0_is_jalr;
-
-                    i0_match_s0 = !i0_hw[1] && f3_bpu_meta.slot0_btb_hit && (f3_bpu_meta.slot0_slot_hw == i0_hw);
-                    i0_match_s1 =  i0_hw[1] && f3_bpu_meta.slot1_btb_hit && (f3_bpu_meta.slot1_slot_hw == i0_hw);
-                    i0_bpu_hit  = i0_match_s0 || i0_match_s1;
-
-                    i0_pred_taken  = i0_is_ctrl ? (i0_match_s0 ? f3_bpu_meta.slot0_pred_taken  : i0_match_s1 ? f3_bpu_meta.slot1_pred_taken  : 1'b0)  : 1'b0;
-                    i0_pred_target = i0_is_ctrl ? (i0_match_s0 ? f3_bpu_meta.slot0_pred_target : i0_match_s1 ? f3_bpu_meta.slot1_pred_target : 64'd0) : 64'd0;
-                    i0_br_type     = i0_bpu_hit ? (i0_match_s0 ? f3_bpu_meta.slot0_br_type : f3_bpu_meta.slot1_br_type)
-                                                : classify_br(i0_inst, i0_is_rvc, i0_is_br, i0_is_jal, i0_is_jalr);
+                    i0_valid       = 1'b1;
+                    i0_pc          = {f3_pc[63:3], i0_hw, 1'b0};
+                    i0_is_rvc      = !p0_is_32;
+                    i0_inst        = hw_inst[i0_hw];
+                    i0_is_br       = hw_is_br[i0_hw];
+                    i0_is_jal      = hw_is_jal[i0_hw];
+                    i0_is_jalr     = hw_is_jalr[i0_hw];
+                    i0_pred_taken  = hw_pred_taken[i0_hw];
+                    i0_pred_target = hw_pred_target[i0_hw];
+                    i0_br_type     = hw_br_type[i0_hw];
                     i0_pre_ghr     = i0_hw[1] ? f3_bpu_meta.slot1_pre_ghr   : f3_bpu_meta.slot0_pre_ghr;
                     i0_ras_chkpt   = i0_hw[1] ? f3_bpu_meta.slot1_ras_chkpt : f3_bpu_meta.slot0_ras_chkpt;
                     i0_csr_chkpt   = i0_hw[1] ? f3_bpu_meta.slot1_csr_chkpt : f3_bpu_meta.slot0_csr_chkpt;
-
-                    i0_jal_tgt     = i0_pc + calc_jal_imm(i0_inst, i0_is_rvc);
-                    i0_jal_ok      = i0_bpu_hit && i0_pred_taken && (i0_pred_target == i0_jal_tgt);
-                    i0_jal_redir   = i0_is_jal && !i0_jal_ok;
-                    i0_taken_xfer  = (i0_is_br && i0_pred_taken) || i0_is_jal || i0_is_jalr;
+                    i0_jal_imm20   = hw_jal_imm20[i0_hw];
+                    i0_jal_redir   = hw_jal_redir[i0_hw];
+                    i0_taken_xfer  = hw_taken_xfer[i0_hw];
 
                     hw_after_0 = {1'b0, i0_hw} + (p0_is_32 ? 3'd2 : 3'd1);
 
@@ -1114,40 +1179,28 @@ module fursoy_s1_frontend
                         if (hw_after_0 < 3'd4) begin
                             hw1      = hw_after_0[1:0];
                             i1_hw    = hw1;
-                            p1_lo    = f3_hw[{1'b0, hw1}];
-                            p1_hi    = f3_hw[{1'b0, hw1} + 3'd1];
-                            p1_is_32 = (p1_lo[1:0] == 2'b11);
+                            p1_is_32 = hw_is_32[hw1];
                             p1_cross = p1_is_32 && (hw1 == 2'd3) && f3_at_line_end;
 
                             if (p1_cross) begin
                                 f3_arm_split_hold = 1'b1;
                             end else begin
-                                i1_valid  = 1'b1;
-                                i1_pc     = {f3_pc[63:3], hw1, 1'b0};
-                                i1_is_rvc = !p1_is_32;
-                                i1_inst   = p1_is_32 ? {p1_hi, p1_lo} : {16'd0, p1_lo};
-
-                                i1_is_br   = p1_is_32 ? (i1_inst[6:0] == 7'b1100011) : rvc_is_branch(p1_lo);
-                                i1_is_jal  = p1_is_32 ? (i1_inst[6:0] == 7'b1101111) : rvc_is_jal(p1_lo);
-                                i1_is_jalr = p1_is_32 ? (i1_inst[6:0] == 7'b1100111) : rvc_is_jalr(p1_lo);
-                                i1_is_ctrl = i1_is_br || i1_is_jal || i1_is_jalr;
-
-                                i1_match_s0 = !i1_hw[1] && f3_bpu_meta.slot0_btb_hit && (f3_bpu_meta.slot0_slot_hw == i1_hw);
-                                i1_match_s1 =  i1_hw[1] && f3_bpu_meta.slot1_btb_hit && (f3_bpu_meta.slot1_slot_hw == i1_hw);
-                                i1_bpu_hit  = i1_match_s0 || i1_match_s1;
-
-                                i1_pred_taken  = i1_is_ctrl ? (i1_match_s0 ? f3_bpu_meta.slot0_pred_taken  : i1_match_s1 ? f3_bpu_meta.slot1_pred_taken  : 1'b0)  : 1'b0;
-                                i1_pred_target = i1_is_ctrl ? (i1_match_s0 ? f3_bpu_meta.slot0_pred_target : i1_match_s1 ? f3_bpu_meta.slot1_pred_target : 64'd0) : 64'd0;
-                                i1_br_type     = i1_bpu_hit ? (i1_match_s0 ? f3_bpu_meta.slot0_br_type : f3_bpu_meta.slot1_br_type)
-                                                            : classify_br(i1_inst, i1_is_rvc, i1_is_br, i1_is_jal, i1_is_jalr);
-                                i1_pre_ghr     = i1_hw[1] ? f3_bpu_meta.slot1_pre_ghr   : f3_bpu_meta.slot0_pre_ghr;
-                                i1_ras_chkpt   = i1_hw[1] ? f3_bpu_meta.slot1_ras_chkpt : f3_bpu_meta.slot0_ras_chkpt;
-                                i1_csr_chkpt   = i1_hw[1] ? f3_bpu_meta.slot1_csr_chkpt : f3_bpu_meta.slot0_csr_chkpt;
-
-                                i1_jal_tgt     = i1_pc + calc_jal_imm(i1_inst, i1_is_rvc);
-                                i1_jal_ok      = i1_bpu_hit && i1_pred_taken && (i1_pred_target == i1_jal_tgt);
-                                i1_jal_redir   = i1_is_jal && !i1_jal_ok;
-                                i1_taken_xfer  = (i1_is_br && i1_pred_taken) || i1_is_jal || i1_is_jalr;
+                                i1_valid       = 1'b1;
+                                i1_pc          = {f3_pc[63:3], hw1, 1'b0};
+                                i1_is_rvc      = !p1_is_32;
+                                i1_inst        = hw_inst[hw1];
+                                i1_is_br       = hw_is_br[hw1];
+                                i1_is_jal      = hw_is_jal[hw1];
+                                i1_is_jalr     = hw_is_jalr[hw1];
+                                i1_pred_taken  = hw_pred_taken[hw1];
+                                i1_pred_target = hw_pred_target[hw1];
+                                i1_br_type     = hw_br_type[hw1];
+                                i1_pre_ghr     = hw1[1] ? f3_bpu_meta.slot1_pre_ghr   : f3_bpu_meta.slot0_pre_ghr;
+                                i1_ras_chkpt   = hw1[1] ? f3_bpu_meta.slot1_ras_chkpt : f3_bpu_meta.slot0_ras_chkpt;
+                                i1_csr_chkpt   = hw1[1] ? f3_bpu_meta.slot1_csr_chkpt : f3_bpu_meta.slot0_csr_chkpt;
+                                i1_jal_imm20   = hw_jal_imm20[hw1];
+                                i1_jal_redir   = hw_jal_redir[hw1];
+                                i1_taken_xfer  = hw_taken_xfer[hw1];
 
                                 hw_after_1 = {1'b0, hw1} + (p1_is_32 ? 3'd2 : 3'd1);
                                 if (!i1_taken_xfer) begin
@@ -1167,17 +1220,19 @@ module fursoy_s1_frontend
 
                 // Early JAL / C.J redirect candidate
                 if (i0_jal_redir) begin
-                    f3_ej_cand_valid  = 1'b1;
-                    f3_ej_cand_target = i0_jal_tgt;
-                    f3_ej_cand_ghr    = i0_pre_ghr;
-                    f3_ej_cand_ras    = i0_ras_chkpt;
-                    f3_ej_cand_csr    = i0_csr_chkpt;
+                    f3_ej_cand_valid   = 1'b1;
+                    f3_ej_cand_base_pc = i0_pc;
+                    f3_ej_cand_imm20   = i0_jal_imm20;
+                    f3_ej_cand_ghr     = i0_pre_ghr;
+                    f3_ej_cand_ras     = i0_ras_chkpt;
+                    f3_ej_cand_csr     = i0_csr_chkpt;
                 end else if (i1_jal_redir && !i0_taken_xfer) begin
-                    f3_ej_cand_valid  = 1'b1;
-                    f3_ej_cand_target = i1_jal_tgt;
-                    f3_ej_cand_ghr    = i1_pre_ghr;
-                    f3_ej_cand_ras    = i1_ras_chkpt;
-                    f3_ej_cand_csr    = i1_csr_chkpt;
+                    f3_ej_cand_valid   = 1'b1;
+                    f3_ej_cand_base_pc = i1_pc;
+                    f3_ej_cand_imm20   = i1_jal_imm20;
+                    f3_ej_cand_ghr     = i1_pre_ghr;
+                    f3_ej_cand_ras     = i1_ras_chkpt;
+                    f3_ej_cand_csr     = i1_csr_chkpt;
                 end
 
                 // Phantom or cross-64B-line BPU redirect candidate
@@ -1217,25 +1272,60 @@ module fursoy_s1_frontend
         end
     end
 
-    // Stall-gated Early JAL and Phantom/Split-Line Redirects (separate cone -> zero UNOPTFLAT)
-    assign early_jal_redirect     = f3_ej_cand_valid && !stall_downstream;
-    assign early_jal_target       = f3_ej_cand_target;
-    assign early_jal_restore_ghr  = f3_ej_cand_ghr;
-    assign early_jal_restore_ras  = f3_ej_cand_ras;
-    assign early_jal_restore_csr  = f3_ej_cand_csr;
+    // Registered 1-cycle Early JAL / Phantom Redirect target via shared Kogge-Stone adder
+    wire [63:0] f3_redir_b = f3_redir_q.is_ej
+                           ? {{43{f3_redir_q.imm20[20]}}, f3_redir_q.imm20, 1'b0}
+                           : 64'd8;
+    wire [63:0] f3_redir_target;
+    fursoy_s1_ks_adder #(.WIDTH(64)) u_f3_redir_adder (
+        .a_i   (f3_redir_q.base_pc),
+        .b_i   (f3_redir_b),
+        .cin_i (1'b0),
+        .sum_o (f3_redir_target)
+    );
 
-    assign f3_phantom_redirect    = f3_ph_cand_valid && !stall_downstream;
-    assign f3_phantom_target      = f3_seq_blk_pc;
-    assign f3_phantom_restore_ghr = f3_bpu_meta.pred_slot_hw[1] ? f3_bpu_meta.slot1_pre_ghr   : f3_bpu_meta.slot0_pre_ghr;
-    assign f3_phantom_restore_ras = f3_bpu_meta.pred_slot_hw[1] ? f3_bpu_meta.slot1_ras_chkpt : f3_bpu_meta.slot0_ras_chkpt;
-    assign f3_phantom_restore_csr = f3_bpu_meta.pred_slot_hw[1] ? f3_bpu_meta.slot1_csr_chkpt : f3_bpu_meta.slot0_csr_chkpt;
+    assign early_jal_redirect     = f3_redir_q.valid &&  f3_redir_q.is_ej;
+    assign early_jal_target       = f3_redir_target;
+    assign early_jal_restore_ghr  = f3_redir_q.ghr;
+    assign early_jal_restore_ras  = f3_redir_q.ras;
+    assign early_jal_restore_csr  = f3_redir_q.csr;
 
-    // Stage F3 parcel stepper, intra-line hw0 skip, and cross-line split_hold registers
+    assign f3_phantom_redirect    = f3_redir_q.valid && !f3_redir_q.is_ej;
+    assign f3_phantom_target      = f3_redir_target;
+    assign f3_phantom_restore_ghr = f3_redir_q.ghr;
+    assign f3_phantom_restore_ras = f3_redir_q.ras;
+    assign f3_phantom_restore_csr = f3_redir_q.csr;
+
+    // Stage F3 parcel stepper, intra-line hw0 skip, cross-line split_hold, and registered redirect
     always_ff @(posedge clk_i) begin
+        if (rst_i || !frontend_en_i || backend_flush) begin
+            f3_redir_q <= '0;
+        end else if (f3_redir_q.valid) begin
+            f3_redir_q.valid <= 1'b0;
+        end else if (f3_valid_eff && !stall_downstream) begin
+            if (f3_ej_cand_valid) begin
+                f3_redir_q.valid   <= 1'b1;
+                f3_redir_q.is_ej   <= 1'b1;
+                f3_redir_q.base_pc <= f3_ej_cand_base_pc;
+                f3_redir_q.imm20   <= f3_ej_cand_imm20;
+                f3_redir_q.ghr     <= f3_ej_cand_ghr;
+                f3_redir_q.ras     <= f3_ej_cand_ras;
+                f3_redir_q.csr     <= f3_ej_cand_csr;
+            end else if (f3_ph_cand_valid) begin
+                f3_redir_q.valid   <= 1'b1;
+                f3_redir_q.is_ej   <= 1'b0;
+                f3_redir_q.base_pc <= {f3_pc[63:3], 3'b000};
+                f3_redir_q.imm20   <= 20'd0;
+                f3_redir_q.ghr     <= f3_bpu_meta.pred_slot_hw[1] ? f3_bpu_meta.slot1_pre_ghr   : f3_bpu_meta.slot0_pre_ghr;
+                f3_redir_q.ras     <= f3_bpu_meta.pred_slot_hw[1] ? f3_bpu_meta.slot1_ras_chkpt : f3_bpu_meta.slot0_ras_chkpt;
+                f3_redir_q.csr     <= f3_bpu_meta.pred_slot_hw[1] ? f3_bpu_meta.slot1_csr_chkpt : f3_bpu_meta.slot0_csr_chkpt;
+            end
+        end
+
         if (rst_i || !frontend_en_i || any_redirect || fence_i_frontend_purge) begin
             f3_step_active_q <= 1'b0;
             f3_step_hw_q     <= 2'd0;
-        end else if (f3_valid && !stall_downstream) begin
+        end else if (f3_valid_eff && !stall_downstream) begin
             if (f3_hold_block) begin
                 f3_step_active_q <= 1'b1;
                 f3_step_hw_q     <= f3_next_step_hw;
@@ -1246,34 +1336,46 @@ module fursoy_s1_frontend
         end
 
         if (rst_i || !frontend_en_i || backend_flush || early_jal_redirect) begin
-            f3_skip_hw0_q          <= 1'b0;
+            f3_skip_hw0_q <= 1'b0;
+`ifndef SYNTHESIS
             f3_skip_expected_blk_q <= 61'd0;
-            split_hold_q           <= '0;
-        end else if (f3_valid && !stall_downstream) begin
-            if (!f3_hold_block) begin
-                f3_skip_hw0_q          <= f3_set_skip_hw0;
-                f3_skip_expected_blk_q <= f3_pc[63:3] + 61'd1;
-            end
-            if (f3_arm_split_hold) begin
-                split_hold_q.valid     <= 1'b1;
-                split_hold_q.start_pc  <= {f3_pc[63:3], 3'b110};
-                split_hold_q.next_blk  <= f3_pc[63:3] + 61'd1;
-                split_hold_q.low16     <= f3_hw[3];
-                split_hold_q.pre_ghr   <= f3_bpu_meta.slot1_pre_ghr;
-                split_hold_q.ras_chkpt <= f3_bpu_meta.slot1_ras_chkpt;
-                split_hold_q.csr_chkpt <= f3_bpu_meta.slot1_csr_chkpt;
-            end else if (split_hold_q.valid) begin
+`endif
+            split_hold_q  <= '0;
+        end else if (f3_valid_eff && !stall_downstream) begin
+            if (f3_ej_cand_valid) begin
+                f3_skip_hw0_q      <= 1'b0;
                 split_hold_q.valid <= 1'b0;
+            end else begin
+                if (!f3_hold_block) begin
+                    f3_skip_hw0_q <= f3_set_skip_hw0;
+`ifndef SYNTHESIS
+                    f3_skip_expected_blk_q <= f3_pc[63:3] + 61'd1;
+`endif
+                end
+                if (f3_arm_split_hold) begin
+                    split_hold_q.valid     <= 1'b1;
+                    split_hold_q.start_pc  <= {f3_pc[63:3], 3'b110};
+                    split_hold_q.low16     <= f3_hw[3];
+                    split_hold_q.pre_ghr   <= f3_bpu_meta.slot1_pre_ghr;
+                    split_hold_q.ras_chkpt <= f3_bpu_meta.slot1_ras_chkpt;
+                    split_hold_q.csr_chkpt <= f3_bpu_meta.slot1_csr_chkpt;
+                end else if (split_hold_q.valid) begin
+                    split_hold_q.valid <= 1'b0;
+                end
             end
         end
     end
 
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i) begin
-        if (!rst_i && frontend_en_i && f3_valid && split_hold_q.valid && !backend_flush) begin
-            if (f3_pc != (split_hold_q.start_pc + 64'd2)) begin
+        if (!rst_i && frontend_en_i && f3_valid_eff && !f3_exception_valid && !backend_flush) begin
+            if (split_hold_q.valid && (f3_pc != (split_hold_q.start_pc + 64'd2))) begin
                 $fatal(1, "[FRONTEND ASSERTION FAILED] split_hold_q next-line PC mismatch: start_pc=0x%h expected=0x%h got=0x%h",
                        split_hold_q.start_pc, split_hold_q.start_pc + 64'd2, f3_pc);
+            end
+            if (f3_use_skip_hw0 && (f3_pc != {f3_skip_expected_blk_q, 3'b000})) begin
+                $fatal(1, "[FRONTEND ASSERTION FAILED] f3_skip_hw0_q next-block PC mismatch: expected=0x%h got=0x%h",
+                       {f3_skip_expected_blk_q, 3'b000}, f3_pc);
             end
         end
     end
@@ -1459,12 +1561,12 @@ module fursoy_s1_frontend
 
     // Milestone 5 Telemetry Event Assignments
     assign event_fetch_cycles_o     = f0_valid_q && frontend_en_i && !rst_i;
-    assign event_fetch_blocks_o     = f3_valid && !f3_exception_valid;
+    assign event_fetch_blocks_o     = f3_valid_eff && !f3_exception_valid;
     assign event_fetch_uops_o       = (fq_entry0.valid && !stall_downstream ? 2'd1 : 2'd0) +
                                       (fq_entry1.valid && !stall_downstream ? 2'd1 : 2'd0);
     assign event_fetch_fq_starved_o = fq_empty && frontend_en_i && !rst_i;
     assign event_fetch_fq_full_o    = fq_full;
-    assign event_fetch_odd_slot_o   = f3_valid && (f3_pc[2] == 1'b1);
+    assign event_fetch_odd_slot_o   = f3_valid_eff && (f3_pc[2] == 1'b1);
     assign event_l1i_hits_o         = l1i_event_hit;
     assign event_l1i_misses_o       = l1i_event_miss;
     assign event_l1i_imshr_occ_o    = l1i_imshr_occ;

@@ -501,8 +501,12 @@ module fursoy_s1_l1i
     wire f2_consumed        = f2_direct_deliver || mshr0_fresh_req || mshr1_can_promote;
     wire f2_stall_condition = f2_valid_q && !f2_consumed;
 
+    // S3B-M1 Fix 1 [P1-1]/[P0-2]: When f2_skid_q is empty, stall_f3_i captures the
+    // current F2 block into f2_skid_q while allowing F1 to advance the next block into
+    // F2 (eliminating the dead 1-cycle bubble on held RVC blocks and breaking the
+    // F3 -> stall_f3_i -> F0/F1 combinational loop).
     assign f2_hold         = f2_skid_q.valid || f2_stall_condition;
-    wire f2_stall_upstream = f2_skid_q.valid || stall_f3_i || f2_stall_condition || any_waiter_pending;
+    wire f2_stall_upstream = f2_skid_q.valid || f2_stall_condition || any_waiter_pending;
     assign f2_stall_f0_o   = f2_stall_upstream;
     assign f2_stall_f1_o   = f2_stall_upstream;
 

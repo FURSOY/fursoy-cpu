@@ -1,37 +1,27 @@
 {
-  "schema_version": "s3b-m1-closeout-v1",
+  "schema_version": "s3b-m1-closeout-v2",
   "milestone": "S3B-M1",
+  "pass": "Fix Pass 1",
   "status": "pass",
-  "freeze_state": "PENDING REVIEWER AI AUDIT",
-  "generated_utc": "2026-12-04T14:52:37Z",
-  "parent_git_head": "6f59e24",
-  "rtl_sha256": "7f33462b2962428d7ecc9298b12abf902d903d2c1cf89dc3edceb8b3a87f7edb",
+  "freeze_state": "PENDING REVIEWER AI PASS 2",
+  "generated_utc": "2026-12-04T18:07:13Z",
+  "parent_git_head": "a89f55b",
+  "rtl_sha256": "0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f",
+  "unified_single_sha_verified": true,
   "canonical_rtl_manifest_count": 54,
   "governing_contract": "docs/architecture/slice3-v1.md (v1.0-FROZEN @ 53f8358, \u00a72 I1/I2/I4/I6, \u00a74.1, \u00a75 S3B-M1)",
+  "fix_pass_1_closures": {
+    "P0-1_dual_slot_phantom_bpu": "Masked slot1_pred_taken_o with !slot0_taken in rtl/core/fursoy_s1_bpu.sv:1373 AND gated hw_pred_taken[h] on f3_bpu_meta.pred_redirect && (f3_bpu_meta.pred_slot_hw == 2'(h)) in rtl/core/fursoy_s1_frontend.sv. Verified by new unit test Part 4D in verification/s3a_m2a_bpu_tb.cpp and full-core Sail lockstep test rvc_04_dual_slot_phantom_bpu in tools/run_s3b_m1_rvc_cosim.py.",
+    "P0-2_frontend_f3_500mhz_sta_and_area": "Replaced 61b f3_use_skip_hw0 compare (verified by non-synthesis $fatal assertion), pre-decoded all 4 halfwords in parallel with carry-free 64b sum_equals_64(), registered Early-JAL/Phantom redirects into 1-cycle f3_redir_q with a single shared fursoy_s1_ks_adder, shrunk BPU FIFO from 8->4 entries (max in-flight=3, $fatal overflow guard), and added canonical 500 MHz OpenSTA for fursoy_s1_frontend glue (7 child leaves blackboxed at 0.200 ns I/O boundary): WNS improved from -1.499 ns (292 MHz) to +0.358 ns (609.0 MHz), 56.65 kGE, 4,039 DFFs, 0 W1216/W441, 0 unexpected BBs. Both 38-leaf comparable (3,468.37 / 3,764.11 kGE) and frontend-glue-inclusive (3,525.02 <= 3,550 kGE stretch / 3,820.76 <= 3,850 kGE hard) totals meet all area gates.",
+    "P1-1_zero_bubble_l1i_skid": "Removed redundant stall_f3_i from f2_stall_upstream in rtl/core/fursoy_s1_l1i.sv:509 (zero SRAM macro changes, Invariant I4 preserved; fursoy_s1_l1i re-closed at +0.073 ns / 518.9 MHz). Eliminated the dead 1-cycle L1I bubble on 3- and 4-instruction RVC blocks: CoreMark RVC jumped +9.84% (4.1581 -> 4.5671 CM/MHz), crc32 +19.96%, edn +25.43%, tarfind +15.74%, aha-mont64 +14.69%, xgboost +1.43%.",
+    "P2-1_single_sha_provenance": "Re-ran ALL Layers 1-5 (lint, 65,536 expander, S3A-M2a 3/3 units, 12/12 Sail co-sim, 284/284 RISCOF, 247,465-inst 20-seed RVC fuzz, CoreMark/Embench RVC, S1-M7/M8, S2-M1..M3, MMIO/IRQ stress, and 12/12 OpenSTA) on single unified rtl_sha256=0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f.",
+    "P3-1_dead_next_blk_removed": "Deleted unused 61-bit split_hold_q.next_blk register and incrementer from rtl/core/fursoy_s1_frontend.sv."
+  },
   "invariants_attestation": {
     "I1_sync_sram_parity": "Preserved \u2014 zero behavioral SRAM changes; run_s3a_m2a_units 3/3 PASS.",
-    "I2_misa_truthfulness": "Preserved \u2014 rtl/core/fursoy_s1_csr.sv keeps misa=64'd0 in S3B-M1 until S3B-M2 enables PMP+Sstc+Zicboz and flips misa=64'h8000_0000_0014_112D.",
-    "I4_no_sram_reopening": "Preserved \u2014 zero edits to fursoy_s1_l1i.sv, fursoy_s1_l1d.sv, fursoy_s1_vrf.sv, fursoy_s3_sram_macros.sv, or fursoy_s3_sram_sync.lib; reused pre-provisioned f3_data_128_o and BTB/uBTB slot_hw/is_rvc fields.",
+    "I2_misa_truthfulness": "Preserved \u2014 rtl/core/fursoy_s1_csr.sv keeps misa=64'd0 in S3B-M1 until S3B-M2.",
+    "I4_no_sram_reopening": "Preserved \u2014 zero edits to fursoy_s3_sram_macros.sv, fursoy_s3_sram_sync.lib, fursoy_s1_l1d.sv, or fursoy_s1_vrf.sv; fursoy_s1_l1i.sv 10 sync-SRAM macros strictly untouched.",
     "I6_physical_and_verification_integrity": "Preserved \u2014 0 behavioral */ / %, 0 false/multicycle paths, combinational-only ABC, 0 W1216/W441, 0 unexpected BBs, 0 weakened assertions."
-  },
-  "sha_provenance_note": {
-    "final_rtl_sha256": "7f33462b2962428d7ecc9298b12abf902d903d2c1cf89dc3edceb8b3a87f7edb",
-    "verified_on_final_sha": [
-      "run_s1_lint.py (0W/0E)",
-      "fursoy_s2_soc Verilator lint (0W/0E)",
-      "s3b_m1_rvc_expand_tb (65,536/65,536 exact)",
-      "run_s3a_m2a_units.py (3/3 sync-SRAM units)",
-      "run_s3b_m1_rvc_cosim.py (11/11 directed RVC + baseline Sail co-sim)",
-      "run_s3b_m1_riscof.py (284/284 official RISCOF RV64IMAFDC+Zcd)",
-      "run_s3b_m1_sail_fuzz.py (20/20 seeds, 247,465 insts, 0 mismatches)",
-      "run_s3b_m1_sta.py (10/10 leaves >= 500 MHz, 3,468.82 kGE logic / 3,764.56 kGE incl. SRAM)"
-    ],
-    "pre_bpu_attr_cleanup_rtl_sha256": "2ec78945df6c6a5469d5d712f5255a915167f1551e3b5c91069d9e7bd9f90bea",
-    "verified_on_pre_cleanup_sha": [
-      "run_s3b_m1_codesize_coremark.py (19/19 Embench + CoreMark .text sizes, CoreMark S1 10-iter non-RVC & RVC, 5/5 RVC Embench smoke runs)",
-      "run_s1_m7_closeout.py, run_s1_m8_closeout.py, run_s2_m1.py, run_s2_m2.py, run_s2_m3.py, run_s2_mmio_irq_stress.py"
-    ],
-    "delta_between_shas": "Strictly a 9-line Boolean-identical synthesis timing cleanup in rtl/core/fursoy_s1_bpu.sv (removing (* keep *) attributes from hs_t00..11 and f1_hist_sel_* and removing tautologically redundant !(w_valid_s0[w] && w_uncond_taken[w]) guard on s1c_01/s1c_10 where w_valid_s0[w] & w_valid_s1[w] == 0)."
   },
   "exit_gates": {
     "riscof_rvc_compliance_100pct": {
@@ -45,10 +35,10 @@
       "measured": "20/20 seeds PASS, 247,465 retired insts (129,237 RVC = 52.22%), 700 traps, 0 mismatches",
       "gate": "20 seeds, >= 200,000 retired instructions, 0 mismatches"
     },
-    "directed_rvc_and_crosspage_fault": {
+    "directed_rvc_crosspage_and_p01_dual_slot_phantom": {
       "pass": true,
-      "measured": "11/11 Sail co-sim suites PASS (2,998 steps, 43 traps, 0 mismatches); rvc_03 verified cross-page 32b split-fetch Sv39 page fault epc=0x80020ffe tval=0x80021000 in M & delegated S modes, 16b/32b illegal mtval, C.JALR link PC+2, and mepc[1]/sepc[1] RW",
-      "gate": "Cross-line 32b fetch, cross-page split-fetch fault (epc=PC, tval=PC+2), 16b/32b illegal mtval, C.JALR link PC+2, mepc[1]/sepc[1] RW"
+      "measured": "12/12 Sail co-sim suites PASS (3,320 steps, 43 traps, 0 mismatches); rvc_03 verified cross-page 32b split-fetch Sv39 page fault epc=0x80020ffe tval=0x80021000 in M & delegated S modes, 16b/32b illegal mtval, C.JALR link PC+2, mepc[1]/sepc[1] RW; rvc_04_dual_slot_phantom_bpu + s3a_m2a_bpu_tb Part 4D verified [P0-1] concurrent slot0 phantom + slot1 real taken/NT/C.J/C.JR",
+      "gate": "Cross-line 32b fetch, cross-page split-fetch fault (epc=PC, tval=PC+2), 16b/32b illegal mtval, C.JALR link PC+2, mepc[1]/sepc[1] RW, and [P0-1] dual-slot phantom BPU protection"
     },
     "exhaustive_rvc_expander_65536": {
       "pass": true,
@@ -62,18 +52,18 @@
     },
     "coremark_and_embench_rvc_execution": {
       "pass": true,
-      "measured": "CoreMark non-RVC=4.8061 CM/MHz (IPC=1.4526, 0 cpi_errs); CoreMark RVC=4.1581 CM/MHz (IPC=1.2567, 5/5 CRCs exact, 0 cpi_errs); 5/5 RVC Embench smoke kernels PASS (0 cpi_errs)",
-      "gate": "CoreMark non-RVC non-regression & RVC end-to-end execution PASS, 0 CPI conservation errors"
+      "measured": "CoreMark non-RVC=4.8065 CM/MHz (IPC=1.4527, 0 cpi_errs); CoreMark RVC=4.5671 CM/MHz (+9.84% vs a89f55b, IPC=1.3803, 5/5 CRCs exact, 0 cpi_errs); 5/5 RVC Embench kernels PASS (+1.4% to +25.4% IPC recovery vs a89f55b, 0 cpi_errs)",
+      "gate": "CoreMark non-RVC >= 4.80 CM/MHz, RVC IPC recovery & end-to-end execution PASS, 0 CPI conservation errors"
     },
-    "physical_sta_500mhz_and_area": {
+    "physical_sta_500mhz_and_area_incl_frontend_glue": {
       "pass": true,
-      "measured": "10/10 modified/added/pkg-affected leaves >= 500 MHz (combined 38/38 core + 6/6 uncore = 44/44 >= 500 MHz); 38-leaf logic-only=3468.82 kGE (delta -19.08 kGE vs S3A-M3b, <= 3,550 kGE target); incl. SRAM=3764.56 kGE (<= 3,850 kGE hard gate); W1216=0, W441=0, unexpected_BBs=0, bad_arith=0, max_RSS=1777.7 MiB",
-      "gate": "All modified/added leaves >= 500 MHz canonical Nangate45 OpenSTA; <= 3,850 kGE incl. SRAM (target <= 3,550 kGE logic-only)"
+      "measured": "12/12 modified/added/pkg-affected leaves + fursoy_s1_frontend glue >= 500 MHz (frontend glue WNS=+0.358 ns / 609.0 MHz / 56.65 kGE; l1i WNS=+0.073 ns / 518.9 MHz; bpu WNS=+0.023 ns / 505.8 MHz); 38-leaf comparable=3468.37 kGE logic / 3764.11 kGE incl. SRAM; frontend-glue-inclusive=3525.02 kGE logic (<= 3,550 kGE stretch) / 3820.76 kGE incl. SRAM (<= 3,850 kGE hard); W1216=0, W441=0, unexpected_BBs=0, bad_arith=0, max_RSS=1774.6 MiB",
+      "gate": "All modified leaves + fursoy_s1_frontend glue >= 500 MHz canonical Nangate45 OpenSTA; <= 3,850 kGE incl. SRAM (<= 3,550 kGE logic stretch)"
     },
-    "system_non_regression_and_invariants": {
+    "unified_sha_system_non_regression_and_invariants": {
       "pass": true,
-      "measured": "run_s1_lint (0W/0E), fursoy_s2_soc lint (0W/0E), S3A-M2a 3/3 sync-SRAM units PASS on final RTL SHA; S1-M7, S1-M8, S2-M1..M3 (N=2,4), and s2_mmio_irq_stress PASS (0 SWMR/metadata/inclusion/data violations) on Boolean-equivalent pre-BPU-keep-cleanup SHA 2ec78945...",
-      "gate": "Zero regressions across S1/S2/S3A suites; Invariants I1, I2 (misa=0), I4 (zero SRAM macro changes), I6 preserved"
+      "measured": "ALL Layers 1-5 verified on single unified rtl_sha256=0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f: run_s1_lint (0W/0E), fursoy_s2_soc N=4 lint (0W/0E), S3A-M2a 3/3 sync-SRAM units (L1I 3,212 blocks, BPU incl. Part 4D, VRF 59,996 checks), S1-M7 PASS, S1-M8 PASS, S2-M1..M3 (N=2,4) PASS, s2_mmio_irq_stress PASS (87,098 cyc, 1,027 IPIs, 128/128 UART/PLIC, 0 SWMR/metadata/inclusion/data violations)",
+      "gate": "100% single-SHA provenance; zero regressions across S1/S2/S3A suites; Invariants I1, I2 (misa=0), I4 (zero SRAM macro changes), I6 preserved"
     }
   },
   "physical_sta_and_area": {
@@ -87,12 +77,14 @@
       "sram_tcq_ns": 1.0,
       "sram_tsetup_ns": 0.2,
       "sram_thold_ns": 0.05,
+      "frontend_child_bb_io_ns": 0.2,
       "false_paths": 0,
       "multicycle_paths": 0,
       "abc_combinational_only": true
     },
-    "modified_modules_timed": 10,
+    "modified_modules_timed": 12,
     "all_modified_met_500mhz": true,
+    "frontend_glue_met_500mhz": true,
     "combined_core_leaf_met_500mhz": 38,
     "combined_core_leaf_total": 38,
     "combined_uncore_platform_met_500mhz": 6,
@@ -101,20 +93,25 @@
     "total_warning_441": 0,
     "unexpected_blackboxes_total": 0,
     "forbidden_arith_cells_total": 0,
-    "max_peak_rss_mib": 1777.7,
+    "max_peak_rss_mib": 1774.6,
     "baseline_s3a_m3_logic_kge": 3487.9,
     "baseline_s3a_m3_incl_sram_kge": 3783.64,
-    "delta_logic_kge": -19.08,
+    "delta_logic_kge": -19.53,
     "delta_sram_kge": 0.0,
-    "single_core_38_leaf_logic_kge": 3468.82,
+    "single_core_38_leaf_logic_kge": 3468.37,
     "single_core_38_leaf_sram_kge": 295.74,
-    "single_core_38_leaf_total_kge_incl_sram": 3764.56,
+    "single_core_38_leaf_total_kge_incl_sram": 3764.11,
+    "frontend_glue_logic_kge": 56.65,
+    "single_core_incl_frontend_glue_logic_kge": 3525.02,
+    "single_core_incl_frontend_glue_total_kge_incl_sram": 3820.76,
     "meets_logic_stretch_3550_kge": true,
     "meets_total_hard_3850_kge": true,
+    "meets_incl_fe_logic_stretch_3550_kge": true,
+    "meets_incl_fe_total_hard_3850_kge": true,
     "per_block_logic_kge": {
       "fursoy_s1_prf": 618.669,
       "fursoy_s1_rob": 572.0817,
-      "fursoy_s1_bpu": 267.4087,
+      "fursoy_s1_bpu": 266.87,
       "fursoy_s1_lsu_queues": 236.17,
       "fursoy_s1_l1d": 231.2943,
       "fursoy_s1_int_iq": 209.9263,
@@ -130,7 +127,7 @@
       "fursoy_s1_fma": 63.3187,
       "fursoy_s1_hpm": 60.7593,
       "fursoy_s1_fconv": 47.168699999999994,
-      "fursoy_s1_l1i": 46.01,
+      "fursoy_s1_l1i": 46.1023,
       "fursoy_s1_multiplier": 41.24,
       "fursoy_s1_fp_iq": 33.8883,
       "fursoy_s1_freelist": 32.569,
@@ -160,6 +157,7 @@
         "total_kge_incl_sram": 0.3767,
         "dff_count": 0,
         "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
         "wns_ns": 1.169,
         "tns_ns": 0.0,
         "sram_launch_slack_ns": null,
@@ -181,6 +179,7 @@
         "total_kge_incl_sram": 2.363,
         "dff_count": 0,
         "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
         "wns_ns": 0.947,
         "tns_ns": 0.0,
         "sram_launch_slack_ns": null,
@@ -202,6 +201,7 @@
         "total_kge_incl_sram": 5.557,
         "dff_count": 0,
         "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
         "wns_ns": 0.446,
         "tns_ns": 0.0,
         "sram_launch_slack_ns": null,
@@ -223,6 +223,7 @@
         "total_kge_incl_sram": 103.4953,
         "dff_count": 7345,
         "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
         "wns_ns": 1.013,
         "tns_ns": 0.0,
         "sram_launch_slack_ns": null,
@@ -244,6 +245,7 @@
         "total_kge_incl_sram": 26.674,
         "dff_count": 3744,
         "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
         "wns_ns": 0.526,
         "tns_ns": 0.0,
         "sram_launch_slack_ns": null,
@@ -265,6 +267,7 @@
         "total_kge_incl_sram": 33.8883,
         "dff_count": 2352,
         "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
         "wns_ns": 0.781,
         "tns_ns": 0.0,
         "sram_launch_slack_ns": null,
@@ -286,6 +289,7 @@
         "total_kge_incl_sram": 81.015,
         "dff_count": 3172,
         "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
         "wns_ns": 0.725,
         "tns_ns": 0.0,
         "sram_launch_slack_ns": null,
@@ -307,6 +311,7 @@
         "total_kge_incl_sram": 116.432,
         "dff_count": 7104,
         "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
         "wns_ns": 0.373,
         "tns_ns": 0.0,
         "sram_launch_slack_ns": null,
@@ -328,6 +333,7 @@
         "total_kge_incl_sram": 209.9263,
         "dff_count": 13216,
         "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
         "wns_ns": 0.057,
         "tns_ns": 0.0,
         "sram_launch_slack_ns": null,
@@ -341,32 +347,124 @@
         "peak_rss_mib": 487.4,
         "total_runtime_seconds": 88.13
       },
-      "fursoy_s1_bpu": {
-        "sv_path": "rtl/core/fursoy_s1_bpu.sv",
+      "fursoy_s1_l1i": {
+        "sv_path": "rtl/core/fursoy_s1_l1i.sv",
         "mapping_mode": "abc_d500_w60",
-        "logic_kge": 267.4087,
-        "sram_kge": 116.2907,
-        "total_kge_incl_sram": 383.6994,
-        "dff_count": 16650,
-        "sram_cell_count": 13,
-        "wns_ns": 0.021,
+        "logic_kge": 46.1023,
+        "sram_kge": 68.6717,
+        "total_kge_incl_sram": 114.774,
+        "dff_count": 2067,
+        "sram_cell_count": 10,
+        "allowed_child_blackboxes": null,
+        "wns_ns": 0.073,
         "tns_ns": 0.0,
-        "sram_launch_slack_ns": 0.021,
-        "sram_capture_slack_ns": 0.886,
-        "est_fmax_mhz": 505.3,
+        "sram_launch_slack_ns": 0.073,
+        "sram_capture_slack_ns": 0.77,
+        "est_fmax_mhz": 518.9,
         "timing_met_500mhz": true,
         "warning_1216_count": 0,
         "warning_441_count": 0,
         "unexpected_blackboxes_count": 0,
         "forbidden_arith_cells": [],
-        "peak_rss_mib": 1777.7,
-        "total_runtime_seconds": 114.68
+        "peak_rss_mib": 160.8,
+        "total_runtime_seconds": 33.56
+      },
+      "fursoy_s1_bpu": {
+        "sv_path": "rtl/core/fursoy_s1_bpu.sv",
+        "mapping_mode": "abc_d500_w60",
+        "logic_kge": 266.87,
+        "sram_kge": 116.2907,
+        "total_kge_incl_sram": 383.1607,
+        "dff_count": 16650,
+        "sram_cell_count": 13,
+        "allowed_child_blackboxes": null,
+        "wns_ns": 0.023,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": 0.023,
+        "sram_capture_slack_ns": 0.883,
+        "est_fmax_mhz": 505.8,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "peak_rss_mib": 1774.6,
+        "total_runtime_seconds": 120.42
+      },
+      "fursoy_s1_frontend": {
+        "sv_path": "rtl/core/fursoy_s1_frontend.sv",
+        "mapping_mode": "abc_d1000",
+        "logic_kge": 56.6543,
+        "sram_kge": 0.0,
+        "total_kge_incl_sram": 56.6543,
+        "dff_count": 4039,
+        "sram_cell_count": 0,
+        "allowed_child_blackboxes": [
+          "fursoy_s1_itlb",
+          "fursoy_s1_ptw",
+          "fursoy_s1_bpu",
+          "fursoy_s1_l1i",
+          "fursoy_s1_fetch_queue",
+          "fursoy_s1_decode",
+          "fursoy_s1_serialization"
+        ],
+        "wns_ns": 0.358,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": null,
+        "sram_capture_slack_ns": null,
+        "est_fmax_mhz": 609.0,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "peak_rss_mib": 152.5,
+        "total_runtime_seconds": 21.78
+      }
+    }
+  },
+  "rvc_ipc_recovery_vs_a89f55b": {
+    "coremark_non_rvc_cm_mhz": {
+      "before_a89f55b": 4.8061,
+      "after_fix1": 4.8065,
+      "delta_pct": 0.01
+    },
+    "coremark_rvc_cm_mhz": {
+      "before_a89f55b": 4.1581,
+      "after_fix1": 4.5671,
+      "delta_pct": 9.84
+    },
+    "embench_rvc_ipc": {
+      "aha-mont64": {
+        "before_a89f55b": 1.1533,
+        "after_fix1": 1.3227,
+        "delta_pct": 14.69
+      },
+      "crc32": {
+        "before_a89f55b": 1.3327,
+        "after_fix1": 1.5987,
+        "delta_pct": 19.96
+      },
+      "edn": {
+        "before_a89f55b": 1.3419,
+        "after_fix1": 1.6832,
+        "delta_pct": 25.43
+      },
+      "tarfind": {
+        "before_a89f55b": 1.3055,
+        "after_fix1": 1.511,
+        "delta_pct": 15.74
+      },
+      "xgboost": {
+        "before_a89f55b": 0.8758,
+        "after_fix1": 0.8883,
+        "delta_pct": 1.43
       }
     }
   },
   "riscof_rvc_compliance": {
     "status": "pass",
-    "rtl_sha256": "7f33462b2962428d7ecc9298b12abf902d903d2c1cf89dc3edceb8b3a87f7edb",
+    "rtl_sha256": "0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f",
     "isa_string": "RV64IMAFDCSUZicsr_Zifencei_Zca_Zcd_Zba_Zbb",
     "hw_data_misaligned_support": false,
     "versions": {
@@ -475,7 +573,7 @@
   },
   "sail_rvc_fuzzer": {
     "status": "pass",
-    "rtl_sha256": "7f33462b2962428d7ecc9298b12abf902d903d2c1cf89dc3edceb8b3a87f7edb",
+    "rtl_sha256": "0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f",
     "num_seeds": 20,
     "seeds_passed": 20,
     "total_retired_instructions": 247465,
@@ -485,14 +583,14 @@
     "total_fprs_checked": 24444,
     "total_traps_checked": 700,
     "total_mismatches": 0,
-    "elapsed_s": 15.58
+    "elapsed_s": 15.85
   },
   "directed_rvc_sail_cosim": {
     "passed": true,
-    "rtl_sha256": "7f33462b2962428d7ecc9298b12abf902d903d2c1cf89dc3edceb8b3a87f7edb",
-    "suites_passed": 11,
-    "suites_total": 11,
-    "total_steps_verified": 2998,
+    "rtl_sha256": "0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f",
+    "suites_passed": 12,
+    "suites_total": 12,
+    "total_steps_verified": 3320,
     "total_traps_verified": 43,
     "suites": [
       {
@@ -530,6 +628,18 @@
         "traps_checked": 19,
         "mismatches": [],
         "fetch_faults_checked": 2
+      },
+      {
+        "name": "rvc_04_dual_slot_phantom_bpu",
+        "matched": true,
+        "sail_steps": 322,
+        "fursoy_events": 324,
+        "gprs_checked": 195,
+        "fprs_checked": 0,
+        "vrfs_checked": 0,
+        "traps_checked": 0,
+        "mismatches": [],
+        "fetch_faults_checked": 0
       },
       {
         "name": "01_rv64im_zba_zbb",
@@ -630,7 +740,7 @@
     ]
   },
   "codesize_and_coremark": {
-    "rtl_sha256_sim": "2ec78945df6c6a5469d5d712f5255a915167f1551e3b5c91069d9e7bd9f90bea",
+    "rtl_sha256": "0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f",
     "compiler": "riscv64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
     "non_rvc_march": "rv64imafd_zba_zbb",
     "rvc_march": "rv64imafdc_zba_zbb",
@@ -776,33 +886,33 @@
       "contexts": 1,
       "iterations_per_context": 10,
       "total_iterations": 10,
-      "cycles": 2080675,
-      "cycles_per_iter": 208067.5,
-      "coremark_per_mhz": 4.8061,
-      "coremark_at_500mhz": 2403.07,
+      "cycles": 2080517,
+      "cycles_per_iter": 208051.7,
+      "coremark_per_mhz": 4.8065,
+      "coremark_at_500mhz": 2403.25,
       "seedcrc": "0xe9f5",
       "crclist": "0xe714",
       "crcmatrix": "0x1fd7",
       "crcstate": "0x8e3a",
       "crcfinal": "0xfcaf",
       "crc_validated": true,
-      "wall_seconds": 414.393,
-      "total_sim_cycles": 2099198,
+      "wall_seconds": 431.383,
+      "total_sim_cycles": 2099077,
       "instret": 3022308,
-      "ipc": 1.4526,
-      "cpi_checks": 2099198,
+      "ipc": 1.4527,
+      "cpi_checks": 2099077,
       "cpi_conservation_errors": 0,
       "cpi_breakdown": {
         "C_serialize": 0,
-        "C_br_recover": 18915,
-        "C_productive": 1698590,
-        "C_mem_stall": 149370,
-        "C_be_rename": 37257,
-        "C_be_sched": 2470,
-        "C_fe_starve": 5356,
-        "C_idle_other": 168738
+        "C_br_recover": 18957,
+        "C_productive": 1698507,
+        "C_mem_stall": 149422,
+        "C_be_rename": 37244,
+        "C_be_sched": 2474,
+        "C_fe_starve": 5350,
+        "C_idle_other": 168584
       },
-      "window_dram_reads": 139,
+      "window_dram_reads": 138,
       "window_dram_writes": 0
     },
     "coremark_s1_10iter_rvc": {
@@ -811,33 +921,33 @@
       "contexts": 1,
       "iterations_per_context": 10,
       "total_iterations": 10,
-      "cycles": 2404942,
-      "cycles_per_iter": 240494.2,
-      "coremark_per_mhz": 4.1581,
-      "coremark_at_500mhz": 2079.05,
+      "cycles": 2189576,
+      "cycles_per_iter": 218957.6,
+      "coremark_per_mhz": 4.5671,
+      "coremark_at_500mhz": 2283.55,
       "seedcrc": "0xe9f5",
       "crclist": "0xe714",
       "crcmatrix": "0x1fd7",
       "crcstate": "0x8e3a",
       "crcfinal": "0xfcaf",
       "crc_validated": true,
-      "wall_seconds": 433.437,
-      "total_sim_cycles": 2425846,
+      "wall_seconds": 437.906,
+      "total_sim_cycles": 2209099,
       "instret": 3022308,
-      "ipc": 1.2567,
-      "cpi_checks": 2425846,
+      "ipc": 1.3803,
+      "cpi_checks": 2209099,
       "cpi_conservation_errors": 0,
       "cpi_breakdown": {
         "C_serialize": 0,
-        "C_br_recover": 21559,
-        "C_productive": 1790427,
-        "C_mem_stall": 199518,
-        "C_be_rename": 39998,
-        "C_be_sched": 42722,
-        "C_fe_starve": 58642,
-        "C_idle_other": 252097
+        "C_br_recover": 26898,
+        "C_productive": 1722338,
+        "C_mem_stall": 166389,
+        "C_be_rename": 37722,
+        "C_be_sched": 6627,
+        "C_fe_starve": 21560,
+        "C_idle_other": 208063
       },
-      "window_dram_reads": 114,
+      "window_dram_reads": 115,
       "window_dram_writes": 0
     },
     "embench_rvc_execution_smoke": {
@@ -845,154 +955,154 @@
         "status": "pass",
         "verify_benchmark": 1,
         "gsf": 1,
-        "cycles": 1854443,
+        "cycles": 1616858,
         "instret": 2138675,
-        "ipc": 1.1533,
+        "ipc": 1.3227,
         "baseline_cortex_m4_16mhz_ms": 1.0,
-        "speed_per_mhz_vs_m4": 0.0005,
-        "speed_at_500mhz_vs_1mhz_m4": 0.27,
-        "cpi_checks": 1861076,
+        "speed_per_mhz_vs_m4": 0.0006,
+        "speed_at_500mhz_vs_1mhz_m4": 0.31,
+        "cpi_checks": 1623359,
         "cpi_conservation_errors": 0,
         "cpi_breakdown": {
           "C_serialize": 0,
-          "C_br_recover": 73741,
-          "C_productive": 1340965,
-          "C_mem_stall": 954,
-          "C_be_rename": 4749,
-          "C_be_sched": 14604,
-          "C_fe_starve": 41976,
-          "C_idle_other": 377469
+          "C_br_recover": 102921,
+          "C_productive": 1214266,
+          "C_mem_stall": 10,
+          "C_be_rename": 24456,
+          "C_be_sched": 7551,
+          "C_fe_starve": 18032,
+          "C_idle_other": 249637
         },
-        "window_dram_reads": 1,
+        "window_dram_reads": 2,
         "window_dram_writes": 0,
-        "wall_seconds": 300.157
+        "wall_seconds": 285.175
       },
       "crc32": {
         "status": "pass",
         "verify_benchmark": 1,
         "gsf": 1,
-        "cycles": 3136707,
+        "cycles": 2614799,
         "instret": 4180176,
-        "ipc": 1.3327,
+        "ipc": 1.5987,
         "baseline_cortex_m4_16mhz_ms": 1.0,
-        "speed_per_mhz_vs_m4": 0.0003,
-        "speed_at_500mhz_vs_1mhz_m4": 0.16,
-        "cpi_checks": 3156952,
+        "speed_per_mhz_vs_m4": 0.0004,
+        "speed_at_500mhz_vs_1mhz_m4": 0.19,
+        "cpi_checks": 2631893,
         "cpi_conservation_errors": 0,
         "cpi_breakdown": {
           "C_serialize": 0,
-          "C_br_recover": 511,
-          "C_productive": 2438685,
-          "C_mem_stall": 522583,
+          "C_br_recover": 852,
+          "C_productive": 2264259,
+          "C_mem_stall": 348503,
           "C_be_rename": 1,
-          "C_be_sched": 1,
-          "C_fe_starve": 173,
-          "C_idle_other": 174768
+          "C_be_sched": 172,
+          "C_fe_starve": 2,
+          "C_idle_other": 1025
         },
         "window_dram_reads": 1,
         "window_dram_writes": 0,
-        "wall_seconds": 554.602
+        "wall_seconds": 515.226
       },
       "edn": {
         "status": "pass",
         "verify_benchmark": 1,
         "gsf": 1,
-        "cycles": 2362618,
+        "cycles": 1883578,
         "instret": 3170486,
-        "ipc": 1.3419,
+        "ipc": 1.6832,
         "baseline_cortex_m4_16mhz_ms": 1.0,
-        "speed_per_mhz_vs_m4": 0.0004,
-        "speed_at_500mhz_vs_1mhz_m4": 0.21,
-        "cpi_checks": 2403164,
+        "speed_per_mhz_vs_m4": 0.0005,
+        "speed_at_500mhz_vs_1mhz_m4": 0.27,
+        "cpi_checks": 1916592,
         "cpi_conservation_errors": 0,
         "cpi_breakdown": {
           "C_serialize": 0,
-          "C_br_recover": 2016,
-          "C_productive": 1936498,
-          "C_mem_stall": 24803,
-          "C_be_rename": 819,
-          "C_be_sched": 11753,
-          "C_fe_starve": 38484,
-          "C_idle_other": 348260
+          "C_br_recover": 3655,
+          "C_productive": 1704752,
+          "C_mem_stall": 9446,
+          "C_be_rename": 489,
+          "C_be_sched": 9402,
+          "C_fe_starve": 324,
+          "C_idle_other": 155525
         },
-        "window_dram_reads": 1,
+        "window_dram_reads": 2,
         "window_dram_writes": 0,
-        "wall_seconds": 402.935
+        "wall_seconds": 347.417
       },
       "tarfind": {
         "status": "pass",
         "verify_benchmark": 1,
         "gsf": 1,
-        "cycles": 835882,
+        "cycles": 722171,
         "instret": 1091218,
-        "ipc": 1.3055,
+        "ipc": 1.511,
         "baseline_cortex_m4_16mhz_ms": 1.0,
-        "speed_per_mhz_vs_m4": 0.0012,
-        "speed_at_500mhz_vs_1mhz_m4": 0.6,
-        "cpi_checks": 859525,
+        "speed_per_mhz_vs_m4": 0.0014,
+        "speed_at_500mhz_vs_1mhz_m4": 0.69,
+        "cpi_checks": 743343,
         "cpi_conservation_errors": 0,
         "cpi_breakdown": {
           "C_serialize": 0,
-          "C_br_recover": 2999,
-          "C_productive": 621146,
-          "C_mem_stall": 20207,
-          "C_be_rename": 1220,
-          "C_be_sched": 11169,
-          "C_fe_starve": 13216,
-          "C_idle_other": 165940
+          "C_br_recover": 4390,
+          "C_productive": 595501,
+          "C_mem_stall": 10581,
+          "C_be_rename": 1148,
+          "C_be_sched": 6060,
+          "C_fe_starve": 865,
+          "C_idle_other": 103641
         },
         "window_dram_reads": 1,
         "window_dram_writes": 0,
-        "wall_seconds": 160.666
+        "wall_seconds": 155.654
       },
       "xgboost": {
         "status": "pass",
         "verify_benchmark": 1,
         "gsf": 1,
-        "cycles": 3796381,
+        "cycles": 3743005,
         "instret": 3324797,
-        "ipc": 0.8758,
+        "ipc": 0.8883,
         "baseline_cortex_m4_16mhz_ms": 1.0,
         "speed_per_mhz_vs_m4": 0.0003,
         "speed_at_500mhz_vs_1mhz_m4": 0.13,
-        "cpi_checks": 7604726,
+        "cpi_checks": 7502823,
         "cpi_conservation_errors": 0,
         "cpi_breakdown": {
           "C_serialize": 0,
-          "C_br_recover": 716585,
-          "C_productive": 2020474,
-          "C_mem_stall": 638774,
-          "C_be_rename": 66701,
-          "C_be_sched": 31756,
-          "C_fe_starve": 20796,
-          "C_idle_other": 301310
+          "C_br_recover": 962028,
+          "C_productive": 1896275,
+          "C_mem_stall": 522541,
+          "C_be_rename": 58344,
+          "C_be_sched": 2736,
+          "C_fe_starve": 366,
+          "C_idle_other": 300730
         },
-        "window_dram_reads": 63679,
-        "window_dram_writes": 132,
-        "wall_seconds": 1290.206
+        "window_dram_reads": 63790,
+        "window_dram_writes": 135,
+        "wall_seconds": 1383.241
       }
     }
   },
   "system_non_regression": {
-    "rtl_sha256_run": "2ec78945df6c6a5469d5d712f5255a915167f1551e3b5c91069d9e7bd9f90bea",
+    "rtl_sha256": "0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f",
     "s1_m7_closeout": {
       "overall_status": "PASS",
-      "manifest_sha256": "6bd03182b38e0eaf4172474ac10c499e72f9f880e06bfe42b6e52f43b8e9c512"
+      "manifest_sha256": "2bcdf2949ca4874523565699978a2465fe92d4613cd04d66e2fb8b4348fc88ac"
     },
     "s1_m8_closeout": {
       "overall_status": "PASS",
-      "manifest_sha256": "3163c95efc7b249a4814a09378cbc25c06acea51097f5cc461685adf04b3ebd0"
+      "manifest_sha256": "7799b4b97c1f7ab806eb29d353d6fc9b1e24b78c6b3bf4a2ac085c57eb0e1896"
     },
     "s2_m1": {
       "status": "PASS",
       "configs": {
         "n2": {
           "status": "pass",
-          "cycles": 12768
+          "cycles": 12784
         },
         "n4": {
           "status": "pass",
-          "cycles": 22915
+          "cycles": 22939
         }
       }
     },
@@ -1001,11 +1111,11 @@
       "configs": {
         "n2": {
           "status": "pass",
-          "cycles": 13001
+          "cycles": 12970
         },
         "n4": {
           "status": "pass",
-          "cycles": 17979
+          "cycles": 18082
         }
       }
     },
@@ -1014,7 +1124,7 @@
       "configs": {
         "n2": {
           "status": "pass",
-          "cycles": 55753,
+          "cycles": 55038,
           "sb_ok": true,
           "swmr_violations": 0,
           "metadata_violations": 0,
@@ -1023,7 +1133,7 @@
         },
         "n4": {
           "status": "pass",
-          "cycles": 86977,
+          "cycles": 87831,
           "sb_ok": true,
           "swmr_violations": 0,
           "metadata_violations": 0,
@@ -1034,11 +1144,12 @@
     },
     "s2_mmio_irq_stress": {
       "status": "pass",
+      "rtl_sha256": "0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f",
       "num_harts": 2,
-      "cycles": 89498,
+      "cycles": 87098,
       "uart_bytes_received": 128,
       "uart_exact_1to1_match": true,
-      "ipi_preemptions": 1057,
+      "ipi_preemptions": 1027,
       "plic_claims_completed": 128,
       "plic_bad_claims": 0,
       "unexpected_traps": 0,

@@ -657,6 +657,42 @@ int main() {
         tb.check(eq_ghr(tb.dut->slot0_pre_ghr_o, pre_u0_ghr),
                  "Slot 0 uncond JAL does not pollute GHR with killed Slot 1 cond branch");
         tb.tick();
+
+        // --- Part 4D: Dual-Slot Concurrent Taken Masking (S3B-M1 Fix 1 [P0-1]) ---
+        // Train both slot0 (hw=0 -> 0x80040A00) and slot1 (hw=2 -> 0x80040B00) strongly taken
+        // in the SAME 8B fetch block. When fetching from hw=0, slot0_pred_taken_o MUST be 1
+        // and slot1_pred_taken_o MUST be masked to 0 so a phantom slot0 redirect can never be
+        // suppressed by a concurrent slot1 hit in frontend F3.
+        uint64_t pc_p0 = 0x80040080ULL;
+        uint64_t pc_p1 = 0x80040084ULL;
+        uint64_t tgt_p0 = 0x80040A00ULL;
+        uint64_t tgt_p1 = 0x80040B00ULL;
+        for (int i = 0; i < 4; i++) {
+            tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_p0, true, tgt_p0, BR_COND); tb.tick(); tb.tick(); tb.tick();
+            tb.dut->train_ghr_i[0] = 0; tb.train_branch(pc_p1, true, tgt_p1, BR_COND); tb.tick(); tb.tick(); tb.tick();
+        }
+        tb.dut->flush_valid_i = 1; tb.tick(); tb.dut->flush_valid_i = 0;
+        // Lookup at hw=0: both BTB ways hit, slot0 takes redirect, slot1_pred_taken_o MUST be 0!
+        tb.dut->fetch_pc_i = pc_p0; tb.dut->fetch_lookup_valid_i = 1;
+        tb.tick();
+        tb.dut->fetch_lookup_valid_i = 0;
+        tb.check(tb.dut->slot0_btb_hit_o == 1 && tb.dut->slot1_btb_hit_o == 1,
+                 "[P0-1] Dual-slot block hits both slot0 and slot1 in BTB");
+        tb.check(tb.dut->slot0_pred_taken_o == 1 && tb.dut->slot1_pred_taken_o == 0,
+                 "[P0-1] slot1_pred_taken_o masked to 0 when slot0_taken is 1");
+        tb.check(tb.dut->pred_redirect_o == 1 && tb.dut->pred_slot_o == 0 && tb.dut->pred_target_o == tgt_p0,
+                 "[P0-1] Primary redirect targets slot0 (tgt_p0)");
+        tb.tick();
+        // Lookup at hw=2: slot0 masked by pc[2]==1, slot1 MUST now predict taken -> tgt_p1!
+        tb.dut->flush_valid_i = 1; tb.tick(); tb.dut->flush_valid_i = 0;
+        tb.dut->fetch_pc_i = pc_p1; tb.dut->fetch_lookup_valid_i = 1;
+        tb.tick();
+        tb.dut->fetch_lookup_valid_i = 0;
+        tb.check(tb.dut->slot0_btb_hit_o == 0 && tb.dut->slot1_btb_hit_o == 1 &&
+                 tb.dut->slot1_pred_taken_o == 1 && tb.dut->pred_redirect_o == 1 &&
+                 tb.dut->pred_slot_o == 1 && tb.dut->pred_target_o == tgt_p1,
+                 "[P0-1] Entry at hw=2 unmasks slot1 -> predicts taken to tgt_p1");
+        tb.tick();
     }
 
     if (tb.fails == 0) {
