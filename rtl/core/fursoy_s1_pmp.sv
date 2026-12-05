@@ -45,15 +45,21 @@ module fursoy_s1_pmp
     input  logic [63:0] csr_wdata_i,
     /* verilator lint_on UNUSEDSIGNAL */
 
-    // Pre-Decoded Registered PMP Broadcast Bus
-    output pmp_bus_t    pmp_bus_o
+    // Pre-Decoded Registered PMP Broadcast Bus + [P1-1] Registered Sub-4KiB Guard
+    output pmp_bus_t    pmp_bus_o,
+    output logic        any_sub4k_o
 );
 
     // Compact packed configuration per entry: {L(5), A[1:0](4:3), X(2), W(1), R(0)}
-    logic [5:0]  pmp_cfg_q       [0:15];
-    logic [53:0] pmp_addr_q      [0:15];
-    logic [5:0]  pmp_napot_k_q   [0:15]; // 1..54 (number of masked LSBs in 4B word space)
+    logic [5:0]  pmp_cfg_q             [0:15];
+    logic [53:0] pmp_addr_q            [0:15];
+    logic [5:0]  pmp_napot_k_q         [0:15]; // 1..54 (number of masked LSBs in 4B word space)
     logic [15:0] pmp_tor_valid_q;
+    logic [15:0] pmp_addr_unaligned4k_q;       // pmp_addr_q[i][9:0] != 10'd0 (PA[11:2] != 0)
+    logic [15:0] pmp_napot_sub4k_q;            // pmp_napot_k_q[i] < 6'd10 (NAPOT size < 4 KiB)
+    logic        any_sub4k_q;
+
+    assign any_sub4k_o = any_sub4k_q;
 
     genvar g, b;
     generate
@@ -182,6 +188,37 @@ module fursoy_s1_pmp
 
     wire wr_tor_valid_self = (wr_idx == 4'd0) ? (wr_addr_new != 54'd0) : (prev_addr_val < wr_addr_new);
     wire wr_tor_valid_next = (wr_idx < 4'd15) && (wr_addr_new < next_addr_val);
+    wire wr_addr_unal4k    = (wr_addr_new[9:0] != 10'd0);
+    wire wr_napot_sub4k    = (wr_napot_k < 6'd10); // k=10 -> 2^10*4B = 4 KiB; k<=9 -> <= 2 KiB
+
+    // [P1-1] Next-state sub-4KiB PMP detection (evaluated strictly on PMP CSR write):
+    //   - A == NA4 (2'b10): 4B < 4 KiB
+    //   - A == NAPOT (2'b11): napot_k < 10 (size <= 2 KiB < 4 KiB)
+    //   - A == TOR (2'b01): upper addr[i][9:0] != 0 OR (i>0 && lower addr[i-1][9:0] != 0)
+    logic [15:0] next_unal4k;
+    logic [15:0] next_napot_sub4k;
+    logic [1:0]  next_a [0:15];
+    logic [15:0] next_entry_sub4k;
+    always_comb begin
+        for (int i = 0; i < 16; i++) begin
+            next_unal4k[i]      = wr_addr_en[i] ? wr_addr_unal4k : pmp_addr_unaligned4k_q[i];
+            next_napot_sub4k[i] = wr_addr_en[i] ? wr_napot_sub4k : pmp_napot_sub4k_q[i];
+            if (i < 8) begin
+                next_a[i] = (wr_is_cfg0 && !entry_locked[i]) ? csr_wdata_i[i*8 + 3 +: 2] : pmp_cfg_q[i][4:3];
+            end else begin
+                next_a[i] = (wr_is_cfg2 && !entry_locked[i]) ? csr_wdata_i[(i-8)*8 + 3 +: 2] : pmp_cfg_q[i][4:3];
+            end
+        end
+        for (int i = 0; i < 16; i++) begin
+            case (next_a[i])
+                2'b01:   next_entry_sub4k[i] = next_unal4k[i] || ((i > 0) && next_unal4k[i - 1]);
+                2'b10:   next_entry_sub4k[i] = 1'b1;
+                2'b11:   next_entry_sub4k[i] = next_napot_sub4k[i];
+                default: next_entry_sub4k[i] = 1'b0;
+            endcase
+        end
+    end
+    wire any_sub4k_next = |next_entry_sub4k;
 
     // -------------------------------------------------------------------------
     // Sequential State Update (constant-indexed per-entry clock enables)
@@ -189,11 +226,14 @@ module fursoy_s1_pmp
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
             for (int i = 0; i < 16; i++) begin
-                pmp_cfg_q[i]       <= 6'd0;
-                pmp_addr_q[i]      <= 54'd0;
-                pmp_napot_k_q[i]   <= 6'd1; // Pre-decoded for addr==0: 1 masked LSB (8B NAPOT)
-                pmp_tor_valid_q[i] <= 1'b0;
+                pmp_cfg_q[i]              <= 6'd0;
+                pmp_addr_q[i]             <= 54'd0;
+                pmp_napot_k_q[i]          <= 6'd1; // Pre-decoded for addr==0: 1 masked LSB (8B NAPOT)
+                pmp_tor_valid_q[i]        <= 1'b0;
+                pmp_addr_unaligned4k_q[i] <= 1'b0;
+                pmp_napot_sub4k_q[i]      <= 1'b1;
             end
+            any_sub4k_q <= 1'b0;
         end else begin
             for (int i = 0; i < 16; i++) begin
                 if (i < 8) begin
@@ -207,12 +247,17 @@ module fursoy_s1_pmp
                 end
 
                 if (wr_addr_en[i]) begin
-                    pmp_addr_q[i]      <= wr_addr_new;
-                    pmp_napot_k_q[i]   <= wr_napot_k;
-                    pmp_tor_valid_q[i] <= wr_tor_valid_self;
+                    pmp_addr_q[i]             <= wr_addr_new;
+                    pmp_napot_k_q[i]          <= wr_napot_k;
+                    pmp_tor_valid_q[i]        <= wr_tor_valid_self;
+                    pmp_addr_unaligned4k_q[i] <= wr_addr_unal4k;
+                    pmp_napot_sub4k_q[i]      <= wr_napot_sub4k;
                 end else if (i > 0 && wr_addr_en[i - 1]) begin
                     pmp_tor_valid_q[i] <= wr_tor_valid_next;
                 end
+            end
+            if (wr_is_cfg0 || wr_is_cfg2 || wr_is_addr) begin
+                any_sub4k_q <= any_sub4k_next;
             end
         end
     end
@@ -249,6 +294,21 @@ module fursoy_s1_pmp
                 end
                 if (pmp_tor_valid_q[i] !== ((i == 0) ? (pmp_addr_q[0] != 54'd0) : (pmp_addr_q[i-1] < pmp_addr_q[i]))) begin
                     $fatal(1, "[PMP ASSERTION FAILED] Pre-decoded tor_valid[%0d] mismatch!", i);
+                end
+            end
+            begin
+                logic ref_sub4k;
+                ref_sub4k = 1'b0;
+                for (int i = 0; i < 16; i++) begin
+                    case (pmp_cfg_q[i][4:3])
+                        2'b01:   ref_sub4k |= (pmp_addr_q[i][9:0] != 10'd0) || ((i > 0) && (pmp_addr_q[i-1][9:0] != 10'd0));
+                        2'b10:   ref_sub4k |= 1'b1;
+                        2'b11:   ref_sub4k |= (encode_napot_k(pmp_addr_q[i]) < 6'd10);
+                        default: ;
+                    endcase
+                end
+                if (any_sub4k_q !== ref_sub4k) begin
+                    $fatal(1, "[PMP ASSERTION FAILED] Registered any_sub4k_q=%0b != ref=%0b!", any_sub4k_q, ref_sub4k);
                 end
             end
         end

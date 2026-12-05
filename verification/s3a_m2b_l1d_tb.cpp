@@ -100,6 +100,7 @@ struct L1dHarness {
         dut.bus_rd_req_ready_i = 1;
         dut.bus_wr_req_ready_i = 1;
         dut.dcache_clean_all_req_i = 0;
+        dut.pmp_any_sub4k_i = 0;
         dut.snoop_req_valid_i = 0;
         dut.snoop_req_addr_i = 0;
         dut.snoop_req_type_i = 0;
@@ -1039,7 +1040,72 @@ static void test_s3a_m3_stride_prefetcher() {
     uint64_t fresh = h.warm_line(base_coh + 0x80);
     assert(fresh == 0xDEADBEEFCAFE0001ULL && "Stale prefetched line survived SNOOP_INV!");
 
-    std::printf("  [PASS] Test 6 (SMP=%d): S3A-M3b Stride Prefetcher (+1/+3 stride, 4KiB abort, MMIO denial, SNOOP_INV coherence)\n",
+    // 6f. [P1-1] Sub-4 KiB PMP prefetcher gate (pmp_any_sub4k_i == 1 suppresses COH_GETS prefetch)
+    {
+        uint64_t base_s4k = 0x80080000ULL;
+        auto warm_with_sub4k = [&](uint64_t pa, bool sub4k) -> uint64_t {
+            // Issue demand load while holding pmp_any_sub4k_i = sub4k on every cycle
+            bool req_done = false, rsp_done = false;
+            uint64_t val = 0;
+            for (int cyc = 0; cyc < 40 && !rsp_done; cyc++) {
+                h.clear_inputs();
+                h.dut.pmp_any_sub4k_i = sub4k ? 1 : 0;
+                if (!req_done) {
+                    h.dut.load0_req_valid_i = 1;
+                    h.dut.load0_req_pa_i = pa;
+                    h.dut.load0_req_lq_idx_i = 5;
+                    h.dut.load0_req_size_i = SZ_D;
+                    h.dut.load0_req_rob_idx_i = 7;
+                    h.dut.load0_req_rob_epoch_i = 1;
+                }
+                h.dut.eval();
+                if (!req_done && h.dut.load0_req_ready_o) req_done = true;
+                if (sub4k && h.dut.bus_rd_req_valid_o) {
+                    // Only the explicit demand line may be requested on the bus while pmp_any_sub4k_i == 1!
+                    assert(h.dut.bus_rd_req_addr_o == (pa >> 6) &&
+                           "[P1-1] Prefetcher issued speculative COH_GETS while pmp_any_sub4k_i=1!");
+                }
+                if (h.dut.load0_rsp_valid_o && h.dut.load0_rsp_hit_o) {
+                    val = h.dut.load0_rsp_data_o;
+                    rsp_done = true;
+                }
+                if (h.dut.refill_comp_valid_o) {
+                    val = h.dut.refill_comp_data_o;
+                    rsp_done = true;
+                }
+                h.tick();
+            }
+            assert(rsp_done && "warm_with_sub4k timed out");
+            return val;
+        };
+
+        assert(warm_with_sub4k(base_s4k + 0x00, true) == h.line_ref((base_s4k + 0x00) >> 6)[0]);
+        assert(warm_with_sub4k(base_s4k + 0x40, true) == h.line_ref((base_s4k + 0x40) >> 6)[0]);
+        assert(warm_with_sub4k(base_s4k + 0x80, true) == h.line_ref((base_s4k + 0x80) >> 6)[0]);
+        for (int i = 0; i < 20; i++) {
+            h.clear_inputs();
+            h.dut.pmp_any_sub4k_i = 1;
+            h.dut.eval();
+            assert(h.dut.bus_rd_req_valid_o == 0 &&
+                   "[P1-1] Prefetcher issued COH_GETS on trained stride while pmp_any_sub4k_i=1!");
+            h.tick();
+        }
+        // Probe base_s4k + 0xC0 -> MUST MISS (not prefetched!)
+        bool hit_blocked = probe_hit(base_s4k + 0xC0, got);
+        assert(!hit_blocked && "[P1-1] Line base_s4k+0xC0 was prefetched despite pmp_any_sub4k_i=1!");
+        for (int i = 0; i < 12; i++) { h.clear_inputs(); h.tick(); }
+
+        // Clear pmp_any_sub4k_i = 0 on fresh DRAM page -> normal stride prefetching immediately resumes!
+        uint64_t base_ok = 0x80090000ULL;
+        assert(h.warm_line(base_ok + 0x00) == h.line_ref((base_ok + 0x00) >> 6)[0]);
+        assert(h.warm_line(base_ok + 0x40) == h.line_ref((base_ok + 0x40) >> 6)[0]);
+        for (int i = 0; i < 16; i++) { h.clear_inputs(); h.tick(); }
+        bool hit_resumed = probe_hit(base_ok + 0x80, got);
+        assert(hit_resumed && "[P1-1] Prefetcher failed to resume when pmp_any_sub4k_i=0!");
+        assert(got == h.line_ref((base_ok + 0x80) >> 6)[0]);
+    }
+
+    std::printf("  [PASS] Test 6 (SMP=%d): S3A-M3b Stride Prefetcher (+1/+3 stride, 4KiB abort, MMIO denial, SNOOP_INV, [P1-1] pmp_any_sub4k gate)\n",
                 TEST_SMP_EN);
 }
 

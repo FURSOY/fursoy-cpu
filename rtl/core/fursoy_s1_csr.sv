@@ -101,6 +101,7 @@ module fursoy_s1_csr
     output logic [63:0]       mstatus_o,
     output logic [63:0]       satp_o,
     output pmp_bus_t          pmp_bus_o,
+    output logic              pmp_any_sub4k_o,
 
     // Milestone 8 Floating-Point Context Outputs
     output logic [1:0]        mstatus_fs_o,
@@ -381,7 +382,8 @@ module fursoy_s1_csr
         .csr_we_i    (pmp_csr_we),
         .csr_waddr_i (pending_sys_q.csr_addr),
         .csr_wdata_i (pending_sys_q.write_val),
-        .pmp_bus_o   (pmp_bus_o)
+        .pmp_bus_o   (pmp_bus_o),
+        .any_sub4k_o (pmp_any_sub4k_o)
     );
 
     // =========================================================================

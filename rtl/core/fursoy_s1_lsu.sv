@@ -223,6 +223,7 @@ module fursoy_s1_lsu
     input  logic [63:0]       satp_i,
     input  logic [63:0]       mstatus_i,
     input  pmp_bus_t          pmp_bus_i,
+    input  logic              pmp_any_sub4k_i,
 
     // L1D Maintenance & Serialization (M4)
     input  logic              dcache_clean_all_req_i,
@@ -915,6 +916,7 @@ module fursoy_s1_lsu
 
         .dcache_clean_all_req_i     (dcache_clean_all_req_i),
         .dcache_clean_all_done_o    (dcache_clean_all_done_o),
+        .pmp_any_sub4k_i            (pmp_any_sub4k_i),
         .l1d_quiescent_o            (l1d_quiescent),
 
         .snoop_req_valid_i          (snoop_req_valid_i),

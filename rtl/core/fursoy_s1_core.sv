@@ -616,6 +616,7 @@ module fursoy_s1_core
     logic [63:0]       csr_mstatus;
     logic [63:0]       csr_satp;
     pmp_bus_t          csr_pmp_bus;
+    logic              csr_pmp_any_sub4k;
     logic              csr_redirect_valid;
     logic [63:0]       csr_redirect_target;
     logic              csr_flush_valid;
@@ -1332,6 +1333,7 @@ module fursoy_s1_core
         .satp_i                  (eff_satp),
         .mstatus_i               (eff_mstatus),
         .pmp_bus_i               (csr_pmp_bus),
+        .pmp_any_sub4k_i         (csr_pmp_any_sub4k),
 
         // L1D Maintenance & Serialization
         .dcache_clean_all_req_i  (backend_dcache_clean_all_req),
@@ -1603,6 +1605,7 @@ module fursoy_s1_core
         .mstatus_o               (csr_mstatus),
         .satp_o                  (csr_satp),
         .pmp_bus_o               (csr_pmp_bus),
+        .pmp_any_sub4k_o         (csr_pmp_any_sub4k),
 
         // Milestone 8 Floating-Point Context Outputs
         .mstatus_fs_o            (mstatus_fs_o),

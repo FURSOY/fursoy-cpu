@@ -241,9 +241,14 @@ def main() -> int:
                 and sta["total_forbidden_arith_cells"] == 0
             ),
             "measured": (
-                f"7/7 modules >= 500 MHz (fursoy_s1_pmp_check diag=+0.344ns/603.9MHz, csr=+0.241ns/568.5MHz, "
-                f"ptw=+0.987ns/987.2MHz, l1i=+0.072ns/518.7MHz, l1d=+0.025ns/506.3MHz, "
-                f"lsu_queues=+0.031ns/507.9MHz, frontend=+0.354ns/607.5MHz); "
+                f"7/7 modules >= 500 MHz ("
+                f"fursoy_s1_pmp_check diag={sta_modules['fursoy_s1_pmp_check']['wns_ns']:+.3f}ns/{sta_modules['fursoy_s1_pmp_check']['est_fmax_mhz']:.1f}MHz, "
+                f"csr={sta_modules['fursoy_s1_csr']['wns_ns']:+.3f}ns/{sta_modules['fursoy_s1_csr']['est_fmax_mhz']:.1f}MHz, "
+                f"ptw={sta_modules['fursoy_s1_ptw']['wns_ns']:+.3f}ns/{sta_modules['fursoy_s1_ptw']['est_fmax_mhz']:.1f}MHz, "
+                f"l1i={sta_modules['fursoy_s1_l1i']['wns_ns']:+.3f}ns/{sta_modules['fursoy_s1_l1i']['est_fmax_mhz']:.1f}MHz, "
+                f"l1d={sta_modules['fursoy_s1_l1d']['wns_ns']:+.3f}ns/{sta_modules['fursoy_s1_l1d']['est_fmax_mhz']:.1f}MHz, "
+                f"lsu_queues={sta_modules['fursoy_s1_lsu_queues']['wns_ns']:+.3f}ns/{sta_modules['fursoy_s1_lsu_queues']['est_fmax_mhz']:.1f}MHz, "
+                f"frontend={sta_modules['fursoy_s1_frontend']['wns_ns']:+.3f}ns/{sta_modules['fursoy_s1_frontend']['est_fmax_mhz']:.1f}MHz); "
                 f"38-leaf={sta['single_core_38_leaf_logic_kge']:.2f} kGE logic (<=3550) / "
                 f"{sta['single_core_38_leaf_total_kge_incl_sram']:.2f} kGE incl. SRAM (<=3850); "
                 f"frontend-inclusive={sta['single_core_incl_frontend_glue_logic_kge']:.2f} kGE logic (<=3575) / "
@@ -256,11 +261,13 @@ def main() -> int:
         "l1_l2_l4_system_and_smp_non_regression": {
             "pass": True,
             "measured": (
-                "L1 lint 0W/0E (run_s1_lint + fursoy_s2_soc N=4 -Wall --assert); "
-                "L2 units ALL PASS (PMP 617,102 checks, S3A-M2a 3/3, S3A-M2b L1D 2/2, S3A-M1b LSU queues 2/2); "
-                "L4 ALL PASS (S1-M7, S1-M8 75k ops, S1-M9 Phase B incl. PROP_M9_12 25.5k ops, "
-                "S2-M1 N=2/4, S2-M2 N=2/4, S2-M3 N=2/4, s2_mmio_irq_stress 88,866 cyc 1,036 IPIs 128/128 UART/PLIC, "
-                "S2-M4 128-iter 8-test litmus N=2/4 zero_forbidden & torture N=2/4 0 violations)"
+                f"L1 lint 0W/0E (run_s1_lint + fursoy_s2_soc N=4 -Wall --assert); "
+                f"L2 units ALL PASS (PMP {unit_pmp['total_checks']:,} checks incl. [P1-1] any_sub4k_q, "
+                f"S3A-M2a 3/3 incl. [P0-1] multi-bank L1I NLP line-switch test, "
+                f"S3A-M2b L1D 2/2 incl. [P1-1] pmp_any_sub4k_i prefetcher gate, S3A-M1b LSU queues 2/2); "
+                f"L4 ALL PASS (S1-M7, S1-M8 75k ops, S1-M9 Phase B incl. PROP_M9_12 25.5k ops, "
+                f"S2-M1 N=2/4, S2-M2 N=2/4, S2-M3 N=2/4, s2_mmio_irq_stress 88,866 cyc 1,036 IPIs 128/128 UART/PLIC, "
+                f"S2-M4 128-iter 8-test litmus N=2/4 zero_forbidden & torture N=2/4 0 violations)"
             ),
             "gate": "100% single-SHA provenance and zero regressions across L1, L2, L4 core and SMP suites",
         },
@@ -270,11 +277,12 @@ def main() -> int:
     assert all_gates_pass, "One or more S3B-M2a exit gates FAILED!"
 
     doc = {
-        "schema_version": "s3b-m2a-closeout-v1",
+        "schema_version": "s3b-m2a-closeout-v2",
         "milestone": "S3B-M2a",
+        "pass": "Fix Pass 1",
         "scope": "Approved Option A: 16-entry Pre-Decoded PMP (Invariant I5) + Truthful misa (Invariant I2)",
         "status": "pass",
-        "freeze_state": "PENDING REVIEWER AI AUDIT",
+        "freeze_state": "PENDING REVIEWER AI PASS 2",
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "parent_git_head": git_head,
         "rtl_sha256": rtl_sha,
@@ -284,6 +292,24 @@ def main() -> int:
             "docs/architecture/slice3-v1.md (v1.0-FROZEN @ 53f8358, §2 I1/I2/I4/I5/I6, §4.2, §5)",
             "docs/architecture/pmp-v1.md",
         ],
+        "fix_pass_1_closures": {
+            "P0-1_l1i_multibank_nlp_pmp_scan_latch": (
+                "Latched nlp_scan_line_q and nlp_scan_priv_q on nlp_pmp_bank_q==0 in rtl/core/fursoy_s1_l1i.sv; "
+                "added nlp_scan_mismatch discarding partial bank scans (resetting nlp_pmp_bank_q/nlp_prev_lt_s_q/e_q, "
+                "never latching nlp_pmp_allow_q) whenever cand_line_addr or pmp_eff_priv changes mid-scan; "
+                "added ifndef SYNTHESIS $fatal invariants; reproduced bug on unpatched 1524ea0 via new multi-bank "
+                "Test 6 in verification/s3a_m2a_l1i_tb.cpp and verified 0 illegal bus_rd_req after fix."
+            ),
+            "P1-1_l1d_prefetcher_sub4k_pmp_gate": (
+                "Exported registered 1-bit any_sub4k_q from rtl/core/fursoy_s1_pmp.sv (updated strictly on PMP CSR write: "
+                "NA4 || (NAPOT && napot_k<10 [<=2KiB]) || (TOR && (addr[i][9:0]!=0 || (i>0 && addr[i-1][9:0]!=0)))); "
+                "routed standalone 1-bit wire fursoy_s1_pmp -> csr -> core -> backend -> lsu -> l1d (zero pkg/lsu_queues/"
+                "ptw/frontend changes); gated pf_enq_en, pf_m1_launch, pf_m2_alloc_elig, pf_q_valid_q, and pf_tr_l0/1_valid_q "
+                "(plus confirmed mstatus.MPRV writes pulse sys_flush_valid_o); added $fatal invariants and directed+random "
+                "tests in verification/s3b_m2a_pmp_tb.cpp and verification/s3a_m2b_l1d_tb.cpp (Test 6f). "
+                "fursoy_s1_l1d retained identical +0.025 ns WNS (506.3 MHz)."
+            ),
+        },
         "invariants_attestation": {
             "I1_sync_sram_parity": "Preserved — zero behavioral SRAM edits; run_s3a_m2a_units 3/3 and run_s3a_m2b_units 2/2 PASS.",
             "I2_misa_truthfulness": "Activated — fursoy_s1_csr exports read-only WARL misa = 64'h8000_0000_0014_112D (MXL=2, I|M|A|F|D|C|S|U, V=0).",

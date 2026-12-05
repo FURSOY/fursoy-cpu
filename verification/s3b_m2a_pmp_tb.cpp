@@ -180,6 +180,27 @@ struct GoldenPmp {
         }
         return mask;
     }
+
+    // Independent golden [P1-1] sub-4KiB PMP guard predicate
+    bool expected_any_sub4k() const {
+        for (int i = 0; i < 16; i++) {
+            uint8_t a = (cfg[i] >> 3) & 0x3u;
+            if (a == A_OFF) continue;
+            if (a == A_NA4) return true;
+            if (a == A_NAPOT) {
+                uint64_t v = addr[i] & MASK54;
+                int tz = 0;
+                while (tz < 54 && ((v >> tz) & 1ULL)) tz++;
+                // tz <= 8 -> size = 2^(tz+3) <= 2048 B < 4096 B; tz >= 9 -> size >= 4096 B
+                if (tz < 9) return true;
+            } else if (a == A_TOR) {
+                uint64_t hi_lo10 = addr[i] & 0x3FFULL;
+                uint64_t lo_lo10 = (i == 0) ? 0ULL : (addr[i - 1] & 0x3FFULL);
+                if (hi_lo10 != 0ULL || lo_lo10 != 0ULL) return true;
+            }
+        }
+        return false;
+    }
 };
 
 struct PmpTb {
@@ -258,6 +279,17 @@ struct PmpTb {
                 std::fprintf(stderr, "CSR READ MISMATCH (%s): addr=0x%03x hit=%d got=0x%016llx exp=0x%016llx\n",
                              ctx, a, dut->csr_hit_o,
                              (unsigned long long)got, (unsigned long long)exp);
+                mismatches++;
+            }
+            checks_csr++;
+        }
+        // Verify [P1-1] registered any_sub4k_o matches independent golden truth table
+        {
+            dut->eval();
+            bool got_s4k = (dut->any_sub4k_o != 0);
+            bool exp_s4k = gold.expected_any_sub4k();
+            if (got_s4k != exp_s4k) {
+                std::fprintf(stderr, "ANY_SUB4K MISMATCH (%s): dut=%d exp=%d\n", ctx, got_s4k, exp_s4k);
                 mismatches++;
             }
             checks_csr++;
@@ -668,6 +700,59 @@ int main(int argc, char **argv) {
 
     PmpTb tb;
     run_directed_tests(tb);
+
+    // Directed [P1-1] any_sub4k_q truth table: NA4, NAPOT 2KiB vs 4KiB, TOR lower/upper & lock
+    {
+        tb.reset();
+        tb.verify_all_csrs("sub4k-reset"); // all OFF -> 0
+
+        // NA4 -> 1
+        tb.write_csr(0x3B0, 0x80000000ULL >> 2, "sub4k-na4-addr");
+        tb.write_csr(0x3A0, (A_NA4 << 3) | 0x7u, "sub4k-na4-cfg");
+        tb.verify_all_csrs("sub4k-na4");
+
+        // NAPOT 8B (addr LSB 0 -> tz=0) -> 1
+        tb.write_csr(0x3B0, (0x80000000ULL >> 2), "sub4k-napot8-addr");
+        tb.write_csr(0x3A0, (A_NAPOT << 3) | 0x7u, "sub4k-napot8-cfg");
+        tb.verify_all_csrs("sub4k-napot8");
+
+        // NAPOT 2 KiB (tz=8: bits [7:0]=1, bit 8=0) -> 1
+        tb.write_csr(0x3B0, (0x80000000ULL >> 2) | 0xFFULL, "sub4k-napot2k-addr");
+        tb.verify_all_csrs("sub4k-napot2k");
+
+        // NAPOT 4 KiB (tz=9: bits [8:0]=1, bit 9=0) -> 0 (exact threshold!)
+        tb.write_csr(0x3B0, (0x80000000ULL >> 2) | 0x1FFULL, "sub4k-napot4k-addr");
+        tb.verify_all_csrs("sub4k-napot4k");
+
+        // NAPOT 8 KiB (tz=10) -> 0; catch-all (-1) -> 0
+        tb.write_csr(0x3B0, (0x80000000ULL >> 2) | 0x3FFULL, "sub4k-napot8k-addr");
+        tb.verify_all_csrs("sub4k-napot8k");
+        tb.write_csr(0x3B0, MASK54, "sub4k-napot-all-addr");
+        tb.verify_all_csrs("sub4k-napot-all");
+
+        // TOR entry 1 with entry 0 OFF: unaligned LOWER bound pmpaddr0 -> 1 even though entry 0 is OFF!
+        tb.write_csr(0x3A0, 0ULL, "sub4k-tor-clear");
+        tb.write_csr(0x3B0, (0x80001004ULL >> 2), "sub4k-tor-lo-unal"); // PA[11:2] = 1 != 0
+        tb.write_csr(0x3B1, (0x80002000ULL >> 2), "sub4k-tor-hi-al");   // PA[11:2] = 0
+        tb.write_csr(0x3A0, static_cast<uint64_t>((A_TOR << 3) | 0x7u) << 8, "sub4k-tor-e1-cfg");
+        tb.verify_all_csrs("sub4k-tor-lo-unal");
+
+        // Align lower bound pmpaddr0 -> transitions 1 -> 0!
+        tb.write_csr(0x3B0, (0x80001000ULL >> 2), "sub4k-tor-lo-al");
+        tb.verify_all_csrs("sub4k-tor-both-al");
+
+        // Unalign upper bound pmpaddr1 -> transitions 0 -> 1!
+        tb.write_csr(0x3B1, (0x80002004ULL >> 2), "sub4k-tor-hi-unal");
+        tb.verify_all_csrs("sub4k-tor-hi-unal");
+
+        // Re-align upper bound and lock TOR entry 1 -> attempting unaligned pmpaddr0 write is ignored (stays 0)!
+        tb.write_csr(0x3B1, (0x80002000ULL >> 2), "sub4k-tor-hi-real");
+        tb.write_csr(0x3A0, static_cast<uint64_t>(0x80u | (A_TOR << 3) | 0x7u) << 8, "sub4k-tor-e1-lock");
+        tb.verify_all_csrs("sub4k-tor-locked-al");
+        tb.write_csr(0x3B0, (0x80001004ULL >> 2), "sub4k-tor-locked-lo-mut");
+        tb.verify_all_csrs("sub4k-tor-locked-still-al");
+    }
+
     uint64_t dir_total = tb.checks_span + tb.checks_align + tb.checks_tri + tb.checks_csr;
     run_random_tests(tb, 400, 300); // 400 random 16-entry tables x 300 queries = 120,000+ queries per checker!
     uint64_t grand_total = tb.checks_span + tb.checks_align + tb.checks_tri + tb.checks_csr;

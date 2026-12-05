@@ -11,6 +11,7 @@ module s3b_m2a_pmp_harness (
     output logic [63:0] csr_rdata_o,
     output logic        csr_hit_o,
     output logic [3:0]  bank_active_o,
+    output logic        any_sub4k_o,
 
     // Shared bank control inputs for stepping banks 0..3
     input  logic [1:0]  bank_sel_i,
@@ -75,7 +76,8 @@ module s3b_m2a_pmp_harness (
         .csr_we_i    (csr_we_i),
         .csr_waddr_i (csr_addr_i),
         .csr_wdata_i (csr_wdata_i),
-        .pmp_bus_o   (pmp_bus)
+        .pmp_bus_o   (pmp_bus),
+        .any_sub4k_o (any_sub4k_o)
     );
 
     fursoy_s1_pmp_check #(

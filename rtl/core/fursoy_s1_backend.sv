@@ -230,6 +230,7 @@ module fursoy_s1_backend
     input  logic [63:0]       satp_i,
     input  logic [63:0]       mstatus_i,
     input  pmp_bus_t          pmp_bus_i,
+    input  logic              pmp_any_sub4k_i,
 
     // L1D Maintenance & Serialization (M4)
     input  logic              dcache_clean_all_req_i,
@@ -1500,6 +1501,7 @@ module fursoy_s1_backend
         .satp_i                  (satp_i),
         .mstatus_i               (mstatus_i),
         .pmp_bus_i               (pmp_bus_i),
+        .pmp_any_sub4k_i         (pmp_any_sub4k_i),
 
         .dcache_clean_all_req_i  (dcache_clean_all_req_i),
         .dcache_clean_all_done_o (dcache_clean_all_done_o),

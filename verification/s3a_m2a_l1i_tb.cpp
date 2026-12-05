@@ -60,6 +60,40 @@ struct L1iHarness {
         dut->bus_rd_rsp_tag_i       = 0;
         dut->bus_rd_rsp_error_i     = 0;
         for (int i = 0; i < 16; i++) dut->bus_rd_rsp_data_i[i] = 0;
+        dut->pmp_check_en_i         = 0;
+        dut->priv_mode_i            = 3; // M-mode default for legacy tests
+        dut->ptw_pmp_req_valid_i    = 0;
+        dut->ptw_pmp_req_addr_i     = 0;
+        for (int w = 0; w < 34; w++) dut->pmp_bus_i[w] = 0;
+    }
+
+    // Pack a bit field into pmp_bus_t (1076b = 34 x 32b words, LSB-first):
+    //   [3:0]       bank_active
+    //   [19:4]      tor_valid[15:0]
+    //   [115:20]    napot_k[15:0][5:0]
+    //   [979:116]   addr[15:0][53:0]
+    //   [1075:980]  cfg[15:0][5:0]
+    void set_pmp_bits(int bit_off, int width, uint64_t val) {
+        for (int b = 0; b < width; b++) {
+            int pos = bit_off + b;
+            int w   = pos >> 5;
+            int sh  = pos & 31;
+            if ((val >> b) & 1ULL) dut->pmp_bus_i[w] |=  (1U << sh);
+            else                   dut->pmp_bus_i[w] &= ~(1U << sh);
+        }
+    }
+
+    void clear_pmp_bus() {
+        for (int w = 0; w < 34; w++) dut->pmp_bus_i[w] = 0;
+    }
+
+    void set_pmp_napot_entry(int idx, uint64_t addr54, uint8_t napot_k, uint8_t cfg6) {
+        set_pmp_bits(20 + idx * 6, 6, napot_k & 0x3FU);
+        set_pmp_bits(116 + idx * 54, 54, addr54 & ((1ULL << 54) - 1ULL));
+        set_pmp_bits(980 + idx * 6, 6, cfg6 & 0x3FU);
+        uint32_t ba = dut->pmp_bus_i[0] & 0xFU;
+        if (((cfg6 >> 3) & 3U) != 0U) ba |= (1U << (idx >> 2));
+        set_pmp_bits(0, 4, ba);
     }
 
     void fill_line(uint64_t line_addr, uint64_t seed) {
@@ -409,8 +443,132 @@ int main() {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Test 6: [P0-1] Multi-Bank NLP PMP Mid-Scan Candidate Line & Priv Switch
+    //   bank_active = 4'b1111:
+    //     - Bank 0 entry 0: NAPOT 64B at L2 (0x8000_1080) with X=0 (DENY)
+    //     - Bank 0 entry 1: NAPOT 64B at L1 (0x8000_1040) with R|X (ALLOW)
+    //     - Bank 0 entry 2: NAPOT 64B at L_pre (0x8000_2000) with R|X (ALLOW)
+    //     - Bank 1 entry 4: NAPOT 64B dummy 0x8000_9000 (keeps bank 1 active)
+    //     - Bank 2 entry 8: NAPOT 64B dummy 0x8000_A000 (keeps bank 2 active)
+    //     - Bank 3 entry 12: Catch-all NAPOT RWX (allows everything else)
+    //   Scenario: L_pre and L1 are resident; L_pre+64B and L2 are NOT resident.
+    //   Cycle T-1: L_pre in F2 (f2_pmp_done_q=1) launches NLP scan on cand=L_pre+64B
+    //              (misses Bank 0 -> nlp_pmp_bank_q advances 0 -> 1).
+    //   Cycle T:   Sequential advance moves L1 into F2 (hits Bank 0 Entry 1 in 1 cyc)
+    //              so cand_line_addr switches from L_pre+64B to L2 with ZERO flush!
+    //   Expected:  Multi-bank scan MUST reset to Bank 0 for L2, hit Entry 0 (X=0),
+    //              and emit ZERO bus_rd_req_valid_o into denied line L2!
+    // -------------------------------------------------------------------------
+    {
+        tb.reset();
+        tb.mem.clear();
+        const uint64_t pa_lpre = 0x80002000ULL;
+        const uint64_t pa_l1   = 0x80001040ULL;
+        const uint64_t pa_l2   = 0x80001080ULL;
+        tb.fill_line(pa_lpre >> 6, 0xCAFE01ULL);
+        tb.fill_line(pa_l1   >> 6, 0xCAFE02ULL);
+        tb.fill_line(pa_l2   >> 6, 0xDEAD03ULL);
+
+        // Pre-warm L_pre and L1 into L1I with PMP disabled (keeping L2 NOT resident!)
+        // Wait: fetching L1 with NLP enabled would prefetch L2 while PMP is off;
+        // suppress NLP during warm-up via ptw_req_active_i=1!
+        tb.dut->ptw_req_active_i = 1;
+        fetch_one(tb, pa_lpre, pa_lpre, 0, false);
+        fetch_one(tb, pa_l1,   pa_l1,   0, false);
+        tb.dut->ptw_req_active_i = 0;
+
+        // Configure 4-bank PMP (S-mode, pmp_check_en=1)
+        tb.clear_pmp_bus();
+        // cfg6 = {L[5], A[4:3], X[2], W[1], R[0]}: NAPOT(A=3) R=0,W=0,X=0 -> 0x18; R=1,W=0,X=1 -> 0x1D; RWX -> 0x1F
+        tb.set_pmp_napot_entry(0,  (pa_l2       >> 2) | 7ULL, 4, 0x18); // Bank 0: DENY L2 (64B)
+        tb.set_pmp_napot_entry(1,  (pa_l1       >> 2) | 7ULL, 4, 0x1D); // Bank 0: ALLOW L1 (64B)
+        tb.set_pmp_napot_entry(2,  (pa_lpre     >> 2) | 7ULL, 4, 0x1D); // Bank 0: ALLOW L_pre (64B)
+        tb.set_pmp_napot_entry(4,  (0x80009000ULL >> 2) | 7ULL, 4, 0x1F); // Bank 1 active
+        tb.set_pmp_napot_entry(8,  (0x8000A000ULL >> 2) | 7ULL, 4, 0x1F); // Bank 2 active
+        tb.set_pmp_napot_entry(12, (1ULL << 54) - 1ULL, 54, 0x1F);        // Bank 3 catch-all RWX
+        tb.dut->pmp_check_en_i = 1;
+        tb.dut->priv_mode_i    = 1; // S-mode
+        // Pulse redirect_flush_i once to clear any pre-PMP nlp_pmp_checked_q
+        tb.dut->redirect_flush_i = 1;
+        tb.tick();
+        tb.dut->redirect_flush_i = 0;
+
+        bool saw_illegal_l2_bus_req = false;
+        auto check_no_l2_req = [&]() {
+            tb.dut->eval();
+            if (tb.dut->bus_rd_req_valid_o && ((uint64_t)tb.dut->bus_rd_req_addr_o == (pa_l2 >> 6))) {
+                saw_illegal_l2_bus_req = true;
+            }
+        };
+
+        // Step A: Fill f2_skid_q with L_pre, then hold a second L_pre in F2 so f2_hold=1
+        // keeps L_pre in F2 with f2_pmp_done_q=1 -> NLP scans cand=L_pre+64B across banks!
+        tb.dut->stall_f3_i     = 1;
+        tb.dut->f1_req_valid_i = 1;
+        tb.dut->f1_req_pc_i    = pa_lpre;
+        tb.dut->f1_req_pa_i    = pa_lpre;
+        tb.tick(); // Cycle 0: L_pre #1 enters F2
+        check_no_l2_req();
+
+        // Cycle 1: L_pre #1 hits Bank 0 & moves into f2_skid_q; L_pre #2 enters F2!
+        tb.dut->f1_req_valid_i = 1;
+        tb.dut->f1_req_pc_i    = pa_lpre;
+        tb.dut->f1_req_pa_i    = pa_lpre;
+        tb.tick();
+        check_no_l2_req();
+
+        // Cycle 2: L_pre #2 is HELD in F2 (f2_skid_q.valid=1 & stall_f3_i=1), finishes F2 PMP Bank 0
+        // (f2_pmp_done_q <= 1). Queue F1 = L1 (will be accepted as soon as skid drains!).
+        tb.dut->f1_req_valid_i = 1;
+        tb.dut->f1_req_pc_i    = pa_l1;
+        tb.dut->f1_req_pa_i    = pa_l1;
+        tb.tick();
+        check_no_l2_req();
+
+        // Cycle 3 (T-1): L_pre #2 is STILL held in F2 with f2_pmp_done_q=1 -> f2_need_pmp=0 ->
+        // nlp_pmp_turn=1 scans cand=L_pre+64B Bank 0 (misses Bank 0 -> nlp_pmp_bank_q <= 1!).
+        // Release stall_f3_i=0 on this cycle so f2_skid_q drains!
+        tb.dut->stall_f3_i     = 0;
+        tb.dut->f1_req_valid_i = 1;
+        tb.dut->f1_req_pc_i    = pa_l1;
+        tb.dut->f1_req_pa_i    = pa_l1;
+        tb.tick();
+        check_no_l2_req();
+
+        // Cycle 4 (T): L_pre #2 delivers to F3 and F1=L1 advances into F2!
+        // During Cycle 4, L_pre #2 is in F2 with nlp_pmp_bank_q=1 (scanning Bank 1 -> 2),
+        // then on Cycle 5 L1 is in F2 (hits Bank 0 Entry 1 in 1 cyc -> cand switches to L2
+        // while nlp_pmp_bank_q=2, ZERO redirect_flush_i!).
+        tb.dut->f1_req_valid_i = 1;
+        tb.dut->f1_req_pc_i    = pa_l1;
+        tb.dut->f1_req_pa_i    = pa_l1;
+        tb.tick();
+        check_no_l2_req();
+
+        // Hold L1 in F2 (via skid + stall) so NLP completes its scan of L2 and attempts MSHR1 alloc!
+        tb.dut->stall_f3_i     = 1;
+        tb.dut->f1_req_valid_i = 1;
+        tb.dut->f1_req_pc_i    = pa_l1;
+        tb.dut->f1_req_pa_i    = pa_l1;
+        for (int cyc = 0; cyc < 16; cyc++) {
+            check_no_l2_req();
+            tb.tick();
+            tb.dut->f1_req_valid_i = (cyc < 2) ? 1 : 0;
+        }
+        tb.dut->stall_f3_i = 0;
+        tb.tick();
+        check_no_l2_req();
+
+        tb.check(!saw_illegal_l2_bus_req,
+                 "[P0-1] Multi-bank NLP PMP bypassed Bank-0 X=0 denial and issued bus_rd_req for L2!");
+        if (!saw_illegal_l2_bus_req) {
+            std::cout << "  [PASS] Test 6 ([P0-1]): Multi-bank NLP mid-scan line switch blocked Bank-0-denied L2 (0 bus_rd_req)\n";
+        }
+    }
+
     if (tb.fails == 0) {
-        std::cout << "[S3A-M2a L1I UNIT] PASS (directed + 3-seed random stress: "
+        std::cout << "[S3A-M2a L1I UNIT] PASS (directed + 3-seed random stress + [P0-1] multi-bank NLP PMP: "
                   << total_delivered << " 128-bit blocks verified, 0 mismatches)\n";
         return 0;
     }

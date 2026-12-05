@@ -441,6 +441,8 @@ module fursoy_s1_l1i
     logic [49:0] nlp_pmp_line_q;
     logic [1:0]  nlp_pmp_priv_q;
     logic [1:0]  nlp_pmp_bank_q;
+    logic [49:0] nlp_scan_line_q;
+    logic [1:0]  nlp_scan_priv_q;
     logic        nlp_prev_lt_s_q, nlp_prev_lt_e_q;
 
     assign ptw_pmp_rsp_valid_o = ptw_pmp_rsp_valid_q;
@@ -450,10 +452,14 @@ module fursoy_s1_l1i
     logic [49:0] cand_line_addr_w;
     logic        nlp_need_pmp_w;
 
+    // [P0-1] Detect mid-scan NLP candidate line or privilege change on banks 1..3
+    wire nlp_scan_mismatch = (nlp_pmp_bank_q != 2'd0) &&
+                             ((cand_line_addr_w != nlp_scan_line_q) || (pmp_eff_priv != nlp_scan_priv_q));
+
     wire ptw_pmp_active = ptw_pmp_req_valid_q && !ptw_pmp_rsp_valid_q;
     wire f2_need_pmp    = f2_valid_q && !f2_page_fault_q && !f2_access_fault_q && !f2_pmp_done_q;
     wire f2_pmp_turn    = !ptw_pmp_active && f2_need_pmp;
-    wire nlp_pmp_turn   = !ptw_pmp_active && !f2_need_pmp && nlp_need_pmp_w;
+    wire nlp_pmp_turn   = !ptw_pmp_active && !f2_need_pmp && nlp_need_pmp_w && !nlp_scan_mismatch;
 
     // Shared Checker Input Mux (100% registered selects & addresses -> zero input-port fanout!)
     wire [1:0]  chk_bank_sel = ptw_pmp_active ? ptw_pmp_bank_q :
@@ -463,12 +469,15 @@ module fursoy_s1_l1i
     wire        chk_prev_e   = ptw_pmp_active ? ptw_prev_lt_e_q :
                                f2_pmp_turn    ? f2_prev_lt_w1_q : nlp_prev_lt_e_q;
     wire        chk_prev_w2  = f2_prev_lt_w2_q;
+    wire [49:0] nlp_chk_line = (nlp_pmp_bank_q == 2'd0) ? cand_line_addr_w : nlp_scan_line_q;
+    wire [1:0]  nlp_chk_priv = (nlp_pmp_bank_q == 2'd0) ? pmp_eff_priv     : nlp_scan_priv_q;
     wire [55:0] chk_addr     = ptw_pmp_active ? ptw_pmp_req_addr_q :
-                               f2_pmp_turn    ? {f2_pa_q[55:3], 3'b000} : {cand_line_addr_w, 6'b000000};
+                               f2_pmp_turn    ? {f2_pa_q[55:3], 3'b000} : {nlp_chk_line, 6'b000000};
     wire [6:0]  chk_len      = ptw_pmp_active ? 7'd8 :
                                f2_pmp_turn    ? 7'd4 : 7'd64;
     wire [1:0]  chk_op       = ptw_pmp_active ? PMP_OP_LOAD : PMP_OP_FETCH;
-    wire [1:0]  chk_priv     = ptw_pmp_active ? 2'b01 : pmp_eff_priv;
+    wire [1:0]  chk_priv     = ptw_pmp_active ? 2'b01 :
+                               f2_pmp_turn    ? pmp_eff_priv : nlp_chk_priv;
 
     logic       chk_any_ov, chk_allow;
     logic       chk_last_lt_s, chk_last_lt_e, chk_last_lt_w2;
@@ -776,6 +785,8 @@ module fursoy_s1_l1i
             nlp_pmp_line_q        <= '0;
             nlp_pmp_priv_q        <= 2'b11;
             nlp_pmp_bank_q        <= 2'd0;
+            nlp_scan_line_q       <= '0;
+            nlp_scan_priv_q       <= 2'b11;
             nlp_prev_lt_s_q       <= 1'b0;
             nlp_prev_lt_e_q       <= 1'b0;
             f2_skid_q             <= '0;
@@ -943,20 +954,35 @@ module fursoy_s1_l1i
             if (redirect_flush_i || l1i_inval_all_i || sfence_vma_i) begin
                 nlp_pmp_checked_q <= 1'b0;
                 nlp_pmp_bank_q    <= 2'd0;
+                nlp_prev_lt_s_q   <= 1'b0;
+                nlp_prev_lt_e_q   <= 1'b0;
+            end else if (nlp_scan_mismatch) begin
+                // [P0-1] Candidate line or privilege changed mid-scan: discard partial scan
+                nlp_pmp_bank_q    <= 2'd0;
+                nlp_prev_lt_s_q   <= 1'b0;
+                nlp_prev_lt_e_q   <= 1'b0;
             end else if (nlp_pmp_turn) begin
                 if (chk_any_ov || !nlp_has_more) begin
                     nlp_pmp_checked_q <= 1'b1;
                     nlp_pmp_allow_q   <= chk_allow;
-                    nlp_pmp_line_q    <= cand_line_addr;
-                    nlp_pmp_priv_q    <= pmp_eff_priv;
+                    nlp_pmp_line_q    <= (nlp_pmp_bank_q == 2'd0) ? cand_line_addr : nlp_scan_line_q;
+                    nlp_pmp_priv_q    <= (nlp_pmp_bank_q == 2'd0) ? pmp_eff_priv   : nlp_scan_priv_q;
                     nlp_pmp_bank_q    <= 2'd0;
+                    nlp_prev_lt_s_q   <= 1'b0;
+                    nlp_prev_lt_e_q   <= 1'b0;
                 end else begin
+                    if (nlp_pmp_bank_q == 2'd0) begin
+                        nlp_scan_line_q <= cand_line_addr;
+                        nlp_scan_priv_q <= pmp_eff_priv;
+                    end
                     nlp_pmp_bank_q  <= nlp_pmp_bank_q + 2'd1;
                     nlp_prev_lt_s_q <= chk_last_lt_s;
                     nlp_prev_lt_e_q <= chk_last_lt_e;
                 end
             end else if (!nlp_need_pmp_w) begin
-                nlp_pmp_bank_q <= 2'd0;
+                nlp_pmp_bank_q  <= 2'd0;
+                nlp_prev_lt_s_q <= 1'b0;
+                nlp_prev_lt_e_q <= 1'b0;
             end
 
             // -----------------------------------------------------------------
@@ -1097,11 +1123,24 @@ module fursoy_s1_l1i
 
 `ifndef SYNTHESIS
     // Verify VIPT index equivalence on every valid non-faulting F1 launch
+    // and [P0-1] multi-bank NLP PMP scan identity invariant
     always_ff @(posedge clk_i) begin
         if (!rst_i && f1_req_valid_i && !f1_req_page_fault_i && !f1_req_access_fault_i && !redirect_flush_i) begin
             if (f1_req_pc_i[11:6] != f1_req_pa_i[11:6]) begin
                 $fatal(1, "[L1I VIPT ASSERTION FAILED] f1_req_pc[11:6]=0x%02x != f1_req_pa[11:6]=0x%02x",
                        f1_req_pc_i[11:6], f1_req_pa_i[11:6]);
+            end
+        end
+        if (!rst_i && (nlp_pmp_bank_q != 2'd0)) begin
+            if (!ptw_pmp_active && !f2_need_pmp &&
+                ((chk_addr != {nlp_scan_line_q, 6'b000000}) || (chk_priv != nlp_scan_priv_q))) begin
+                $fatal(1, "[L1I PMP ASSERTION FAILED] nlp_pmp_bank_q=%0d drove mismatched chk_addr/chk_priv!",
+                       nlp_pmp_bank_q);
+            end
+            if (nlp_pmp_turn &&
+                ((cand_line_addr != nlp_scan_line_q) || (pmp_eff_priv != nlp_scan_priv_q))) begin
+                $fatal(1, "[L1I PMP ASSERTION FAILED] nlp_pmp_bank_q=%0d evaluated u_pmp_chk for mismatched cand_line/priv!",
+                       nlp_pmp_bank_q);
             end
         end
     end

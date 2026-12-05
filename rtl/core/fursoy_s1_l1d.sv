@@ -149,9 +149,10 @@ module fursoy_s1_l1d
 
     input  logic              bus_wr_rsp_valid_i,
 
-    // Maintenance Interface (FENCE.I L1D clean-all)
+    // Maintenance Interface (FENCE.I L1D clean-all) & [P1-1] Sub-4KiB PMP Prefetch Guard
     input  logic              dcache_clean_all_req_i,
     output logic              dcache_clean_all_done_o,
+    input  logic              pmp_any_sub4k_i,
 
     // Quiescence Diagnostics (for FENCE serialization)
     output logic              l1d_quiescent_o,
@@ -989,7 +990,7 @@ module fursoy_s1_l1d
     wire        pf_q_head_in_wbb  = check_wbb_hit(pf_q_head_line, pf_q_head_wbb_idx);
     wire        pf_q_head_dram    = is_dram_pa({pf_q_head_line, 6'd0});
     wire        pf_q_drop_head    = pf_q_head_valid && (!pf_q_head_dram || pf_q_head_in_mshr || pf_q_head_in_wbb);
-    wire        pf_m1_launch      = pf_q_head_valid && pf_q_head_dram &&
+    wire        pf_m1_launch      = pf_q_head_valid && pf_q_head_dram && !pmp_any_sub4k_i &&
                                     !pf_q_head_in_mshr && !pf_q_head_in_wbb &&
                                     (mshr_free_count >= 3'd2) && (wbb_avail_count > 0) &&
                                     !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
@@ -1641,6 +1642,7 @@ module fursoy_s1_l1d
     wire pf_m2_snoop_rsp_haz = SMP_COHERENCE_EN && snoop_rsp_valid_q &&
                                eq50_tree(snoop_rsp_addr_q, pf_m2_line_q);
     wire pf_m2_alloc_elig    = ENABLE_PREFETCH && pf_m2_valid_q && is_dram_pa({pf_m2_line_q, 6'd0}) &&
+                               !pmp_any_sub4k_i &&
                                !flush_valid_i && !clean_active && !dcache_clean_all_req_i &&
                                !snoop_m1_launch && !wbb_vic_rd_launch && !pf_m2_snoop_rsp_haz &&
                                !pf_m2_in_wbb && !pf_m2_mshr_match &&
@@ -2107,7 +2109,7 @@ module fursoy_s1_l1d
     wire pf_cand1_in_mshr = check_mshr_match(pf_cand1_line, pf_cand1_mshr_idx);
     wire pf_cand2_in_mshr = check_mshr_match(pf_cand2_line, pf_cand2_mshr_idx);
     wire pf_enq_en        = pf_tr_active && pf_tr_is_dram && pf_stride_match && (pf_next_conf >= 2'd2) &&
-                            !flush_valid_i && !clean_active && !dcache_clean_all_req_i;
+                            !pmp_any_sub4k_i && !flush_valid_i && !clean_active && !dcache_clean_all_req_i;
     wire pf_push1         = pf_enq_en && pf_cand1_ok && !pf_cand1_dup && !pf_cand1_in_mshr &&
                             !pf_q_valid_q[pf_q_tail_q];
     wire [1:0] pf_tail_p1 = pf_q_tail_q + 2'd1;
@@ -2140,13 +2142,14 @@ module fursoy_s1_l1d
                 pf_m2_line_q <= pf_q_head_line;
             end
 
-            // Capture 1-cycle delayed training triggers (pure DFF address capture!)
-            pf_tr_l0_valid_q  <= l0_pf_trig;
+            // Capture 1-cycle delayed training triggers (pure DFF address capture!
+            // Gated on !flush_valid_i && !pmp_any_sub4k_i so pre-flush privilege triggers never survive!)
+            pf_tr_l0_valid_q  <= l0_pf_trig && !flush_valid_i && !pmp_any_sub4k_i;
             pf_tr_l0_is_hit_q <= l0_pf_hit_trig;
             pf_tr_l0_way_q    <= p0_hit_way;
             pf_tr_l0_line_q   <= m2_l0_line;
 
-            pf_tr_l1_valid_q  <= l1_pf_trig;
+            pf_tr_l1_valid_q  <= l1_pf_trig && !flush_valid_i && !pmp_any_sub4k_i;
             pf_tr_l1_is_hit_q <= l1_pf_hit_trig;
             pf_tr_l1_way_q    <= m2_l1_hit_way;
             pf_tr_l1_line_q   <= m2_l1_line;
@@ -2190,8 +2193,8 @@ module fursoy_s1_l1d
                 end
             end
 
-            // 4-Entry Prefetch Request Queue (flushed immediately on flush/clean-all!)
-            if (flush_valid_i || clean_active || dcache_clean_all_req_i) begin
+            // 4-Entry Prefetch Request Queue (flushed immediately on flush/clean-all/sub-4KiB PMP!)
+            if (flush_valid_i || clean_active || dcache_clean_all_req_i || pmp_any_sub4k_i) begin
                 pf_q_valid_q <= '0;
                 pf_q_head_q  <= 2'd0;
                 pf_q_tail_q  <= 2'd0;
@@ -2523,6 +2526,12 @@ module fursoy_s1_l1d
             end
             if (pf_m1_launch && !is_dram_pa({pf_q_head_line, 6'd0})) begin
                 $fatal(1, "[L1D ASSERTION FAILED] Prefetch launched to non-DRAM PA 0x%014x!", {pf_q_head_line, 6'd0});
+            end
+            if (pf_m1_launch && pmp_any_sub4k_i) begin
+                $fatal(1, "[L1D ASSERTION FAILED] Prefetch launched while pmp_any_sub4k_i=1!");
+            end
+            if (pf_m2_alloc_elig && pmp_any_sub4k_i) begin
+                $fatal(1, "[L1D ASSERTION FAILED] Prefetch MSHR alloc eligible while pmp_any_sub4k_i=1!");
             end
             if (pf_m2_valid_q && (m2_l0_q.valid || store_m2_valid_q || sc_m2_valid_q || ptw_m2_valid_q || snoop_s0_valid_q)) begin
                 $fatal(1, "[L1D ASSERTION FAILED] pf_m2_valid_q overlapped with another P0 M2 user!");
