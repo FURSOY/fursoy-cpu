@@ -13,10 +13,11 @@
 // =============================================================================
 
 module fursoy_s2_mmio_xbar #(
-    parameter int unsigned NUM_HARTS       = 2,
-    parameter logic [63:0] CLINT_BASE_ADDR = 64'h0000_0000_0200_0000,
-    parameter logic [63:0] PLIC_BASE_ADDR  = 64'h0000_0000_0C00_0000,
-    parameter logic [63:0] UART_BASE_ADDR  = 64'h0000_0000_1000_0000
+    parameter int unsigned NUM_HARTS        = 2,
+    parameter logic [63:0] CLINT_BASE_ADDR  = 64'h0000_0000_0200_0000,
+    parameter logic [63:0] PLIC_BASE_ADDR   = 64'h0000_0000_0C00_0000,
+    parameter logic [63:0] UART_BASE_ADDR   = 64'h0000_0000_1000_0000,
+    parameter logic [63:0] VIRTIO_BASE_ADDR = 64'h0000_0000_1000_1000
 ) (
     input  logic                 clk_i,
     input  logic                 rst_i,
@@ -73,13 +74,26 @@ module fursoy_s2_mmio_xbar #(
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [63:0]          uart_rsp_data_i,
     /* verilator lint_on UNUSEDSIGNAL */
-    input  logic                 uart_rsp_error_i
+    input  logic                 uart_rsp_error_i,
+
+    // Slave 3: VirtIO-blk MMIO v2 (64-bit bus, 32-bit / config lane steered internally)
+    output logic                 virtio_req_valid_o,
+    input  logic                 virtio_req_ready_i,
+    output logic                 virtio_req_store_o,
+    output logic [63:0]          virtio_req_addr_o,
+    output logic [2:0]           virtio_req_size_o,
+    output logic [63:0]          virtio_req_wdata_o,
+    input  logic                 virtio_rsp_valid_i,
+    output logic                 virtio_rsp_ready_o,
+    input  logic [63:0]          virtio_rsp_data_i,
+    input  logic                 virtio_rsp_error_i
 );
 
-    localparam logic [63:0] CLINT_END_ADDR = CLINT_BASE_ADDR + 64'h0001_0000;
-    localparam logic [63:0] PLIC_END_ADDR  = PLIC_BASE_ADDR  + 64'h0040_0000;
-    localparam logic [63:0] UART_END_ADDR  = UART_BASE_ADDR  + 64'h0000_1000;
-    localparam int unsigned HART_W         = (NUM_HARTS > 1) ? $clog2(NUM_HARTS) : 1;
+    localparam logic [63:0] CLINT_END_ADDR  = CLINT_BASE_ADDR  + 64'h0001_0000;
+    localparam logic [63:0] PLIC_END_ADDR   = PLIC_BASE_ADDR   + 64'h0040_0000;
+    localparam logic [63:0] UART_END_ADDR   = UART_BASE_ADDR   + 64'h0000_1000;
+    localparam logic [63:0] VIRTIO_END_ADDR = VIRTIO_BASE_ADDR + 64'h0000_1000;
+    localparam int unsigned HART_W          = (NUM_HARTS > 1) ? $clog2(NUM_HARTS) : 1;
 
     typedef enum logic [1:0] {
         XBAR_IDLE      = 2'd0,
@@ -88,11 +102,12 @@ module fursoy_s2_mmio_xbar #(
         XBAR_HART_RSP  = 2'd3
     } xbar_state_t;
 
-    typedef enum logic [1:0] {
-        TGT_CLINT    = 2'd0,
-        TGT_PLIC     = 2'd1,
-        TGT_UART     = 2'd2,
-        TGT_UNMAPPED = 2'd3
+    typedef enum logic [2:0] {
+        TGT_CLINT    = 3'd0,
+        TGT_PLIC     = 3'd1,
+        TGT_UART     = 3'd2,
+        TGT_VIRTIO   = 3'd3,
+        TGT_UNMAPPED = 3'd4
     } mmio_tgt_t;
 
     xbar_state_t      state_q;
@@ -140,12 +155,32 @@ module fursoy_s2_mmio_xbar #(
         end
     end
 
+    // Mux winning hart's request fields cleanly (zero dynamic-index *3 multiplier)
+    logic        win_store;
+    logic [63:0] win_addr;
+    logic [2:0]  win_size;
+    logic [63:0] win_wdata;
+    always_comb begin
+        win_store = 1'b0;
+        win_addr  = 64'd0;
+        win_size  = 3'd0;
+        win_wdata = 64'd0;
+        for (int h = 0; h < NUM_HARTS; h++) begin
+            if (win_hart == HART_W'(h)) begin
+                win_store = mmio_req_is_store_i[h];
+                win_addr  = mmio_req_addr_i[h];
+                win_size  = mmio_req_size_i[h];
+                win_wdata = mmio_req_wdata_i[h];
+            end
+        end
+    end
+
     // Address decode for winning hart
-    wire [63:0] win_addr = mmio_req_addr_i[win_hart];
-    wire mmio_tgt_t win_tgt = ((win_addr >= CLINT_BASE_ADDR) && (win_addr < CLINT_END_ADDR)) ? TGT_CLINT :
-                              ((win_addr >= PLIC_BASE_ADDR)  && (win_addr < PLIC_END_ADDR))  ? TGT_PLIC  :
-                              ((win_addr >= UART_BASE_ADDR)  && (win_addr < UART_END_ADDR))  ? TGT_UART  :
-                                                                                               TGT_UNMAPPED;
+    wire mmio_tgt_t win_tgt = ((win_addr >= CLINT_BASE_ADDR)  && (win_addr < CLINT_END_ADDR))  ? TGT_CLINT  :
+                              ((win_addr >= PLIC_BASE_ADDR)   && (win_addr < PLIC_END_ADDR))   ? TGT_PLIC   :
+                              ((win_addr >= UART_BASE_ADDR)   && (win_addr < UART_END_ADDR))   ? TGT_UART   :
+                              ((win_addr >= VIRTIO_BASE_ADDR) && (win_addr < VIRTIO_END_ADDR)) ? TGT_VIRTIO :
+                                                                                                 TGT_UNMAPPED;
 
     // Registered slave request outputs
     assign clint_req_valid_o = slave_req_valid_q && (tgt_q == TGT_CLINT);
@@ -168,27 +203,38 @@ module fursoy_s2_mmio_xbar #(
     assign uart_req_size_o   = slave_req_size_q;
     assign uart_req_wdata_o  = uart_wdata_32;
 
-    wire selected_slave_req_ready = (tgt_q == TGT_CLINT) ? clint_req_ready_i :
-                                    (tgt_q == TGT_PLIC)  ? plic_req_ready_i  :
-                                    (tgt_q == TGT_UART)  ? uart_req_ready_i  : 1'b1;
+    assign virtio_req_valid_o = slave_req_valid_q && (tgt_q == TGT_VIRTIO);
+    assign virtio_req_store_o = slave_req_store_q;
+    assign virtio_req_addr_o  = slave_req_addr_q;
+    assign virtio_req_size_o  = slave_req_size_q;
+    assign virtio_req_wdata_o = slave_req_wdata_q;
 
-    wire selected_slave_rsp_valid = (tgt_q == TGT_CLINT) ? clint_rsp_valid_i :
-                                    (tgt_q == TGT_PLIC)  ? plic_rsp_valid_i  :
-                                    (tgt_q == TGT_UART)  ? uart_rsp_valid_i  : 1'b1;
+    wire selected_slave_req_ready = (tgt_q == TGT_CLINT)  ? clint_req_ready_i  :
+                                    (tgt_q == TGT_PLIC)   ? plic_req_ready_i   :
+                                    (tgt_q == TGT_UART)   ? uart_req_ready_i   :
+                                    (tgt_q == TGT_VIRTIO) ? virtio_req_ready_i : 1'b1;
+
+    wire selected_slave_rsp_valid = (tgt_q == TGT_CLINT)  ? clint_rsp_valid_i  :
+                                    (tgt_q == TGT_PLIC)   ? plic_rsp_valid_i   :
+                                    (tgt_q == TGT_UART)   ? uart_rsp_valid_i   :
+                                    (tgt_q == TGT_VIRTIO) ? virtio_rsp_valid_i : 1'b1;
 
     wire [63:0] selected_slave_rsp_data =
-        (tgt_q == TGT_CLINT) ? clint_rsp_data_i :
-        (tgt_q == TGT_PLIC)  ? plic_rsp_data_i  :
-        (tgt_q == TGT_UART)  ? {uart_rsp_data_i[31:0], uart_rsp_data_i[31:0]} : 64'd0;
+        (tgt_q == TGT_CLINT)  ? clint_rsp_data_i  :
+        (tgt_q == TGT_PLIC)   ? plic_rsp_data_i   :
+        (tgt_q == TGT_UART)   ? {uart_rsp_data_i[31:0], uart_rsp_data_i[31:0]} :
+        (tgt_q == TGT_VIRTIO) ? virtio_rsp_data_i : 64'd0;
 
     wire selected_slave_rsp_error =
-        (tgt_q == TGT_CLINT) ? clint_rsp_error_i :
-        (tgt_q == TGT_PLIC)  ? plic_rsp_error_i  :
-        (tgt_q == TGT_UART)  ? uart_rsp_error_i  : 1'b1;
+        (tgt_q == TGT_CLINT)  ? clint_rsp_error_i  :
+        (tgt_q == TGT_PLIC)   ? plic_rsp_error_i   :
+        (tgt_q == TGT_UART)   ? uart_rsp_error_i   :
+        (tgt_q == TGT_VIRTIO) ? virtio_rsp_error_i : 1'b1;
 
-    assign clint_rsp_ready_o = (state_q == XBAR_WAIT_RSP) && (tgt_q == TGT_CLINT);
-    assign plic_rsp_ready_o  = (state_q == XBAR_WAIT_RSP) && (tgt_q == TGT_PLIC);
-    assign uart_rsp_ready_o  = (state_q == XBAR_WAIT_RSP) && (tgt_q == TGT_UART);
+    assign clint_rsp_ready_o  = (state_q == XBAR_WAIT_RSP) && (tgt_q == TGT_CLINT);
+    assign plic_rsp_ready_o   = (state_q == XBAR_WAIT_RSP) && (tgt_q == TGT_PLIC);
+    assign uart_rsp_ready_o   = (state_q == XBAR_WAIT_RSP) && (tgt_q == TGT_UART);
+    assign virtio_rsp_ready_o = (state_q == XBAR_WAIT_RSP) && (tgt_q == TGT_VIRTIO);
 
     // Registered response outputs back to harts
     assign mmio_rsp_valid_o = hart_rsp_valid_q;
@@ -221,10 +267,10 @@ module fursoy_s2_mmio_xbar #(
                         rr_ptr_q          <= HART_W'((int'(win_hart) + 1) % int'(NUM_HARTS));
                         tgt_q             <= win_tgt;
                         slave_req_valid_q <= (win_tgt != TGT_UNMAPPED);
-                        slave_req_store_q <= mmio_req_is_store_i[win_hart];
-                        slave_req_addr_q  <= mmio_req_addr_i[win_hart];
-                        slave_req_size_q  <= mmio_req_size_i[win_hart];
-                        slave_req_wdata_q <= mmio_req_wdata_i[win_hart];
+                        slave_req_store_q <= win_store;
+                        slave_req_addr_q  <= win_addr;
+                        slave_req_size_q  <= win_size;
+                        slave_req_wdata_q <= win_wdata;
                         if (win_tgt == TGT_UNMAPPED) begin
                             hart_rsp_valid_q[win_hart] <= 1'b1;
                             hart_rsp_rdata_q           <= 64'd0;

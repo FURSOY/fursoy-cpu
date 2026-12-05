@@ -171,9 +171,9 @@ class S2SwmrScoreboard {
 
     // Static bit-layout helpers for dir_mshr_entry_t parameterized by NH
     constexpr int hw = (NH > 2) ? 2 : ((NH == 2) ? 1 : 1);
-    constexpr int mshr_w = 1147 + 2 * hw + 3 * NH;
+    constexpr int mshr_w = 1148 + 2 * hw + 3 * NH;
     constexpr int valid_bit = mshr_w - 1;
-    constexpr int line_lsb = mshr_w - (1 + 3 + 2 + hw + 2 + 2 + 1 + 50);
+    constexpr int line_lsb = mshr_w - (1 + 3 + 3 + hw + 2 + 2 + 1 + 50);
     constexpr int vic_act_bit = line_lsb - (3 + 1 + 1 + 512 + 1 + 2 + NH + hw + 1);
     constexpr int vic_addr_lsb = vic_act_bit - 1 - 50;
 

@@ -18,6 +18,7 @@
 `include "fursoy_s2_clint.sv"
 `include "fursoy_s2_plic.sv"
 `include "fursoy_s0_uart.sv"
+`include "fursoy_s3_virtio_blk.sv"
 `include "fursoy_s2_mmio_xbar.sv"
 `include "fursoy_s2_coherence_mgr.sv"
 
@@ -31,6 +32,7 @@ module fursoy_s2_soc
     parameter logic [63:0] CLINT_BASE_ADDR  = 64'h0000_0000_0200_0000,
     parameter logic [63:0] PLIC_BASE_ADDR   = 64'h0000_0000_0C00_0000,
     parameter logic [63:0] UART_BASE_ADDR   = 64'h0000_0000_1000_0000,
+    parameter logic [63:0] VIRTIO_BASE_ADDR = 64'h0000_0000_1000_1000,
     localparam int unsigned HART_W          = (NUM_HARTS > 1) ? $clog2(NUM_HARTS) : 1
 ) (
     input  logic                  clk_i,
@@ -64,6 +66,19 @@ module fursoy_s2_soc
     input  logic                  dram_wr_rsp_valid_i,
     input  logic [HART_W-1:0]     dram_wr_rsp_hart_i,
 
+    // VirtIO-blk Host Backing-Store Sector Interface (64B beats, 8 beats = 512B sector)
+    input  logic [63:0]           blk_capacity_sectors_i,
+    output logic                  blk_req_valid_o,
+    output logic                  blk_req_write_o,
+    output logic                  blk_req_flush_o,
+    output logic [63:0]           blk_req_sector_o,
+    output logic [2:0]            blk_req_beat_o,
+    output logic [511:0]          blk_req_wdata_o,
+    input  logic                  blk_req_ready_i,
+    input  logic                  blk_rsp_valid_i,
+    input  logic [511:0]          blk_rsp_rdata_i,
+    input  logic                  blk_rsp_error_i,
+
     // Per-Hart Architectural & Interrupt Observability
     output logic [1:0]            retire_valid_o     [NUM_HARTS],
     output logic [63:0]           retire_pc_o        [NUM_HARTS][1:0],
@@ -85,7 +100,8 @@ module fursoy_s2_soc
     output logic [NUM_HARTS-1:0]  diag_irq_software_o,
     output logic [NUM_HARTS-1:0]  diag_irq_external_o,
     output logic [NUM_HARTS-1:0]  diag_irq_seip_o,
-    output logic                  diag_uart_irq_o
+    output logic                  diag_uart_irq_o,
+    output logic                  diag_virtio_irq_o
 );
 
     localparam logic [63:0] DRAM_END_ADDR = DRAM_BASE_ADDR + DRAM_SIZE;
@@ -168,6 +184,7 @@ module fursoy_s2_soc
     logic [NUM_HARTS-1:0] plic_irq_meip;
     logic [NUM_HARTS-1:0] plic_irq_seip;
     logic                 uart_irq;
+    logic                 virtio_irq;
 
     logic [NUM_HARTS-1:0] core_irq_external;
     assign core_irq_external = plic_irq_meip | irq_external_i;
@@ -177,6 +194,7 @@ module fursoy_s2_soc
     assign diag_irq_external_o = core_irq_external;
     assign diag_irq_seip_o     = plic_irq_seip;
     assign diag_uart_irq_o     = uart_irq;
+    assign diag_virtio_irq_o   = virtio_irq;
 
     // Xbar <-> Slave wires
     logic        clint_req_valid, clint_req_ready, clint_req_store;
@@ -203,11 +221,31 @@ module fursoy_s2_soc
     logic        uart_access_error;
     /* verilator lint_on UNUSEDSIGNAL */
 
+    logic        virtio_req_valid, virtio_req_ready, virtio_req_store;
+    logic [63:0] virtio_req_addr, virtio_req_wdata, virtio_rsp_data;
+    logic [2:0]  virtio_req_size;
+    logic        virtio_rsp_valid, virtio_rsp_ready, virtio_rsp_error;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        virtio_access_error;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // VirtIO-blk <-> Coherence Manager DMA channel
+    logic         virtio_dma_req_valid;
+    logic         virtio_dma_req_write;
+    logic [49:0]  virtio_dma_req_addr;
+    logic [511:0] virtio_dma_req_wdata;
+    logic [63:0]  virtio_dma_req_wstrb;
+    logic         virtio_dma_req_ready;
+    logic         virtio_dma_rsp_valid;
+    logic [511:0] virtio_dma_rsp_rdata;
+    logic         virtio_dma_rsp_error;
+
     fursoy_s2_mmio_xbar #(
-        .NUM_HARTS       (NUM_HARTS),
-        .CLINT_BASE_ADDR (CLINT_BASE_ADDR),
-        .PLIC_BASE_ADDR  (PLIC_BASE_ADDR),
-        .UART_BASE_ADDR  (UART_BASE_ADDR)
+        .NUM_HARTS        (NUM_HARTS),
+        .CLINT_BASE_ADDR  (CLINT_BASE_ADDR),
+        .PLIC_BASE_ADDR   (PLIC_BASE_ADDR),
+        .UART_BASE_ADDR   (UART_BASE_ADDR),
+        .VIRTIO_BASE_ADDR (VIRTIO_BASE_ADDR)
     ) u_mmio_xbar (
         .clk_i              (clk_i),
         .rst_i              (rst_i),
@@ -254,7 +292,18 @@ module fursoy_s2_soc
         .uart_rsp_valid_i   (uart_rsp_valid),
         .uart_rsp_ready_o   (uart_rsp_ready),
         .uart_rsp_data_i    (uart_rsp_data),
-        .uart_rsp_error_i   (uart_rsp_error)
+        .uart_rsp_error_i   (uart_rsp_error),
+
+        .virtio_req_valid_o (virtio_req_valid),
+        .virtio_req_ready_i (virtio_req_ready),
+        .virtio_req_store_o (virtio_req_store),
+        .virtio_req_addr_o  (virtio_req_addr),
+        .virtio_req_size_o  (virtio_req_size),
+        .virtio_req_wdata_o (virtio_req_wdata),
+        .virtio_rsp_valid_i (virtio_rsp_valid),
+        .virtio_rsp_ready_o (virtio_rsp_ready),
+        .virtio_rsp_data_i  (virtio_rsp_data),
+        .virtio_rsp_error_i (virtio_rsp_error)
     );
 
     fursoy_s2_clint #(
@@ -282,7 +331,7 @@ module fursoy_s2_soc
     /* verilator lint_off UNUSEDSIGNAL */
     wire _unused_irq_sources = &{1'b0, irq_sources_i[1:0]};
     /* verilator lint_on UNUSEDSIGNAL */
-    wire [31:0] plic_irq_sources = {irq_sources_i[31:2], uart_irq, 1'b0};
+    wire [31:0] plic_irq_sources = {irq_sources_i[31:3], (irq_sources_i[2] | virtio_irq), uart_irq, 1'b0};
 
     fursoy_s2_plic #(
         .BASE_ADDR (PLIC_BASE_ADDR),
@@ -323,6 +372,47 @@ module fursoy_s2_soc
         .tx_valid_o       (uart_tx_valid_o),
         .tx_data_o        (uart_tx_data_o),
         .irq_o            (uart_irq)
+    );
+
+    fursoy_s3_virtio_blk #(
+        .BASE_ADDR      (VIRTIO_BASE_ADDR),
+        .DRAM_BASE_ADDR (DRAM_BASE_ADDR),
+        .DRAM_SIZE      (DRAM_SIZE)
+    ) u_virtio_blk (
+        .clk_i                  (clk_i),
+        .rst_i                  (rst_i),
+        .req_valid_i            (virtio_req_valid),
+        .req_ready_o            (virtio_req_ready),
+        .req_store_i            (virtio_req_store),
+        .req_addr_i             (virtio_req_addr),
+        .req_size_i             (virtio_req_size),
+        .req_store_data_i       (virtio_req_wdata),
+        .rsp_valid_o            (virtio_rsp_valid),
+        .rsp_ready_i            (virtio_rsp_ready),
+        .rsp_data_o             (virtio_rsp_data),
+        .rsp_error_o            (virtio_rsp_error),
+        .access_error_o         (virtio_access_error),
+        .irq_o                  (virtio_irq),
+        .dma_req_valid_o        (virtio_dma_req_valid),
+        .dma_req_write_o        (virtio_dma_req_write),
+        .dma_req_addr_o         (virtio_dma_req_addr),
+        .dma_req_wdata_o        (virtio_dma_req_wdata),
+        .dma_req_wstrb_o        (virtio_dma_req_wstrb),
+        .dma_req_ready_i        (virtio_dma_req_ready),
+        .dma_rsp_valid_i        (virtio_dma_rsp_valid),
+        .dma_rsp_rdata_i        (virtio_dma_rsp_rdata),
+        .dma_rsp_error_i        (virtio_dma_rsp_error),
+        .blk_capacity_sectors_i (blk_capacity_sectors_i),
+        .blk_req_valid_o        (blk_req_valid_o),
+        .blk_req_write_o        (blk_req_write_o),
+        .blk_req_flush_o        (blk_req_flush_o),
+        .blk_req_sector_o       (blk_req_sector_o),
+        .blk_req_beat_o         (blk_req_beat_o),
+        .blk_req_wdata_o        (blk_req_wdata_o),
+        .blk_req_ready_i        (blk_req_ready_i),
+        .blk_rsp_valid_i        (blk_rsp_valid_i),
+        .blk_rsp_rdata_i        (blk_rsp_rdata_i),
+        .blk_rsp_error_i        (blk_rsp_error_i)
     );
 
     // =========================================================================
@@ -426,7 +516,9 @@ module fursoy_s2_soc
             .NUM_HARTS      (NUM_HARTS),
             .L2_SETS        (512),
             .L2_WAYS        (8),
-            .DIR_MSHR_DEPTH (8)
+            .DIR_MSHR_DEPTH (8),
+            .DRAM_BASE_ADDR (DRAM_BASE_ADDR),
+            .DRAM_SIZE      (DRAM_SIZE)
         ) u_coherence_mgr (
             .clk_i                 (clk_i),
             .rst_i                 (rst_i),
@@ -478,6 +570,16 @@ module fursoy_s2_soc
             .ptw_rd_rsp_data_o     (ptw_coh_rsp_data),
             .ptw_rd_rsp_error_o    (ptw_coh_rsp_error),
 
+            .dma_req_valid_i       (virtio_dma_req_valid),
+            .dma_req_write_i       (virtio_dma_req_write),
+            .dma_req_addr_i        (virtio_dma_req_addr),
+            .dma_req_wdata_i       (virtio_dma_req_wdata),
+            .dma_req_wstrb_i       (virtio_dma_req_wstrb),
+            .dma_req_ready_o       (virtio_dma_req_ready),
+            .dma_rsp_valid_o       (virtio_dma_rsp_valid),
+            .dma_rsp_rdata_o       (virtio_dma_rsp_rdata),
+            .dma_rsp_error_o       (virtio_dma_rsp_error),
+
             .dram_req_valid_o      (dram_req_valid_o),
             .dram_req_ready_i      (dram_req_ready_i),
             .dram_req_write_o      (dram_req_write_o),
@@ -513,6 +615,14 @@ module fursoy_s2_soc
         /* verilator lint_on UNUSEDSIGNAL */
         assign l1i_inval_line_valid = 1'b0;
         assign l1i_inval_line_addr  = 50'd0;
+        /* verilator lint_off UNUSEDSIGNAL */
+        wire _unused_nc_dma = &{1'b0, virtio_dma_req_valid, virtio_dma_req_write,
+                                virtio_dma_req_addr, virtio_dma_req_wdata, virtio_dma_req_wstrb};
+        /* verilator lint_on UNUSEDSIGNAL */
+        assign virtio_dma_req_ready = 1'b0;
+        assign virtio_dma_rsp_valid = 1'b0;
+        assign virtio_dma_rsp_rdata = 512'd0;
+        assign virtio_dma_rsp_error = 1'b1;
 
         for (genvar h = 0; h < NUM_HARTS; h++) begin : gen_mem_decode
             wire [63:0] l1i_byte_addr = {8'b0, l1i_bus_rd_req_addr[h], 6'b0};

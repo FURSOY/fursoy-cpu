@@ -1,0 +1,253 @@
+{
+  "milestone": "S3B-M3a",
+  "title": "Coherent VirtIO-blk MMIO v2 DMA + coherence_mgr Integration + SMP DMA Torture + Uncore 500 MHz OpenSTA",
+  "status": "PASS",
+  "generated_utc": "2026-12-05T23:37:36Z",
+  "git_baseline": "921f17b",
+  "git_head_pre_commit": "921f17b",
+  "core_rtl_zero_diff_vs_921f17b": true,
+  "core_only_rtl_sha256": "df511b8effd13bb8613e7180d382360c33c657f364e8b12197f1e4120ed2224f",
+  "core_rtl_file_count": 56,
+  "rtl_sha256": "e58086dc779b20f4d98e3acf9dc77a017ddc550aa4552fe1803a3270edd8efe0",
+  "single_sha_provenance_verified": true,
+  "platform_rtl_files": [
+    "rtl/platform/fursoy_s3_virtio_blk.sv",
+    "rtl/platform/fursoy_s2_coherence_mgr.sv",
+    "rtl/platform/fursoy_s2_mmio_xbar.sv",
+    "rtl/platform/fursoy_s2_soc.sv"
+  ],
+  "layer2_standalone_units": {
+    "fursoy_s3_virtio_blk": {
+      "status": "PASS",
+      "runtime_seconds": 0.02,
+      "summary": "[PASS] fursoy_s3_virtio_blk standalone TB: 0 mismatches | cycles=54037 | dma_rd=1104 | dma_wr=764 | flushes=1 | dma_oob=0"
+    },
+    "fursoy_s2_coherence_mgr_dma": {
+      "status": "PASS",
+      "runtime_seconds": 0.25,
+      "summary": "[PASS] fursoy_s2_coherence_mgr coherent DMA TB: Rules 1-4 + 5-seed torture (1250 ops, 0 mismatches, cycles=8350)"
+    }
+  },
+  "layer3_smp_coherent_dma_torture": {
+    "n2": {
+      "num_harts": 2,
+      "status": "PASS",
+      "cycles": 104799,
+      "runtime_seconds": 61.15,
+      "disk_t2_ok": true,
+      "blk_rd_beats": 160,
+      "blk_wr_beats": 144,
+      "blk_flushes": 1,
+      "virtio_irqs": 40,
+      "swmr_violations": 0,
+      "meta_violations": 0,
+      "inclusion_violations": 0,
+      "data_violations": 0
+    },
+    "n4": {
+      "num_harts": 4,
+      "status": "PASS",
+      "cycles": 123525,
+      "runtime_seconds": 151.37,
+      "disk_t2_ok": true,
+      "blk_rd_beats": 160,
+      "blk_wr_beats": 144,
+      "blk_flushes": 1,
+      "virtio_irqs": 40,
+      "swmr_violations": 0,
+      "meta_violations": 0,
+      "inclusion_violations": 0,
+      "data_violations": 0
+    }
+  },
+  "layer4_uncore_and_smp_non_regression": {
+    "s2_m1": {
+      "status": "PASS",
+      "rtl_sha256": "e58086dc779b20f4d98e3acf9dc77a017ddc550aa4552fe1803a3270edd8efe0"
+    },
+    "s2_m2": {
+      "status": "PASS",
+      "rtl_sha256": "e58086dc779b20f4d98e3acf9dc77a017ddc550aa4552fe1803a3270edd8efe0"
+    },
+    "s2_m3": {
+      "status": "pass",
+      "rtl_sha256": "e58086dc779b20f4d98e3acf9dc77a017ddc550aa4552fe1803a3270edd8efe0"
+    },
+    "s2_m4_litmus_128_and_torture": {
+      "status": "PASS",
+      "rtl_sha256": "e58086dc779b20f4d98e3acf9dc77a017ddc550aa4552fe1803a3270edd8efe0",
+      "n2_litmus_128": {
+        "status": "pass",
+        "cycles": 417330,
+        "zero_forbidden": true,
+        "swmr_violations": 0,
+        "inclusion_violations": 0,
+        "data_coherence_violations": 0
+      },
+      "n2_torture": {
+        "status": "pass",
+        "cycles": 99547,
+        "total_commits": 164580,
+        "swmr_violations": 0,
+        "inclusion_violations": 0,
+        "data_coherence_violations": 0
+      },
+      "n4_litmus_128": {
+        "status": "pass",
+        "cycles": 476101,
+        "zero_forbidden": true,
+        "swmr_violations": 0,
+        "inclusion_violations": 0,
+        "data_coherence_violations": 0
+      },
+      "n4_torture": {
+        "status": "pass",
+        "cycles": 106441,
+        "total_commits": 338562,
+        "swmr_violations": 0,
+        "inclusion_violations": 0,
+        "data_coherence_violations": 0
+      }
+    },
+    "s2_mmio_irq_stress": {
+      "status": "pass",
+      "sb_ok": true,
+      "cycles": 88866,
+      "rtl_sha256": "e58086dc779b20f4d98e3acf9dc77a017ddc550aa4552fe1803a3270edd8efe0"
+    },
+    "s3b_m2b_smp_sstc_zicboz": {
+      "status": "pass",
+      "rtl_sha256": "e58086dc779b20f4d98e3acf9dc77a017ddc550aa4552fe1803a3270edd8efe0"
+    }
+  },
+  "layer5_uncore_500mhz_opensta": {
+    "constraints": {
+      "stdcell_library": "NangateOpenCellLibrary_typical.lib",
+      "sram_library": "tools/synth/lib/fursoy_s3_sram_sync.lib",
+      "sram_lib_sha256": "3fe1d8159d0cbb12396ee987470682f06725a805a67cf0fd93e8ad0d97aa9c5a",
+      "sram_tcq_ns": 1.0,
+      "sram_tsetup_ns": 0.2,
+      "sram_thold_ns": 0.05,
+      "target_period_ns": 2.0,
+      "target_freq_mhz": 500.0,
+      "clock_uncertainty_ns": 0.05,
+      "io_delay_ns": 0.2,
+      "false_paths": 0,
+      "multicycle_paths": 0
+    },
+    "summary": {
+      "all_blocks_met_500mhz": true,
+      "blocks_passed": 4,
+      "blocks_total": 4,
+      "coherence_mgr_inclusive_logic_kge": 689.52,
+      "coherence_mgr_gate_kge": 950.0,
+      "coherence_mgr_meets_area_gate": true,
+      "virtio_blk_logic_kge": 48.41,
+      "mmio_xbar_logic_kge": 4.78,
+      "plic_logic_kge": 23.36,
+      "max_peak_rss_mib": 1739.1,
+      "total_warning_1216": 0,
+      "total_warning_441": 0,
+      "unexpected_blackboxes_total": 0
+    },
+    "soc_total_500mhz_blocks": "45/45 (38 unchanged core leaf blocks + 7 platform/uncore blocks)",
+    "blocks": {
+      "fursoy_s3_virtio_blk": {
+        "mapping_mode": "abc_d800",
+        "cell_count": 24460,
+        "dff_count": 1947,
+        "logic_kge": 48.41,
+        "total_kge_incl_sram": 48.41,
+        "sram_cell_count": 0,
+        "wns_ns": 0.168,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": null,
+        "sram_capture_slack_ns": null,
+        "est_fmax_mhz": 545.9,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "yosys_mul_cells": 0,
+        "yosys_div_cells": 0,
+        "yosys_mod_cells": 0,
+        "yosys_memwr_cells": 0,
+        "unexpected_blackboxes": [],
+        "peak_rss_mib": 324.7,
+        "total_runtime_seconds": 42.56,
+        "gate_pass": true
+      },
+      "fursoy_s2_mmio_xbar": {
+        "mapping_mode": "abc_d800",
+        "cell_count": 2612,
+        "dff_count": 214,
+        "logic_kge": 4.78,
+        "total_kge_incl_sram": 4.78,
+        "sram_cell_count": 0,
+        "wns_ns": 0.66,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": null,
+        "sram_capture_slack_ns": null,
+        "est_fmax_mhz": 746.3,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "yosys_mul_cells": 0,
+        "yosys_div_cells": 0,
+        "yosys_mod_cells": 0,
+        "yosys_memwr_cells": 0,
+        "unexpected_blackboxes": [],
+        "peak_rss_mib": 49.9,
+        "total_runtime_seconds": 2.0,
+        "gate_pass": true
+      },
+      "fursoy_s2_plic": {
+        "mapping_mode": "abc_d800",
+        "cell_count": 11975,
+        "dff_count": 561,
+        "logic_kge": 23.36,
+        "total_kge_incl_sram": 23.36,
+        "sram_cell_count": 0,
+        "wns_ns": 0.517,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": null,
+        "sram_capture_slack_ns": null,
+        "est_fmax_mhz": 674.3,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "yosys_mul_cells": 0,
+        "yosys_div_cells": 0,
+        "yosys_mod_cells": 0,
+        "yosys_memwr_cells": 0,
+        "unexpected_blackboxes": [],
+        "peak_rss_mib": 217.8,
+        "total_runtime_seconds": 11.52,
+        "gate_pass": true
+      },
+      "fursoy_s2_coherence_mgr": {
+        "mapping_mode": "abc_d500",
+        "cell_count": 351618,
+        "dff_count": 20116,
+        "logic_kge": 689.52,
+        "total_kge_incl_sram": 1442.65,
+        "sram_cell_count": 19,
+        "wns_ns": 0.061,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": 0.228,
+        "sram_capture_slack_ns": 0.061,
+        "est_fmax_mhz": 515.7,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "yosys_mul_cells": 0,
+        "yosys_div_cells": 0,
+        "yosys_mod_cells": 0,
+        "yosys_memwr_cells": 0,
+        "unexpected_blackboxes": [],
+        "peak_rss_mib": 1739.1,
+        "total_runtime_seconds": 415.58,
+        "gate_pass": true
+      }
+    }
+  }
+}

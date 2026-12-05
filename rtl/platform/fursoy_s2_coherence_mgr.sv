@@ -26,6 +26,8 @@ module fursoy_s2_coherence_mgr
     parameter int unsigned L2_SETS        = 512,
     parameter int unsigned L2_WAYS        = 8,
     parameter int unsigned DIR_MSHR_DEPTH = 8,
+    parameter logic [63:0] DRAM_BASE_ADDR = 64'h0000_0000_8000_0000,
+    parameter logic [63:0] DRAM_SIZE      = 64'h0000_0000_1000_0000,
     localparam int unsigned SET_W         = $clog2(L2_SETS),
     localparam int unsigned TAG_W         = 50 - SET_W,
     localparam int unsigned WAY_W         = $clog2(L2_WAYS),
@@ -96,6 +98,18 @@ module fursoy_s2_coherence_mgr
     output logic [511:0]           ptw_rd_rsp_data_o     [NUM_HARTS],
     output logic [NUM_HARTS-1:0]   ptw_rd_rsp_error_o,
 
+    // Coherent DMA Channel (VirtIO-blk MMIO v2 Master, 1 in-flight serialized)
+    input  logic                   dma_req_valid_i,
+    input  logic                   dma_req_write_i,
+    input  logic [49:0]            dma_req_addr_i,
+    input  logic [511:0]           dma_req_wdata_i,
+    input  logic [63:0]            dma_req_wstrb_i,
+    output logic                   dma_req_ready_o,
+
+    output logic                   dma_rsp_valid_o,
+    output logic [511:0]           dma_rsp_rdata_o,
+    output logic                   dma_rsp_error_o,
+
     // External DRAM Backing Store Channel
     output logic                   dram_req_valid_o,
     input  logic                   dram_req_ready_i,
@@ -117,16 +131,20 @@ module fursoy_s2_coherence_mgr
     input  logic                   dram_wr_rsp_valid_i
 );
 
+    localparam logic [63:0] DRAM_END_ADDR = DRAM_BASE_ADDR + DRAM_SIZE;
+
     localparam logic [1:0] DIR_I = 2'd0;
     localparam logic [1:0] DIR_S = 2'd1;
     localparam logic [1:0] DIR_E = 2'd2;
     localparam logic [1:0] DIR_M = 2'd3;
 
-    typedef enum logic [1:0] {
-        SRC_L1D_RD = 2'd0,
-        SRC_L1D_WR = 2'd1,
-        SRC_L1I_RD = 2'd2,
-        SRC_PTW_RD = 2'd3
+    typedef enum logic [2:0] {
+        SRC_L1D_RD = 3'd0,
+        SRC_L1D_WR = 3'd1,
+        SRC_L1I_RD = 3'd2,
+        SRC_PTW_RD = 3'd3,
+        SRC_DMA_RD = 3'd4,
+        SRC_DMA_WR = 3'd5
     } req_src_t;
 
     typedef enum logic [2:0] {
@@ -233,7 +251,26 @@ module fursoy_s2_coherence_mgr
     // Stage C0 RR pointers
     logic [HART_W-1:0] c0_wr_rr_q;
     logic [HART_W-1:0] c0_rd_rr_q;
-    logic [1:0]        c0_rd_cls_rr_q; // 0=L1D, 1=L1I, 2=PTW
+    logic [1:0]        c0_rd_cls_rr_q; // 0=L1D, 1=L1I, 2=PTW, 3=DMA
+
+    // Serialized coherent DMA in-flight payload & Rule 4 out-of-DRAM error latch
+    logic              dma_busy_q;
+    logic              dma_err_rsp_q;
+    logic [511:0]      dma_wdata_q;
+    logic [63:0]       dma_wstrb_q;
+    logic              dma_full_line_q;
+
+    function automatic logic [511:0] merge_dma_line(
+        input logic [511:0] orig,
+        input logic [511:0] wdata,
+        input logic [63:0]  wstrb
+    );
+        logic [511:0] res;
+        for (int b = 0; b < 64; b++) begin
+            res[b*8 +: 8] = wstrb[b] ? wdata[b*8 +: 8] : orig[b*8 +: 8];
+        end
+        return res;
+    endfunction
 
     // Global DRAM single-write tracker (serializes L2 dirty victim writebacks)
     logic              dram_wr_busy_q;
@@ -433,27 +470,21 @@ module fursoy_s2_coherence_mgr
             return HART_W'(sum);
     endfunction
 
-    function automatic logic [1:0] wrap_cls3(
-        input logic [1:0] base,
-        input logic [1:0] inc
-    );
-        logic [2:0] sum3;
-        sum3 = {1'b0, base} + {1'b0, inc};
-        if (sum3 >= 3'd3)
-            return 2'(sum3 - 3'd3);
-        else
-            return 2'(sum3);
-    endfunction
+    // Rule 4: Out-of-DRAM DMA address rejection (clean error, zero L2/dir/DRAM mutation)
+    wire [63:0] dma_byte_addr = {8'd0, dma_req_addr_i, 6'd0};
+    wire        dma_in_dram   = (dma_byte_addr >= DRAM_BASE_ADDR) && (dma_byte_addr < DRAM_END_ADDR);
+    wire        dma_oob_fire  = dma_req_valid_i && !dma_in_dram && !dma_busy_q && !dma_err_rsp_q;
 
     always_comb begin
         logic [NUM_HARTS-1:0] wr_elig;
         logic [NUM_HARTS-1:0] l1d_rd_elig;
         logic [NUM_HARTS-1:0] l1i_rd_elig;
         logic [NUM_HARTS-1:0] ptw_rd_elig;
+        logic                 dma_elig;
         logic                 wr_win_valid;
         logic [HART_W-1:0]    wr_win_hart;
-        logic [2:0]           cls_win_valid;
-        logic [HART_W-1:0]    cls_win_hart [3];
+        logic [3:0]           cls_win_valid;
+        logic [HART_W-1:0]    cls_win_hart [4];
         logic                 rd_win_valid;
         logic [1:0]           rd_win_cls;
         logic [HART_W-1:0]    rd_win_hart;
@@ -469,8 +500,8 @@ module fursoy_s2_coherence_mgr
         c0_grant_wdata = 512'd0;
         wr_win_valid   = 1'b0;
         wr_win_hart    = '0;
-        cls_win_valid  = 3'b000;
-        for (int c = 0; c < 3; c++)
+        cls_win_valid  = 4'b0000;
+        for (int c = 0; c < 4; c++)
             cls_win_hart[c] = '0;
         rd_win_valid   = 1'b0;
         rd_win_cls     = 2'd0;
@@ -484,6 +515,7 @@ module fursoy_s2_coherence_mgr
             l1i_rd_elig[h] = l1i_rd_req_valid_i[h] && !addr_has_hazard(l1i_rd_req_addr_i[h]);
             ptw_rd_elig[h] = ptw_rd_req_valid_i[h] && !addr_has_hazard(ptw_rd_req_addr_i[h]);
         end
+        dma_elig = dma_req_valid_i && dma_in_dram && !dma_busy_q && !dma_err_rsp_q && !addr_has_hazard(dma_req_addr_i);
 
         for (int off = 0; off < NUM_HARTS; off++) begin
             cand_h = wrap_hart(c0_wr_rr_q, (HART_W+1)'(off));
@@ -505,9 +537,13 @@ module fursoy_s2_coherence_mgr
                 cls_win_hart[2]  = cand_h;
             end
         end
+        if (dma_elig) begin
+            cls_win_valid[3] = 1'b1;
+            cls_win_hart[3]  = '0;
+        end
 
-        for (int c_off = 0; c_off < 3; c_off++) begin
-            cand_cls = wrap_cls3(c0_rd_cls_rr_q, 2'(c_off));
+        for (int c_off = 0; c_off < 4; c_off++) begin
+            cand_cls = c0_rd_cls_rr_q + 2'(c_off);
             if (!rd_win_valid && cls_win_valid[cand_cls]) begin
                 rd_win_valid = 1'b1;
                 rd_win_cls   = cand_cls;
@@ -517,7 +553,7 @@ module fursoy_s2_coherence_mgr
 
         // Defer C0 admission only while a DIR_MSHR is committing DMSHR_GRANT
         if (!any_dmshr_grant) begin
-            // Strict VC0_WR (PutM) priority over VC0_RD
+            // Strict VC0_WR (PutM) priority over VC0_RD / DMA
             if (wr_win_valid) begin
                 c0_grant_valid = 1'b1;
                 c0_grant_src   = SRC_L1D_WR;
@@ -531,7 +567,7 @@ module fursoy_s2_coherence_mgr
                     end
                 end
             end else if (c0_rd_mshr_avail && rd_win_valid) begin
-                // VC0_RD requires enough free DIR_MSHR slots covering C1/C2 in-flight reads
+                // VC0_RD / DMA requires enough free DIR_MSHR slots covering C1/C2 in-flight requests
                 c0_grant_valid = 1'b1;
                 c0_grant_hart  = rd_win_hart;
                 if (rd_win_cls == 2'd0) begin
@@ -552,7 +588,7 @@ module fursoy_s2_coherence_mgr
                             c0_grant_addr = l1i_rd_req_addr_i[h];
                         end
                     end
-                end else begin
+                end else if (rd_win_cls == 2'd2) begin
                     c0_grant_src  = SRC_PTW_RD;
                     c0_grant_tag  = 2'd0;
                     c0_grant_op   = COH_GETS_NC;
@@ -561,6 +597,12 @@ module fursoy_s2_coherence_mgr
                             c0_grant_addr = ptw_rd_req_addr_i[h];
                         end
                     end
+                end else begin
+                    c0_grant_src  = dma_req_write_i ? SRC_DMA_WR : SRC_DMA_RD;
+                    c0_grant_hart = '0;
+                    c0_grant_tag  = 2'd0;
+                    c0_grant_op   = dma_req_write_i ? COH_GETM : COH_GETS_NC;
+                    c0_grant_addr = dma_req_addr_i;
                 end
             end
         end
@@ -571,6 +613,8 @@ module fursoy_s2_coherence_mgr
             l1i_rd_req_ready_o[h] = c0_grant_valid && (c0_grant_src == SRC_L1I_RD) && (c0_grant_hart == HART_W'(h));
             ptw_rd_req_ready_o[h] = c0_grant_valid && (c0_grant_src == SRC_PTW_RD) && (c0_grant_hart == HART_W'(h));
         end
+        dma_req_ready_o = dma_oob_fire ||
+                          (c0_grant_valid && ((c0_grant_src == SRC_DMA_RD) || (c0_grant_src == SRC_DMA_WR)));
     end
 
     // =========================================================================
@@ -632,16 +676,17 @@ module fursoy_s2_coherence_mgr
 
     always_comb begin
         logic [NUM_HARTS-1:0] hart_bit;
-        logic                 c1_is_wr, c1_is_nc, c1_is_gets, c1_is_getm_upg;
+        logic                 c1_is_wr, c1_is_dma_wr, c1_is_nc, c1_is_gets, c1_is_getm_upg;
         c1_hit_dec_t [L2_WAYS-1:0] way_dec_masked;
         c1_hit_dec_t               hit_dec;
 
         // Pre-decoded pure-flop C1 controls (ready at t ~ 0.1 ns)
         hart_bit       = (NUM_HARTS'(1) << c1_hart_q);
         c1_is_wr       = (c1_src_q == SRC_L1D_WR);
-        c1_is_nc       = !c1_is_wr && (c1_op_q == COH_GETS_NC);
-        c1_is_gets     = !c1_is_wr && (c1_op_q == COH_GETS);
-        c1_is_getm_upg = !c1_is_wr && !c1_is_nc && !c1_is_gets;
+        c1_is_dma_wr   = (c1_src_q == SRC_DMA_WR);
+        c1_is_nc       = !c1_is_wr && !c1_is_dma_wr && (c1_op_q == COH_GETS_NC);
+        c1_is_gets     = !c1_is_wr && !c1_is_dma_wr && (c1_op_q == COH_GETS);
+        c1_is_getm_upg = !c1_is_wr && !c1_is_dma_wr && !c1_is_nc && !c1_is_gets;
 
         // Pre-decode C1 hit actions per way IN PARALLEL with L2 41-bit tag compare
         // (u_meta_sram arrives at t=1.000ns, so way_dec finishes ~0.15ns BEFORE l2_lu_hit_oh!)
@@ -654,7 +699,7 @@ module fursoy_s2_coherence_mgr
             logic                 w_owner_eq_c1, w_owner_is_self, w_no_other_sharers;
             logic [NUM_HARTS-1:0] w_owner_bit;
             logic                 w_dir_i, w_dir_s, w_dir_me;
-            logic                 w_need_data, w_wr_hit_upd;
+            logic                 w_need_data, w_wr_hit_upd, w_dma_wr_fast;
             logic                 w_nc_fast, w_gets_fast_e, w_gets_fast_s, w_gets_fast, w_getm_fast;
             c1_hit_dec_t          wd;
 
@@ -674,39 +719,50 @@ module fursoy_s2_coherence_mgr
 
             w_need_data        = (c1_op_q == COH_GETM) || !w_sharers[c1_hart_q];
             w_wr_hit_upd       = c1_is_wr && w_dir_me && w_owner_is_self;
+            w_dma_wr_fast      = c1_is_dma_wr && (w_dir_i || (w_sharers == '0));
             w_nc_fast          = c1_is_nc && (w_dir_i || w_dir_s);
             w_gets_fast_e      = c1_is_gets && (w_dir_i || (w_dir_me && w_owner_eq_c1));
             w_gets_fast_s      = c1_is_gets && w_dir_s;
             w_gets_fast        = w_gets_fast_e || w_gets_fast_s;
             w_getm_fast        = c1_is_getm_upg && (w_dir_i || (w_dir_s && w_no_other_sharers) || (w_dir_me && w_owner_eq_c1));
 
-            wd.fast_done            = c1_is_wr || w_nc_fast || w_gets_fast || w_getm_fast;
+            wd.fast_done            = c1_is_wr || w_nc_fast || w_gets_fast || w_getm_fast || w_dma_wr_fast;
             wd.fast_put_ack         = c1_is_wr;
-            wd.fast_grant_rd        = w_nc_fast || w_gets_fast || w_getm_fast;
+            wd.fast_grant_rd        = w_nc_fast || w_gets_fast || w_getm_fast || w_dma_wr_fast;
             wd.fast_grant_state     = w_getm_fast ? MESI_M : (w_gets_fast_e ? MESI_E : MESI_S);
             wd.fast_grant_has_data  = w_getm_fast ? w_need_data : 1'b1;
-            wd.fast_l1i_inval       = w_wr_hit_upd || w_getm_fast;
+            wd.fast_l1i_inval       = w_wr_hit_upd || w_getm_fast || w_dma_wr_fast;
 
             wd.alloc_mshr           = !c1_is_wr && !wd.fast_done;
             wd.alloc_state          = wd.alloc_mshr ? DMSHR_LINE_SNOOP : DMSHR_IDLE;
             wd.eff_op               = c1_is_getm_upg ? (w_need_data ? COH_GETM : COH_UPGRADE) : c1_op_q;
             wd.alloc_grant_has_data = (c1_is_getm_upg && w_dir_s) ? w_need_data : 1'b1;
-            wd.alloc_snoop_op       = wd.alloc_mshr ? (c1_is_getm_upg ? (w_dir_s ? SNOOP_INV : SNOOP_GETM) : SNOOP_GETS) : SNOOP_INV;
-            wd.alloc_snoop_mask     = wd.alloc_mshr ? ((c1_is_getm_upg && w_dir_s) ? w_sv_others : w_owner_bit) : '0;
+            // Rule 2: partial DMA write hitting DIR_M/E MUST issue SNOOP_GETM (never SNOOP_INV);
+            // SNOOP_INV permitted only for DIR_S or full-line (all-1 wstrb) DMA overwrite.
+            wd.alloc_snoop_op       = wd.alloc_mshr ? (
+                                          c1_is_dma_wr   ? ((w_dir_s || dma_full_line_q) ? SNOOP_INV : SNOOP_GETM) :
+                                          c1_is_getm_upg ? (w_dir_s ? SNOOP_INV : SNOOP_GETM) :
+                                                           SNOOP_GETS
+                                      ) : SNOOP_INV;
+            wd.alloc_snoop_mask     = wd.alloc_mshr ? (
+                                          c1_is_dma_wr               ? (w_dir_s ? w_sharers : w_owner_bit) :
+                                          (c1_is_getm_upg && w_dir_s) ? w_sv_others :
+                                                                        w_owner_bit
+                                      ) : '0;
 
-            wd.upd0_en        = w_wr_hit_upd || w_nc_fast || w_gets_fast || w_getm_fast;
-            wd.upd0_data_en   = w_wr_hit_upd;
-            wd.upd0_dirty     = w_wr_hit_upd ? 1'b1 : w_dirty;
+            wd.upd0_en        = w_wr_hit_upd || w_nc_fast || w_gets_fast || w_getm_fast || w_dma_wr_fast;
+            wd.upd0_data_en   = w_wr_hit_upd || w_dma_wr_fast;
+            wd.upd0_dirty     = (w_wr_hit_upd || w_dma_wr_fast) ? 1'b1 : w_dirty;
             wd.upd0_plru_en   = wd.upd0_en;
-            wd.upd0_dir_state = w_wr_hit_upd  ? DIR_I :
-                                w_getm_fast   ? DIR_M :
-                                w_gets_fast_e ? DIR_E :
-                                w_gets_fast_s ? DIR_S : w_dir;
-            wd.upd0_sharers   = w_wr_hit_upd  ? '0 :
-                                (w_getm_fast || w_gets_fast_e) ? hart_bit :
-                                w_gets_fast_s ? (w_sharers | hart_bit) : w_sharers;
-            wd.upd0_owner     = w_wr_hit_upd  ? '0 :
-                                (w_getm_fast || w_gets_fast_e) ? c1_hart_q : w_owner;
+            wd.upd0_dir_state = (w_wr_hit_upd || w_dma_wr_fast) ? DIR_I :
+                                w_getm_fast                     ? DIR_M :
+                                w_gets_fast_e                   ? DIR_E :
+                                w_gets_fast_s                   ? DIR_S : w_dir;
+            wd.upd0_sharers   = (w_wr_hit_upd || w_dma_wr_fast) ? '0 :
+                                (w_getm_fast || w_gets_fast_e)  ? hart_bit :
+                                w_gets_fast_s                   ? (w_sharers | hart_bit) : w_sharers;
+            wd.upd0_owner     = (w_wr_hit_upd || w_dma_wr_fast) ? '0 :
+                                (w_getm_fast || w_gets_fast_e)  ? c1_hart_q : w_owner;
 
             way_dec_masked[w] = l2_lu_hit_oh[w] ? wd : '0;
         end
@@ -805,7 +861,8 @@ module fursoy_s2_coherence_mgr
     assign l2_upd0_tag_en    = 1'b0;
     assign l2_upd0_tag       = c2_addr_q[49:SET_W];
     assign l2_upd0_data_en   = c2_upd0_data_en_q;
-    assign l2_upd0_data      = c2_wdata_q;
+    assign l2_upd0_data      = (c2_src_q == SRC_DMA_WR) ?
+                               merge_dma_line(c2_hit_data_q, dma_wdata_q, dma_wstrb_q) : c2_wdata_q;
     assign l2_upd0_dirty     = c2_upd0_dirty_q;
     assign l2_upd0_dir_state = c2_upd0_dir_state_q;
     assign l2_upd0_sharers   = c2_upd0_sharers_q;
@@ -850,7 +907,14 @@ module fursoy_s2_coherence_mgr
 
         if (grant_mshr_found) begin
             l2_upd1_en = 1'b1;
-            if (dir_mshr_q[grant_mshr_idx].req_op == COH_GETS_NC) begin
+            if (dir_mshr_q[grant_mshr_idx].req_src == SRC_DMA_WR) begin
+                // Rules 1 & 2: Merge DMA write bytes into authoritative L2/snooped/DRAM line
+                l2_upd1_data      = merge_dma_line(dir_mshr_q[grant_mshr_idx].line_data, dma_wdata_q, dma_wstrb_q);
+                l2_upd1_dirty     = !dir_mshr_q[grant_mshr_idx].rd_error;
+                l2_upd1_dir_state = DIR_I;
+                l2_upd1_sharers   = '0;
+                l2_upd1_owner     = '0;
+            end else if (dir_mshr_q[grant_mshr_idx].req_op == COH_GETS_NC) begin
                 l2_upd1_dir_state = (dir_mshr_q[grant_mshr_idx].cur_sharers != '0) ? DIR_S : DIR_I;
                 l2_upd1_owner     = '0;
             end else if (dir_mshr_q[grant_mshr_idx].req_op == COH_GETS) begin
@@ -901,6 +965,10 @@ module fursoy_s2_coherence_mgr
         l1i_inval_valid_o = 1'b0;
         l1i_inval_addr_o  = 50'd0;
 
+        dma_rsp_valid_o   = dma_err_rsp_q;
+        dma_rsp_rdata_o   = 512'd0;
+        dma_rsp_error_o   = dma_err_rsp_q;
+
         if (c2_valid_q && c2_fast_put_ack_q) begin
             for (int h = 0; h < NUM_HARTS; h++) begin
                 if (c2_hart_q == HART_W'(h)) begin
@@ -937,7 +1005,16 @@ module fursoy_s2_coherence_mgr
                     endcase
                 end
             end
-            if ((c2_src_q == SRC_L1D_RD) && c2_fast_l1i_inval_q) begin
+            if (c2_src_q == SRC_DMA_RD) begin
+                dma_rsp_valid_o = 1'b1;
+                dma_rsp_rdata_o = c2_hit_data_q;
+                dma_rsp_error_o = 1'b0;
+            end else if (c2_src_q == SRC_DMA_WR) begin
+                dma_rsp_valid_o = 1'b1;
+                dma_rsp_rdata_o = 512'd0;
+                dma_rsp_error_o = 1'b0;
+            end
+            if (((c2_src_q == SRC_L1D_RD) || (c2_src_q == SRC_DMA_WR)) && c2_fast_l1i_inval_q) begin
                 l1i_inval_valid_o = 1'b1;
                 l1i_inval_addr_o  = c2_addr_q;
             end
@@ -967,9 +1044,20 @@ module fursoy_s2_coherence_mgr
                     endcase
                 end
             end
-            if ((dir_mshr_q[grant_mshr_idx].req_src == SRC_L1D_RD) &&
-                ((dir_mshr_q[grant_mshr_idx].req_op == COH_GETM) ||
-                 (dir_mshr_q[grant_mshr_idx].req_op == COH_UPGRADE))) begin
+            if (dir_mshr_q[grant_mshr_idx].req_src == SRC_DMA_RD) begin
+                dma_rsp_valid_o = 1'b1;
+                dma_rsp_rdata_o = dir_mshr_q[grant_mshr_idx].line_data;
+                dma_rsp_error_o = dir_mshr_q[grant_mshr_idx].rd_error;
+            end else if (dir_mshr_q[grant_mshr_idx].req_src == SRC_DMA_WR) begin
+                dma_rsp_valid_o = 1'b1;
+                dma_rsp_rdata_o = 512'd0;
+                dma_rsp_error_o = dir_mshr_q[grant_mshr_idx].rd_error;
+            end
+            if (((dir_mshr_q[grant_mshr_idx].req_src == SRC_L1D_RD) &&
+                 ((dir_mshr_q[grant_mshr_idx].req_op == COH_GETM) ||
+                  (dir_mshr_q[grant_mshr_idx].req_op == COH_UPGRADE))) ||
+                ((dir_mshr_q[grant_mshr_idx].req_src == SRC_DMA_WR) &&
+                 !dir_mshr_q[grant_mshr_idx].rd_error)) begin
                 l1i_inval_valid_o = 1'b1;
                 l1i_inval_addr_o  = dir_mshr_q[grant_mshr_idx].line_addr;
             end
@@ -1239,9 +1327,20 @@ module fursoy_s2_coherence_mgr
             c0_wr_rr_q                <= '0;
             c0_rd_rr_q                <= '0;
             c0_rd_cls_rr_q            <= 2'd0;
+            dma_busy_q                <= 1'b0;
+            dma_err_rsp_q             <= 1'b0;
+            dma_wdata_q               <= 512'd0;
+            dma_wstrb_q               <= 64'd0;
+            dma_full_line_q           <= 1'b0;
             dram_wr_busy_q            <= 1'b0;
             dram_wr_addr_q            <= 50'd0;
         end else begin
+            // 0. Coherent DMA in-flight tracking & Rule 4 out-of-DRAM error pulse
+            dma_err_rsp_q <= dma_oob_fire;
+            if (dma_rsp_valid_o && !dma_err_rsp_q) begin
+                dma_busy_q <= 1'b0;
+            end
+
             // 1. DRAM Writeback Busy Flag
             if (dram_req_valid_o && dram_req_ready_i && dram_req_write_o) begin
                 if (!dram_wr_rsp_valid_i) begin
@@ -1311,8 +1410,17 @@ module fursoy_s2_coherence_mgr
                 if (c0_grant_src == SRC_L1D_WR) begin
                     c0_wr_rr_q <= wrap_hart(c0_grant_hart, (HART_W+1)'(1));
                 end else begin
-                    c0_rd_rr_q     <= wrap_hart(c0_grant_hart, (HART_W+1)'(1));
-                    c0_rd_cls_rr_q <= (c0_rd_cls_rr_q == 2'd2) ? 2'd0 : (c0_rd_cls_rr_q + 2'd1);
+                    if ((c0_grant_src == SRC_DMA_RD) || (c0_grant_src == SRC_DMA_WR)) begin
+                        dma_busy_q <= 1'b1;
+                        if (c0_grant_src == SRC_DMA_WR) begin
+                            dma_wdata_q     <= dma_req_wdata_i;
+                            dma_wstrb_q     <= dma_req_wstrb_i;
+                            dma_full_line_q <= &dma_req_wstrb_i;
+                        end
+                    end else begin
+                        c0_rd_rr_q <= wrap_hart(c0_grant_hart, (HART_W+1)'(1));
+                    end
+                    c0_rd_cls_rr_q <= c0_rd_cls_rr_q + 2'd1;
                 end
             end else begin
                 c1_valid_q <= 1'b0;
@@ -1341,6 +1449,9 @@ module fursoy_s2_coherence_mgr
             if (c1_valid_q && (!dbg_c1_launched_q || (c1_addr_q[SET_W-1:0] != dbg_c1_launched_set_q))) begin
                 $fatal(1, "fursoy_s2_coherence_mgr: C1 set %0d misaligned with C0 sync-SRAM read launch (valid=%0b set=%0d)",
                        c1_addr_q[SET_W-1:0], dbg_c1_launched_q, dbg_c1_launched_set_q);
+            end
+            if (dma_err_rsp_q && dma_busy_q) begin
+                $fatal(1, "fursoy_s2_coherence_mgr: DMA OOB error response overlapped active DMA transaction");
             end
             dbg_c1_launched_q     <= c0_grant_valid;
             dbg_c1_launched_set_q <= c0_grant_addr[SET_W-1:0];
