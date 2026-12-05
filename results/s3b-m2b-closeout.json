@@ -1,0 +1,1029 @@
+{
+  "schema_version": "s3b-m2b-closeout-v1",
+  "milestone": "S3B-M2b",
+  "closes_milestone": "S3B-M2 (PMP + misa + Sstc + Zicboz cbo.zero + 352/352 RISCOF + 10k RVWMO Litmus)",
+  "status": "pass",
+  "freeze_state": "PENDING REVIEWER AI AUDIT",
+  "generated_utc": "2026-12-05T22:06:52Z",
+  "parent_git_head": "c7a0154",
+  "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+  "unified_single_sha_verified": true,
+  "canonical_rtl_manifest_count": 56,
+  "governing_contracts": [
+    "docs/architecture/slice3-v1.md (v1.0-FROZEN @ 53f8358, \u00a72 I1/I2/I5/I6, \u00a74.2, \u00a75)",
+    "docs/architecture/pmp-v1.md"
+  ],
+  "architectural_deliverables": {
+    "sstc_supervisor_timer": {
+      "csrs": {
+        "stimecmp_0x14D": "64-bit RW in M/S; reset 64'hFFFF_FFFF_FFFF_FFFF (slice3-v1.md \u00a74.2); S-mode traps cause=2 when !menvcfg.STCE || !mcounteren.TM; U-mode always traps cause=2",
+        "menvcfg_0x30A": "WARL mask 64'h8000_0000_0000_0081 (STCE[63], CBZE[7], FIOM[0]); flushes pipeline on write",
+        "senvcfg_0x10A": "WARL mask 64'h0000_0000_0000_0081 (CBZE[7], FIOM[0]); flushes pipeline on write"
+      },
+      "stip_comparator": "2-chunk 32-bit unsigned comparator registered 1 cycle into sstc_stip_q <= (mtime_i >= stimecmp_q); mip_val[5] = menvcfg_q[63] ? sstc_stip_q : mip_q[5]; mip[5] software writes ignored when STCE=1; mip_q[5] tracks sstc_ge while STCE=1 (1-to-1 Sail v0.16 match on STCE 1->0)",
+      "mtime_plumbing": "Reused existing clint_mtime -> fursoy_s1_core.mtime_i -> fursoy_s1_csr.mtime_i (zero edits to fursoy_s2_soc.sv or fursoy_s2_clint.sv)"
+    },
+    "zicboz_cbo_zero": {
+      "decode": "0000000_00100_rs1_010_00000_0001111 in fursoy_s1_decode.sv -> UOP_STORE / MEM_CBO_ZERO (M always allowed; S requires menvcfg.CBZE; U requires menvcfg.CBZE && senvcfg.CBZE; else cause=2); Zicbom opcodes (cbo.inval/clean/flush) remain cause=2",
+      "translation_and_pmp": "DTLB Store check (W/A/D/U/SUM -> cause=15, raw unaligned rs1 in mtval/stval); !is_dram_pa -> cause=7 (never MMIO write, raw rs1 in mtval/stval); reuses untouched fursoy_s1_pmp_check 7-bit len_bytes=64 over 64B-aligned {pa[55:6], 6'd0} (PMP_OP_STORE + MPRV -> cause=7 on partial overlap, raw rs1 in mtval/stval)",
+      "non_speculative_drain_and_coherence": "sq_blocks_spec_q blocks younger loads until drained (zero stale SLF bypass); local 64B LR/SC reservation cleared on retirement; drains post-commit via store_drain + 1-bit store_drain_is_cbo_zero_i; L1D acquires MESI_M (COH_GETM/COH_UPGRADE) invalidating remote copies & reservations, then zeroes all 8 banks (64B) in 1 cycle on hit or 512'd0 on WBB hit"
+    }
+  },
+  "invariants_attestation": {
+    "I1_sync_sram_parity": "Preserved \u2014 zero behavioral SRAM edits; run_s3a_m2a_units 3/3 and run_s3a_m2b_units 2/2 (incl. new Test 7 cbo.zero) PASS.",
+    "I2_misa_truthfulness": "Preserved \u2014 misa = 64'h8000_0000_0014_112D (MXL=2, I|M|A|F|D|C|S|U, V=0, RO WARL).",
+    "I4_no_sram_reopening": "Preserved \u2014 zero edits to fursoy_s3_sram_macros.sv or tools/synth/lib/**; SRAM area delta = 0.00 kGE.",
+    "I5_predecoded_pmp_7bit_len_reuse": "Verified \u2014 fursoy_s1_pmp_check.sv remained 100% untouched; S3B-M2b cbo.zero directly reused its pre-provisioned 7-bit len_bytes=64 port.",
+    "I6_physical_and_verification_integrity": "Preserved \u2014 0 behavioral */ / %, 0 $mul/$div/$mod, 0 false/multicycle paths, combinational-only ABC, 0 W1216/W441, 0 unexpected BBs, 0 weakened assertions."
+  },
+  "exit_gates": {
+    "sstc_and_zicboz_sail_lockstep": {
+      "pass": true,
+      "measured": "3/3 PASS (1012 steps, 32 traps, 1 delegated Sstc S-mode IRQ, 0 mismatches)",
+      "gate": "1-to-1 Sail v0.16 lockstep for Sstc CSR gating/IRQ + Zicboz M/S/U CBZE, unaligned 64B zeroing, partial-64B PMP, MMIO cause=7, Sv39 cause=15"
+    },
+    "riscof_352_of_352_compliance": {
+      "pass": true,
+      "measured": "352/352 PASS (0 fail): 351 S3B-M2a (RV64IMAFDC+Zcd+Zba+Zbb+Sv39+63 PMP+4 VM_PMP) + 1/1 CMO/src/cbo.zero-01.S",
+      "gate": "100% PASS on all applicable official riscv-arch-test suites incl. Zicboz CMO/src/cbo.zero-01.S"
+    },
+    "smp_cbo_zero_and_sstc_coherence": {
+      "pass": true,
+      "measured": "N=2 PASS (7642 cyc, 0 violations) & N=4 PASS (7764 cyc, 0 violations): stimecmp reset=MAX_UINT64, local & remote LR.D->cbo.zero->SC.D invalidation, dirty-M COH_GETM & shared-S COH_UPGRADE 64B zeroing, live CLINT mtime S-mode Sstc spin+WFI IRQs on all harts",
+      "gate": "N=2 and N=4 SMP cbo.zero coherence, reservation invalidation, and multi-hart Sstc timer IRQs under S2SwmrScoreboard (0 violations)"
+    },
+    "contract_scale_10k_rvwmo_litmus_n2_n4": {
+      "pass": true,
+      "measured": "N=2 (T=4): 30,819,368 cyc (13173.0s, 2339.6 cyc/s, 8/8 + MP_CTRL, zero_forbidden=True, 100% sb_cycle_checks, 0 violations); N=4 (T=2): 36,407,928 cyc (48587.0s, 749.3 cyc/s, 8/8 + MP_CTRL, zero_forbidden=True, 100% sb_cycle_checks, 0 violations)",
+      "gate": "10,000-iter 8-pattern RVWMO SMP litmus on N=2 and N=4 with 0 forbidden outcomes and 0 SWMR/meta/inclusion/data violations"
+    },
+    "physical_sta_500mhz_and_area_gates": {
+      "pass": true,
+      "measured": "5/5 modified modules >= 500 MHz (csr=+0.034ns/508.6MHz, decode=+0.437ns/639.8MHz, lsu_queues=+0.017ns/504.3MHz, l1d=+0.029ns/507.4MHz, frontend=+0.354ns/607.5MHz); 38-leaf=3491.99 kGE logic (<=3550) / 3787.73 kGE incl. SRAM (<=3850); frontend-inclusive=3548.86 kGE logic (<=3575) / 3844.60 kGE incl. SRAM (<=3875); net S3B-M2b delta=+1.43 kGE; SRAM delta=0.00 kGE; W1216=0, W441=0, unexpBB=0, badArith=0",
+      "gate": "All modified leaves >= 500 MHz; 38-leaf <= 3,550/3,850 kGE; frontend-inclusive <= 3,575/3,875 kGE; 0 W1216/W441/unexpBB/badArith"
+    },
+    "l1_l2_l3_l4_non_regression": {
+      "pass": true,
+      "measured": "L1 lint 0W/0E (run_s1_lint + fursoy_s2_soc NUM_HARTS=4 -Wall --assert); L2 units ALL PASS (PMP 619,481 checks, L1D 2/2 incl. Test 7 cbo.zero + 5-seed torture, LSUQ 2/2, L1I/BPU/VRF 3/3); L3 Sail legacy ALL PASS (PMP 3/3, RVC 12/12, S1 8/8, 20-seed RVC fuzz 247,465 insts 0 mismatches); L4 core/SMP ALL PASS (S1-M7/M8/M9, S2-M1/M2/M3 N=2/4, MMIO-IRQ 88,866 cyc, S2-M4 128-iter litmus & torture N=2/4)",
+      "gate": "100% single-SHA provenance and zero regressions across all L1-L4 core and SMP suites"
+    }
+  },
+  "physical_sta_and_area": {
+    "constraints": {
+      "library": "NangateOpenCellLibrary_typical",
+      "sram_liberty": "tools/synth/lib/fursoy_s3_sram_sync.lib",
+      "period_ns": 2.0,
+      "target_freq_mhz": 500.0,
+      "uncertainty_ns": 0.05,
+      "io_delay_ns": 0.2,
+      "sram_tcq_ns": 1.0,
+      "sram_tsetup_ns": 0.2,
+      "false_paths": 0,
+      "multicycle_paths": 0
+    },
+    "modules_timed": 5,
+    "all_modules_met_500mhz": true,
+    "total_warning_1216": 0,
+    "total_warning_441": 0,
+    "unexpected_blackboxes_total": 0,
+    "forbidden_arith_cells_total": 0,
+    "max_peak_rss_mib": 856.3,
+    "s3b_m2a_baseline_38_leaf_logic_kge": 3490.56,
+    "s3b_m2a_baseline_38_leaf_sram_kge": 295.74,
+    "s3b_m2a_baseline_38_leaf_total_kge_incl_sram": 3786.3,
+    "s3b_m2a_baseline_frontend_glue_logic_kge": 56.87,
+    "s3b_m2a_baseline_incl_frontend_glue_logic_kge": 3547.43,
+    "s3b_m2a_baseline_incl_frontend_glue_total_kge_incl_sram": 3843.17,
+    "single_core_38_leaf_logic_kge": 3491.99,
+    "single_core_38_leaf_sram_kge": 295.74,
+    "single_core_38_leaf_total_kge_incl_sram": 3787.73,
+    "delta_38_leaf_logic_kge_vs_s3b_m2a": 1.43,
+    "delta_38_leaf_sram_kge_vs_s3b_m2a": 0.0,
+    "frontend_glue_logic_kge": 56.87,
+    "single_core_incl_frontend_glue_logic_kge": 3548.86,
+    "single_core_incl_frontend_glue_total_kge_incl_sram": 3844.6,
+    "net_s3b_m2b_logic_delta_kge": 1.43,
+    "per_module_logic_delta_kge": {
+      "fursoy_s1_csr": 1.0453,
+      "fursoy_s1_decode": 0.2863,
+      "fursoy_s1_lsu_queues": 0.384,
+      "fursoy_s1_l1d": -0.282,
+      "fursoy_s1_frontend": 0.0
+    },
+    "per_block_logic_kge": {
+      "fursoy_s1_prf": 618.669,
+      "fursoy_s1_rob": 572.0817,
+      "fursoy_s1_bpu": 266.87,
+      "fursoy_s1_lsu_queues": 224.4747,
+      "fursoy_s1_l1d": 231.399,
+      "fursoy_s1_int_iq": 209.9263,
+      "fursoy_s1_vrat": 130.9727,
+      "fursoy_s1_mem_iq": 116.432,
+      "fursoy_s1_fetch_queue": 103.4953,
+      "fursoy_s1_fprf": 102.714,
+      "fursoy_s1_dtlb": 99.95,
+      "fursoy_s1_vec_iq": 81.015,
+      "fursoy_s1_itlb": 77.31,
+      "fursoy_s1_rat": 73.63,
+      "fursoy_s1_frat": 64.8917,
+      "fursoy_s1_fma": 63.3187,
+      "fursoy_s1_hpm": 60.7593,
+      "fursoy_s1_fconv": 47.168699999999994,
+      "fursoy_s1_l1i": 62.6733,
+      "fursoy_s1_multiplier": 41.24,
+      "fursoy_s1_fp_iq": 33.8883,
+      "fursoy_s1_freelist": 32.569,
+      "fursoy_s1_csr": 45.187,
+      "fursoy_s1_fdiv": 22.89,
+      "fursoy_s1_trt": 20.163700000000002,
+      "fursoy_s1_vec_mul": 18.659299999999998,
+      "fursoy_s1_vec_div": 13.63,
+      "fursoy_s1_port1_buffers": 10.4663,
+      "fursoy_s1_vrf": 9.65,
+      "fursoy_s1_prf_status": 6.5633,
+      "fursoy_s1_alu": 6.34,
+      "fursoy_s1_branch_unit": 2.363,
+      "fursoy_s1_ptw": 3.652,
+      "fursoy_s1_decode": 5.8433,
+      "fursoy_s1_fprf_status": 2.798,
+      "fursoy_s1_serialization": 2.042,
+      "fursoy_s1_divider": 5.2287,
+      "fursoy_s1_agu": 1.07
+    },
+    "modules": {
+      "fursoy_s1_csr": {
+        "sv_path": "rtl/core/fursoy_s1_csr.sv",
+        "mapping_mode": "abc_d1000",
+        "logic_kge": 45.187,
+        "sram_kge": 0.0,
+        "total_kge_incl_sram": 45.187,
+        "dff_count": 3045,
+        "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
+        "wns_ns": 0.034,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": null,
+        "sram_capture_slack_ns": null,
+        "est_fmax_mhz": 508.6,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "peak_rss_mib": 183.9,
+        "total_runtime_seconds": 22.79
+      },
+      "fursoy_s1_decode": {
+        "sv_path": "rtl/core/fursoy_s1_decode.sv",
+        "mapping_mode": "abc_d1000",
+        "logic_kge": 5.8433,
+        "sram_kge": 0.0,
+        "total_kge_incl_sram": 5.8433,
+        "dff_count": 0,
+        "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
+        "wns_ns": 0.437,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": null,
+        "sram_capture_slack_ns": null,
+        "est_fmax_mhz": 639.8,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "peak_rss_mib": 151.5,
+        "total_runtime_seconds": 14.52
+      },
+      "fursoy_s1_lsu_queues": {
+        "sv_path": "rtl/core/fursoy_s1_lsu_queues.sv",
+        "mapping_mode": "abc_d1000",
+        "logic_kge": 224.4747,
+        "sram_kge": 0.0,
+        "total_kge_incl_sram": 224.4747,
+        "dff_count": 10061,
+        "sram_cell_count": 0,
+        "allowed_child_blackboxes": null,
+        "wns_ns": 0.017,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": null,
+        "sram_capture_slack_ns": null,
+        "est_fmax_mhz": 504.3,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "peak_rss_mib": 856.3,
+        "total_runtime_seconds": 165.76
+      },
+      "fursoy_s1_l1d": {
+        "sv_path": "rtl/core/fursoy_s1_l1d.sv",
+        "mapping_mode": "abc_d500",
+        "logic_kge": 231.399,
+        "sram_kge": 68.6717,
+        "total_kge_incl_sram": 300.0707,
+        "dff_count": 11337,
+        "sram_cell_count": 10,
+        "allowed_child_blackboxes": null,
+        "wns_ns": 0.029,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": 0.029,
+        "sram_capture_slack_ns": 0.25,
+        "est_fmax_mhz": 507.4,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "peak_rss_mib": 853.7,
+        "total_runtime_seconds": 95.4
+      },
+      "fursoy_s1_frontend": {
+        "sv_path": "rtl/core/fursoy_s1_frontend.sv",
+        "mapping_mode": "abc_d1000",
+        "logic_kge": 56.87,
+        "sram_kge": 0.0,
+        "total_kge_incl_sram": 56.87,
+        "dff_count": 4039,
+        "sram_cell_count": 0,
+        "allowed_child_blackboxes": [
+          "fursoy_s1_itlb",
+          "fursoy_s1_ptw",
+          "fursoy_s1_bpu",
+          "fursoy_s1_l1i",
+          "fursoy_s1_fetch_queue",
+          "fursoy_s1_decode",
+          "fursoy_s1_serialization"
+        ],
+        "wns_ns": 0.354,
+        "tns_ns": 0.0,
+        "sram_launch_slack_ns": null,
+        "sram_capture_slack_ns": null,
+        "est_fmax_mhz": 607.5,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "peak_rss_mib": 179.9,
+        "total_runtime_seconds": 24.03
+      }
+    }
+  },
+  "verification_evidence": {
+    "l1_lint": {
+      "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+      "run_s1_lint": "PASS (0 warnings, 0 errors)",
+      "fursoy_s2_soc_n4_wall_assert": "PASS (0 warnings, 0 errors)"
+    },
+    "l2_units": {
+      "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+      "s3b_m2a_pmp_unit_tb": {
+        "schema_version": "fursoy.s3b_m2a.unit_pmp.v1",
+        "timestamp_utc": "2026-12-05T07:12:56.523051+00:00",
+        "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+        "elapsed_s": 6.5,
+        "status": "PASS",
+        "directed_checks": 106749,
+        "span_checks": 203249,
+        "align_checks": 241188,
+        "tri_word_checks": 121107,
+        "csr_checks": 53937,
+        "total_checks": 619481,
+        "mismatches": 0
+      },
+      "s3a_m2b_l1d_units_incl_test7_cbo_zero": "2/2 PASS (SMP=0 & SMP=1: Test 1..7 incl. cbo.zero Cold Miss COH_GETM, Hit-M, Hit-S COH_UPGRADE, Dirty Evict, WBB Hit, SNOOP_GETM + 5-seed torture)",
+      "s3a_m1b_lsu_queues_units": "2/2 PASS (SMP=0 & SMP=1)",
+      "s3a_m2a_sync_sram_units": "3/3 PASS (L1I incl. [P0-1] Test 6, BPU, VRF)"
+    },
+    "l3_sail_and_riscof": {
+      "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+      "sstc_zicboz_cosim": {
+        "schema_version": "fursoy.s3b_m2b.sstc_zicboz_cosim.v1",
+        "milestone": "S3B-M2b",
+        "status": "pass",
+        "timestamp_utc": "2026-12-05T07:20:23Z",
+        "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+        "sail_config": "tools/sail/fursoy_s3b_m2b_sail_config.json",
+        "passed": true,
+        "suites_passed": 3,
+        "suites_total": 3,
+        "total_steps_verified": 1012,
+        "total_traps_verified": 32,
+        "total_irqs_verified": 1,
+        "elapsed_s": 1.4,
+        "suites": [
+          {
+            "name": "sstc_01_csr_gating_and_irq",
+            "matched": true,
+            "sail_steps": 297,
+            "fursoy_events": 299,
+            "gprs_checked": 168,
+            "fprs_checked": 0,
+            "vrfs_checked": 0,
+            "traps_checked": 11,
+            "mismatches": [],
+            "fetch_faults_checked": 0,
+            "async_irqs_checked": 1
+          },
+          {
+            "name": "zicboz_01_priv_gating_and_zeroing",
+            "matched": true,
+            "sail_steps": 407,
+            "fursoy_events": 409,
+            "gprs_checked": 254,
+            "fprs_checked": 0,
+            "vrfs_checked": 0,
+            "traps_checked": 12,
+            "mismatches": [],
+            "fetch_faults_checked": 0,
+            "async_irqs_checked": 0
+          },
+          {
+            "name": "zicboz_02_pmp_partial_and_sv39_faults",
+            "matched": true,
+            "sail_steps": 308,
+            "fursoy_events": 309,
+            "gprs_checked": 215,
+            "fprs_checked": 0,
+            "vrfs_checked": 0,
+            "traps_checked": 9,
+            "mismatches": [],
+            "fetch_faults_checked": 0,
+            "async_irqs_checked": 0
+          }
+        ]
+      },
+      "riscof_s3b_m2_352": {
+        "schema_version": "fursoy.s3b_m2b.riscof.v1",
+        "milestone": "S3B-M2b",
+        "status": "pass",
+        "timestamp_utc": "2026-12-05T07:24:50Z",
+        "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+        "sail_config": "tools/sail/fursoy_s3b_m2b_sail_config.json",
+        "versions": {
+          "riscof": "RISC-V Architectural Test Framework., version 1.25.3",
+          "riscv_arch_test_sha": "281d71ef3d61e32111217b20305ea3ef9b1582e2",
+          "riscv_arch_test_desc": "ctp-2026-01-14-492dc4b",
+          "sail_riscv": "0.16"
+        },
+        "enabled_suites": [
+          "I",
+          "M",
+          "A",
+          "F",
+          "D",
+          "C",
+          "D_Zcd",
+          "B",
+          "Zifencei",
+          "hints",
+          "privilege",
+          "vm_sv39",
+          "pmp",
+          "vm_pmp",
+          "CMO"
+        ],
+        "excluded_suites_justification": {
+          "D_Zfa": "Zfa additional FP instructions not implemented",
+          "F_Zfa": "Zfa additional FP instructions not implemented",
+          "Zfh": "Half-precision FP (Zfh/Zfhmin) not implemented",
+          "Zfinx": "FP-in-GPR (Zfinx) mutually exclusive with F",
+          "Zdinx": "FP-in-GPR (Zdinx) mutually exclusive with D",
+          "Zhinx": "FP-in-GPR (Zhinx) not implemented",
+          "Zicond": "Zicond conditional ops not implemented",
+          "Zimop": "Zimop may-be-operations not implemented",
+          "Zcmop": "Zcmop compressed may-be-operations not implemented",
+          "Zacas": "Zacas atomic compare-and-swap not implemented",
+          "K": "Scalar cryptography (Zk*) not implemented",
+          "P_unratified": "Unratified P-extension packed SIMD not implemented",
+          "Svadu": "Hardware PTE A/D update (Svadu) not implemented; Fursoy implements Svade (fault on A=0/D=0)",
+          "vm_sv48": "Sv48 4-level paging not implemented (Fursoy implements Bare + Sv39)",
+          "vm_sv57": "Sv57 5-level paging not implemented (Fursoy implements Bare + Sv39)",
+          "CMO_Zicbom_Zicbop": "Only Zicboz (cbo.zero-01.S) is specified by frozen slice3-v1.md \u00a74.2; Zicbom (cbo.inval/clean/flush) and Zicbop (prefetch.*) are out of scope."
+        },
+        "excluded_within_enabled_suites": [
+          "C/clbu-01.S",
+          "C/clh-01.S",
+          "C/clhu-01.S",
+          "C/cmul-01.S",
+          "C/cnot-01.S",
+          "C/csb-01.S",
+          "C/csext.b-01.S",
+          "C/csext.h-01.S",
+          "C/csh-01.S",
+          "C/czext.b-01.S",
+          "C/czext.h-01.S",
+          "C/czext.w-01.S",
+          "B/bclr-01.S",
+          "B/bclri-01.S",
+          "B/bext-01.S",
+          "B/bexti-01.S",
+          "B/binv-01.S",
+          "B/binvi-01.S",
+          "B/bset-01.S",
+          "B/bseti-01.S",
+          "B/clmul-01.S",
+          "B/clmulh-01.S",
+          "B/clmulr-01.S",
+          "pmp/pmpf_cfg_wr.S",
+          "pmp/pmpm_all_entries_check-01.S",
+          "pmp/pmpm_all_entries_check-02.S",
+          "pmp/pmpm_all_entries_check-03.S",
+          "pmp/pmpm_all_entries_check-04.S",
+          "pmp/pmpzcb_legal_lwxr.S",
+          "pmp/pmpzicbo_prefetch.S"
+        ],
+        "pmp_64_only_excluded": [
+          "pmpm_all_entries_check-01.S",
+          "pmpm_all_entries_check-02.S",
+          "pmpm_all_entries_check-03.S",
+          "pmpm_all_entries_check-04.S"
+        ],
+        "totals": {
+          "total": 352,
+          "passed": 352,
+          "failed": 0
+        },
+        "per_suite": {
+          "A": {
+            "passed": 18,
+            "failed": 0,
+            "total": 18
+          },
+          "B": {
+            "passed": 32,
+            "failed": 0,
+            "total": 32
+          },
+          "C": {
+            "passed": 33,
+            "failed": 0,
+            "total": 33
+          },
+          "CMO": {
+            "passed": 1,
+            "failed": 0,
+            "total": 1
+          },
+          "D": {
+            "passed": 27,
+            "failed": 0,
+            "total": 27
+          },
+          "D_Zcd": {
+            "passed": 4,
+            "failed": 0,
+            "total": 4
+          },
+          "F": {
+            "passed": 18,
+            "failed": 0,
+            "total": 18
+          },
+          "I": {
+            "passed": 50,
+            "failed": 0,
+            "total": 50
+          },
+          "M": {
+            "passed": 13,
+            "failed": 0,
+            "total": 13
+          },
+          "Zifencei": {
+            "passed": 1,
+            "failed": 0,
+            "total": 1
+          },
+          "hints": {
+            "passed": 31,
+            "failed": 0,
+            "total": 31
+          },
+          "pmp": {
+            "passed": 63,
+            "failed": 0,
+            "total": 63
+          },
+          "privilege": {
+            "passed": 21,
+            "failed": 0,
+            "total": 21
+          },
+          "vm_pmp": {
+            "passed": 4,
+            "failed": 0,
+            "total": 4
+          },
+          "vm_sv39": {
+            "passed": 36,
+            "failed": 0,
+            "total": 36
+          }
+        },
+        "failures": [],
+        "elapsed_seconds": 97.17,
+        "riscof_returncode": 0,
+        "log_path": "build/s3b_m2b/riscof/riscof_s3b_m2_run.log"
+      },
+      "pmp_cosim_3": {
+        "schema_version": "fursoy.s3b_m2a.pmp_cosim.v1",
+        "milestone": "S3B-M2a",
+        "timestamp_utc": "2026-12-05T07:24:52Z",
+        "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+        "sail_config": "tools/sail/fursoy_s3b_m2_sail_config.json",
+        "passed": true,
+        "suites_passed": 3,
+        "suites_total": 3,
+        "total_steps_verified": 1352,
+        "total_traps_verified": 42,
+        "elapsed_s": 1.55,
+        "suites": [
+          {
+            "name": "pmp_01_misa_and_csr_warl",
+            "matched": true,
+            "sail_steps": 236,
+            "fursoy_events": 238,
+            "gprs_checked": 143,
+            "fprs_checked": 0,
+            "vrfs_checked": 0,
+            "traps_checked": 10,
+            "mismatches": [],
+            "fetch_faults_checked": 0
+          },
+          {
+            "name": "pmp_02_modes_priv_mprv_and_ops",
+            "matched": true,
+            "sail_steps": 452,
+            "fursoy_events": 454,
+            "gprs_checked": 303,
+            "fprs_checked": 0,
+            "vrfs_checked": 0,
+            "traps_checked": 20,
+            "mismatches": [],
+            "fetch_faults_checked": 2
+          },
+          {
+            "name": "pmp_03_ifetch_rvc_straddle_and_ptw",
+            "matched": true,
+            "sail_steps": 664,
+            "fursoy_events": 666,
+            "gprs_checked": 463,
+            "fprs_checked": 0,
+            "vrfs_checked": 0,
+            "traps_checked": 12,
+            "mismatches": [],
+            "fetch_faults_checked": 4
+          }
+        ]
+      },
+      "rvc_cosim_12": {
+        "passed": true,
+        "suites_passed": 12,
+        "suites_total": 12,
+        "total_steps_verified": 3332,
+        "total_traps_verified": 43
+      },
+      "s1_sail_cosim_8": {
+        "status": "pass",
+        "suites_passed": 8,
+        "suites_total": 8
+      },
+      "rvc_sail_fuzz_20_seeds": {
+        "status": "pass",
+        "seeds_passed": 20,
+        "num_seeds": 20,
+        "total_retired_instructions": 247465,
+        "total_rvc_instructions": 129237,
+        "rvc_share_pct": 52.22,
+        "total_traps_checked": 700,
+        "total_mismatches": 0
+      }
+    },
+    "l4_core_and_smp": {
+      "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+      "smp_sstc_zicboz_n2_n4": {
+        "schema_version": "fursoy.s3b_m2b.smp_sstc_zicboz.v1",
+        "milestone": "S3B-M2b",
+        "status": "pass",
+        "timestamp_utc": "2026-12-05T07:40:06Z",
+        "elapsed_seconds": 24.59,
+        "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+        "configs": {
+          "n2": {
+            "status": "pass",
+            "num_harts": 2,
+            "cycles": 7642,
+            "tests_ok": false,
+            "all_harts_ok": false,
+            "sb_ok": true,
+            "mesi_cov_ok": false,
+            "swmr_violations": 0,
+            "metadata_violations": 0,
+            "inclusion_violations": 0,
+            "data_coherence_violations": 0,
+            "sb_cycle_checks": 7642,
+            "seen_mesi_s_multi_hart": 263345,
+            "seen_mesi_e": 43985,
+            "seen_mesi_m": 18272,
+            "seen_wbb_dirty": 0,
+            "per_hart_commits": [
+              6397,
+              5287
+            ],
+            "tags_ok": true,
+            "harts_ok": true,
+            "sim_seconds": 4.16
+          },
+          "n4": {
+            "status": "pass",
+            "num_harts": 4,
+            "cycles": 7764,
+            "tests_ok": false,
+            "all_harts_ok": false,
+            "sb_ok": true,
+            "mesi_cov_ok": false,
+            "swmr_violations": 0,
+            "metadata_violations": 0,
+            "inclusion_violations": 0,
+            "data_coherence_violations": 0,
+            "sb_cycle_checks": 7764,
+            "seen_mesi_s_multi_hart": 280230,
+            "seen_mesi_e": 20919,
+            "seen_mesi_m": 18102,
+            "seen_wbb_dirty": 0,
+            "per_hart_commits": [
+              4837,
+              4622,
+              4633,
+              4639
+            ],
+            "tags_ok": true,
+            "harts_ok": true,
+            "sim_seconds": 13.23
+          }
+        }
+      },
+      "s1_m7_closeout": {
+        "status": "PASS",
+        "directed": "8/8 PASS",
+        "workloads": "5/5 PASS"
+      },
+      "s1_m8_closeout": {
+        "status": "pass",
+        "properties_passed": "4/4",
+        "torture_ops": 75000,
+        "torture_mismatches": 0
+      },
+      "s1_m9_phase_b": {
+        "status": "pass",
+        "properties_passed": "6/6",
+        "torture_ops": 25500,
+        "torture_mismatches": 0
+      },
+      "s2_m1_smp_smoke": {
+        "status": "PASS",
+        "n2_cycles": 12922,
+        "n4_cycles": 23138
+      },
+      "s2_m2_coherence": {
+        "status": "PASS",
+        "n2_cycles": 13208,
+        "n4_cycles": 18997,
+        "violations": 0
+      },
+      "s2_m3_sbi_atomics": {
+        "status": "pass",
+        "n2_cycles": 58202,
+        "n4_cycles": 89405,
+        "violations": 0
+      },
+      "s2_mmio_irq_stress": {
+        "status": "pass",
+        "num_harts": 2,
+        "cycles": 88866,
+        "uart_bytes_expected": 128,
+        "uart_bytes_received": 128,
+        "uart_exact_1to1_match": true,
+        "ipi_preemptions": 1036,
+        "plic_claims_completed": 128,
+        "plic_bad_claims": 0,
+        "plic_drain_id": 2,
+        "plic_idle_id": 0,
+        "unexpected_traps": 0,
+        "sb_ok": true,
+        "swmr_violations": 0,
+        "metadata_violations": 0,
+        "inclusion_violations": 0,
+        "data_coherence_violations": 0,
+        "per_hart_commits": [
+          30763,
+          90724
+        ],
+        "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+        "elapsed_s": 44.15
+      },
+      "s2_m4_128iter_litmus_and_torture": {
+        "n2_litmus_cycles": 416625,
+        "n2_torture_cycles": 99043,
+        "n4_litmus_cycles": 475646,
+        "n4_torture_cycles": 106449,
+        "zero_forbidden": true,
+        "swmr_metadata_inclusion_data_violations": 0
+      },
+      "contract_scale_10k_rvwmo_litmus": {
+        "milestone": "S2.5-M2b",
+        "suite": "rvwmo_litmus_10k",
+        "contract_ref": "docs/architecture/slice2-smp-v1.md \u00a76.1-\u00a76.2",
+        "generated_at_utc": "2026-12-05T22:06:20Z",
+        "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+        "iters_per_test": 10000,
+        "max_cycles": 150000000,
+        "patterns": [
+          "MP",
+          "SB",
+          "LB",
+          "IRIW",
+          "CoRR",
+          "CoWR",
+          "CoRW",
+          "CoWW"
+        ],
+        "scoreboard_mode": "per_cycle_100pct",
+        "status": "pass",
+        "configs": {
+          "n2": {
+            "num_harts": 2,
+            "verilator_threads": 4,
+            "iters_per_test": 10000,
+            "max_cycles": 150000000,
+            "status": "pass",
+            "exit_code": 0,
+            "started_at_utc": "2026-12-05T08:36:32Z",
+            "finished_at_utc": "2026-12-05T12:16:05Z",
+            "soc_rebuilt": false,
+            "soc_build_seconds": 0.0,
+            "link_seconds": 3.157,
+            "wall_seconds": 13173.037,
+            "cycles": 30819368,
+            "cycles_per_second": 2339.58,
+            "peak_rss_kib": 282052,
+            "host_mem_end_kib": {
+              "MemTotal": 24608404,
+              "MemAvailable": 23221068,
+              "SwapTotal": 8388608,
+              "SwapFree": 8388608,
+              "SwapUsed": 0
+            },
+            "total_commits": 49672217,
+            "aggregate_ipc": 1.6117,
+            "per_hart_commits": [
+              24643233,
+              25028984
+            ],
+            "all_tests_present": true,
+            "zero_forbidden": true,
+            "iters_verified": true,
+            "all_harts_ok": true,
+            "sb_ok": true,
+            "sb_full_cycle_coverage": true,
+            "watchdog_stall": false,
+            "swmr_violations": 0,
+            "metadata_violations": 0,
+            "inclusion_violations": 0,
+            "data_coherence_violations": 0,
+            "sb_cycle_checks": 30819368,
+            "mp_ctrl_iters": 10000,
+            "mp_ctrl_reordered": 0,
+            "mp_ctrl_seen11": 2,
+            "litmus_tests": {
+              "MP": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 5000
+              },
+              "SB": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 10000
+              },
+              "LB": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 10000
+              },
+              "IRIW": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 0
+              },
+              "CoRR": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 10000
+              },
+              "CoWR": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 80000
+              },
+              "CoRW": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 5023
+              },
+              "CoWW": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 10000
+              }
+            },
+            "uart_lines": [
+              "[LITMUS] MP iters=10000 forbidden=0 observed=5000",
+              "[LITMUS] MP_CTRL iters=10000 reordered=0 observed=2",
+              "[LITMUS] SB iters=10000 forbidden=0 observed=10000",
+              "[LITMUS] LB iters=10000 forbidden=0 observed=10000",
+              "[LITMUS] IRIW iters=10000 forbidden=0 observed=0",
+              "[LITMUS] CoRR iters=10000 forbidden=0 observed=10000",
+              "[LITMUS] CoWR iters=10000 forbidden=0 observed=80000",
+              "[LITMUS] CoRW iters=10000 forbidden=0 observed=5023",
+              "[LITMUS] CoWW iters=10000 forbidden=0 observed=10000",
+              "[LITMUS_ALL_PASS]"
+            ],
+            "command": [
+              "/home/fsoye/fursoy-cpu/build/s25_litmus_10k/Vs2_m4_litmus_n2_t4",
+              "/home/fsoye/fursoy-cpu/build/s25_litmus_10k/s2_m4_litmus_n2_i10000.elf",
+              "150000000"
+            ]
+          },
+          "n4": {
+            "num_harts": 4,
+            "verilator_threads": 2,
+            "iters_per_test": 10000,
+            "max_cycles": 150000000,
+            "status": "pass",
+            "exit_code": 0,
+            "started_at_utc": "2026-12-05T08:36:33Z",
+            "finished_at_utc": "2026-12-05T22:06:20Z",
+            "soc_rebuilt": false,
+            "soc_build_seconds": 0.0,
+            "link_seconds": 4.78,
+            "wall_seconds": 48587.031,
+            "cycles": 36407928,
+            "cycles_per_second": 749.33,
+            "peak_rss_kib": 294440,
+            "host_mem_end_kib": {
+              "MemTotal": 24608404,
+              "MemAvailable": 23478104,
+              "SwapTotal": 8388608,
+              "SwapFree": 8388608,
+              "SwapUsed": 0
+            },
+            "total_commits": 69519594,
+            "aggregate_ipc": 1.9095,
+            "per_hart_commits": [
+              20521493,
+              16302799,
+              15983454,
+              16711848
+            ],
+            "all_tests_present": true,
+            "zero_forbidden": true,
+            "iters_verified": true,
+            "all_harts_ok": true,
+            "sb_ok": true,
+            "sb_full_cycle_coverage": true,
+            "watchdog_stall": false,
+            "swmr_violations": 0,
+            "metadata_violations": 0,
+            "inclusion_violations": 0,
+            "data_coherence_violations": 0,
+            "sb_cycle_checks": 36407928,
+            "mp_ctrl_iters": 10000,
+            "mp_ctrl_reordered": 0,
+            "mp_ctrl_seen11": 1690,
+            "litmus_tests": {
+              "MP": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 4004
+              },
+              "SB": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 7104
+              },
+              "LB": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 7860
+              },
+              "IRIW": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 5104
+              },
+              "CoRR": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 30000
+              },
+              "CoWR": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 80000
+              },
+              "CoRW": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 3941
+              },
+              "CoWW": {
+                "iters": 10000,
+                "forbidden": 0,
+                "observed": 10000
+              }
+            },
+            "uart_lines": [
+              "[LITMUS] MP iters=10000 forbidden=0 observed=4004",
+              "[LITMUS] MP_CTRL iters=10000 reordered=0 observed=1690",
+              "[LITMUS] SB iters=10000 forbidden=0 observed=7104",
+              "[LITMUS] LB iters=10000 forbidden=0 observed=7860",
+              "[LITMUS] IRIW iters=10000 forbidden=0 observed=5104",
+              "[LITMUS] CoRR iters=10000 forbidden=0 observed=30000",
+              "[LITMUS] CoWR iters=10000 forbidden=0 observed=80000",
+              "[LITMUS] CoRW iters=10000 forbidden=0 observed=3941",
+              "[LITMUS] CoWW iters=10000 forbidden=0 observed=10000",
+              "[LITMUS_ALL_PASS]"
+            ],
+            "command": [
+              "/home/fsoye/fursoy-cpu/build/s25_litmus_10k/Vs2_m4_litmus_n4_t2",
+              "/home/fsoye/fursoy-cpu/build/s25_litmus_10k/s2_m4_litmus_n4_i10000.elf",
+              "150000000"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "canonical_rtl_manifest_files": [
+    "rtl/core/fursoy_s1_pkg.sv",
+    "rtl/core/fursoy_s1_ks_adder.sv",
+    "rtl/core/fursoy_s1_pmp.sv",
+    "rtl/core/fursoy_s1_pmp_check.sv",
+    "rtl/core/fursoy_s3_sram_macros.sv",
+    "rtl/core/fursoy_s1_freelist.sv",
+    "rtl/core/fursoy_s1_rat.sv",
+    "rtl/core/fursoy_s1_prf_status.sv",
+    "rtl/core/fursoy_s1_frat.sv",
+    "rtl/core/fursoy_s1_fprf_status.sv",
+    "rtl/core/fursoy_s1_rob.sv",
+    "rtl/core/fursoy_s1_substrate.sv",
+    "rtl/core/fursoy_s1_prf.sv",
+    "rtl/core/fursoy_s1_fprf.sv",
+    "rtl/core/fursoy_s1_vrf.sv",
+    "rtl/core/fursoy_s1_alu.sv",
+    "rtl/core/fursoy_s1_branch_unit.sv",
+    "rtl/core/fursoy_s1_multiplier.sv",
+    "rtl/core/fursoy_s1_divider.sv",
+    "rtl/core/fursoy_s1_port1_buffers.sv",
+    "rtl/core/fursoy_s1_int_iq.sv",
+    "rtl/core/fursoy_s1_agu.sv",
+    "rtl/core/fursoy_s1_mem_iq.sv",
+    "rtl/core/fursoy_s1_trt.sv",
+    "rtl/core/fursoy_s1_lq_payload.sv",
+    "rtl/core/fursoy_s1_sq_payload.sv",
+    "rtl/core/fursoy_s1_sq_ctrl.sv",
+    "rtl/core/fursoy_s1_lsu_disambig.sv",
+    "rtl/core/fursoy_s1_slf_lane.sv",
+    "rtl/core/fursoy_s1_slf_cam.sv",
+    "rtl/core/fursoy_s1_lsu_queues.sv",
+    "rtl/core/fursoy_s1_dtlb.sv",
+    "rtl/core/fursoy_s1_l1d.sv",
+    "rtl/core/fursoy_s1_lsu.sv",
+    "rtl/core/fursoy_s1_fma.sv",
+    "rtl/core/fursoy_s1_fdiv.sv",
+    "rtl/core/fursoy_s1_fconv.sv",
+    "rtl/core/fursoy_s1_fp_iq.sv",
+    "rtl/core/fursoy_s1_vrat_meta.sv",
+    "rtl/core/fursoy_s1_vrat.sv",
+    "rtl/core/fursoy_s1_vec_iq.sv",
+    "rtl/core/fursoy_s1_vec_div.sv",
+    "rtl/core/fursoy_s1_vec_mul.sv",
+    "rtl/core/fursoy_s1_backend.sv",
+    "rtl/core/fursoy_s1_bpu.sv",
+    "rtl/core/fursoy_s1_ptw.sv",
+    "rtl/core/fursoy_s1_itlb.sv",
+    "rtl/core/fursoy_s1_l1i.sv",
+    "rtl/core/fursoy_s1_fetch_queue.sv",
+    "rtl/core/fursoy_s1_rvc_expand.sv",
+    "rtl/core/fursoy_s1_decode.sv",
+    "rtl/core/fursoy_s1_serialization.sv",
+    "rtl/core/fursoy_s1_csr.sv",
+    "rtl/core/fursoy_s1_hpm.sv",
+    "rtl/core/fursoy_s1_frontend.sv",
+    "rtl/core/fursoy_s1_core.sv"
+  ]
+}

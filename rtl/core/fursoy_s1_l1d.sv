@@ -99,6 +99,7 @@ module fursoy_s1_l1d
     input  logic [55:0]       store_drain_pa_i,
     input  logic [7:0]        store_drain_mask_i,
     input  logic [63:0]       store_drain_data_i,
+    input  logic              store_drain_is_cbo_zero_i,
     output logic              store_drain_ready_o,
     output logic              store_drain_done_o,
 
@@ -639,6 +640,7 @@ module fursoy_s1_l1d
     logic [55:0] store_m2_pa_q;
     logic [7:0]  store_m2_mask_q;
     logic [63:0] store_m2_data_q;
+    logic        store_m2_is_cbo_zero_q;
     logic        store_m2_retry_backoff_q;
 
     logic        sc_m2_valid_q;
@@ -938,13 +940,14 @@ module fursoy_s1_l1d
     wire load1_squashed = flush_valid_i || (recover_valid_i && (l1_dist > rec_rob_dist));
 
     // Store M2 bank/set exclusion (registered -> zero tag-compare timing dependency!)
+    // cbo.zero writes all 8 banks in parallel, so treat it as conflicting with every bank.
     wire [2:0] store_m2_bank = store_m2_pa_q[5:3];
     wire [5:0] store_m2_set  = store_m2_pa_q[11:6];
-    wire load0_collides_with_store = store_m2_valid_q && (load0_req_bank == store_m2_bank);
-    wire load1_collides_with_store = store_m2_valid_q && (load1_req_bank == store_m2_bank);
-    wire load0_store_m2_haz = store_m2_valid_q && ((load0_req_bank == store_m2_bank) || (load0_req_set == store_m2_set));
-    wire load1_store_m2_haz = store_m2_valid_q && ((load1_req_bank == store_m2_bank) || (load1_req_set == store_m2_set));
-    wire load1_store_m1_haz = store_m1_launch  && ((load1_req_bank == store_req_bank) || (load1_req_set == store_req_set));
+    wire load0_collides_with_store = store_m2_valid_q && (store_m2_is_cbo_zero_q || (load0_req_bank == store_m2_bank));
+    wire load1_collides_with_store = store_m2_valid_q && (store_m2_is_cbo_zero_q || (load1_req_bank == store_m2_bank));
+    wire load0_store_m2_haz = store_m2_valid_q && (store_m2_is_cbo_zero_q || (load0_req_bank == store_m2_bank) || (load0_req_set == store_m2_set));
+    wire load1_store_m2_haz = store_m2_valid_q && (store_m2_is_cbo_zero_q || (load1_req_bank == store_m2_bank) || (load1_req_set == store_m2_set));
+    wire load1_store_m1_haz = store_m1_launch  && (store_drain_is_cbo_zero_i || (load1_req_bank == store_req_bank) || (load1_req_set == store_req_set));
 
     // Dual-load bank conflict & dynamic ROB age arbitration
     wire dual_load_active    = load0_req_valid_i && load1_req_valid_i && !load0_misaligned && !load1_misaligned;
@@ -1520,7 +1523,8 @@ module fursoy_s1_l1d
             else if (store_m2_valid_q)                                 bank_wdata[b] = {4{store_m2_data_q}};
             else                                                       bank_wdata[b] = {4{sc_m2_data_q}};
 
-            bank_wen[b]   = refill_b_wen || (stsc_wr_elig && (stsc_wr_bank == 3'(b)) && p0_em_any);
+            bank_wen[b]   = refill_b_wen ||
+                            (stsc_wr_elig && ((stsc_wr_bank == 3'(b)) || (store_m2_valid_q && store_m2_is_cbo_zero_q)) && p0_em_any);
             bank_wmask[b] = refill_b_wen ? refill_b_wmask : stsc_wr_wmask;
         end
     end
@@ -1989,7 +1993,8 @@ module fursoy_s1_l1d
                     end
 
                     if (store_m2_wbb_fire && (store_m2_wbb_idx == wbb_idx_t'(gw))) begin
-                        wbb_q[gw].data  <= merge_store_to_line(wbb_q[gw].data, store_m2_pa_q[5:0], store_m2_mask_q, store_m2_data_q);
+                        wbb_q[gw].data  <= store_m2_is_cbo_zero_q ? 512'd0
+                                           : merge_store_to_line(wbb_q[gw].data, store_m2_pa_q[5:0], store_m2_mask_q, store_m2_data_q);
                         wbb_q[gw].dirty <= 1'b1;
                     end
                 end
@@ -2268,6 +2273,7 @@ module fursoy_s1_l1d
             store_m2_pa_q            <= 56'd0;
             store_m2_mask_q          <= 8'd0;
             store_m2_data_q          <= 64'd0;
+            store_m2_is_cbo_zero_q   <= 1'b0;
             store_m2_retry_backoff_q <= 1'b0;
             sc_m2_valid_q            <= 1'b0;
             sc_m2_pa_q               <= 56'd0;
@@ -2304,8 +2310,9 @@ module fursoy_s1_l1d
             store_m2_valid_q         <= store_m1_launch;
             store_m2_sq_idx_q        <= store_drain_sq_idx_i;
             store_m2_pa_q            <= store_drain_pa_i;
-            store_m2_mask_q          <= store_drain_mask_i;
-            store_m2_data_q          <= store_drain_data_i;
+            store_m2_mask_q          <= store_drain_is_cbo_zero_i ? 8'hFF : store_drain_mask_i;
+            store_m2_data_q          <= store_drain_is_cbo_zero_i ? 64'd0 : store_drain_data_i;
+            store_m2_is_cbo_zero_q   <= store_drain_is_cbo_zero_i;
             store_m2_retry_backoff_q <= store_m2_need_retry;
 
             // Stage M1 -> M2 SC Acquire Pipeline Advance

@@ -339,7 +339,7 @@ module fursoy_s1_lsu
             AMO_SWAP_W, AMO_ADD_W, AMO_XOR_W,
             AMO_AND_W, AMO_OR_W, AMO_MIN_W,
             AMO_MAX_W, AMO_MINU_W, AMO_MAXU_W:       return MEM_SIZE_WORD;
-            MEM_FENCE, MEM_FENCE_I:                  return MEM_SIZE_BYTE;
+            MEM_FENCE, MEM_FENCE_I, MEM_CBO_ZERO:    return MEM_SIZE_BYTE;
             default:                                 return MEM_SIZE_DOUBLE;
         endcase
     endfunction
@@ -791,6 +791,7 @@ module fursoy_s1_lsu
     logic [55:0] l1d_store_drain_pa;
     logic [7:0]  l1d_store_drain_mask;
     logic [63:0] l1d_store_drain_data;
+    logic        l1d_store_drain_is_cbo_zero;
     logic        l1d_store_drain_ready;
     logic        l1d_store_drain_done;
     logic        l1d_quiescent;
@@ -861,6 +862,7 @@ module fursoy_s1_lsu
         .store_drain_pa_i           (vmem_active ? vmem_pa_q  : l1d_store_drain_pa),
         .store_drain_mask_i         (vmem_active ? vmem_store_mask : l1d_store_drain_mask),
         .store_drain_data_i         (vmem_active ? (vec_mem_req_wdata_i << {vmem_pa_q[2:0], 3'b000}) : l1d_store_drain_data),
+        .store_drain_is_cbo_zero_i  (vmem_active ? 1'b0       : l1d_store_drain_is_cbo_zero),
         .store_drain_ready_o        (l1d_store_drain_ready),
         .store_drain_done_o         (l1d_store_drain_done),
 
@@ -1123,6 +1125,7 @@ module fursoy_s1_lsu
         .l1d_store_drain_pa_o       (l1d_store_drain_pa),
         .l1d_store_drain_mask_o     (l1d_store_drain_mask),
         .l1d_store_drain_data_o     (l1d_store_drain_data),
+        .l1d_store_drain_is_cbo_zero_o(l1d_store_drain_is_cbo_zero),
         .l1d_store_drain_ready_i    (l1d_store_drain_ready),
         .l1d_store_drain_done_i     (vmem_active ? 1'b0 : l1d_store_drain_done),
         .l1d_quiescent_i            (l1d_quiescent),

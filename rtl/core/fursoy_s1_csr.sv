@@ -103,6 +103,10 @@ module fursoy_s1_csr
     output pmp_bus_t          pmp_bus_o,
     output logic              pmp_any_sub4k_o,
 
+    // S3B-M2b: Zicboz CBZE enable outputs to decode
+    output logic              menvcfg_cbze_o,
+    output logic              senvcfg_cbze_o,
+
     // Milestone 8 Floating-Point Context Outputs
     output logic [1:0]        mstatus_fs_o,
     output logic [2:0]        frm_o,
@@ -162,6 +166,8 @@ module fursoy_s1_csr
     input  logic              irq_software_i,
     input  logic              irq_external_i,
     input  logic              irq_seip_i,
+    // S3B-M2b: Live CLINT mtime input for Sstc (stimecmp >= mtime)
+    input  logic [63:0]       mtime_i,
 
     // Milestone 9 Phase A: ROB Head Instruction & Pipeline Status
     input  logic              rob_empty_i,
@@ -219,6 +225,9 @@ module fursoy_s1_csr
     logic [63:0] scause_q;
     logic [63:0] stval_q;
     logic [63:0] satp_q;
+    // S3B-M2b: Sstc supervisor timer compare + 1-cycle registered STIP comparator
+    logic [63:0] stimecmp_q;
+    logic        sstc_stip_q;
 
     // Milestone 8 Floating-Point CSR Registers
     logic [2:0] frm_q;
@@ -241,10 +250,12 @@ module fursoy_s1_csr
     wire [63:0] eff_mstatus = {eff_sd, mstatus_q[62:0]};
 
     // Connect architectural outputs
-    assign priv_mode_o  = eff_priv;
-    assign mstatus_o    = eff_mstatus;
-    assign satp_o       = satp_q;
-    assign mstatus_fs_o = eff_fs;
+    assign priv_mode_o    = eff_priv;
+    assign mstatus_o      = eff_mstatus;
+    assign satp_o         = satp_q;
+    assign menvcfg_cbze_o = menvcfg_q[7];
+    assign senvcfg_cbze_o = senvcfg_q[7];
+    assign mstatus_fs_o   = eff_fs;
     assign mstatus_vs_o = eff_vs;
     assign frm_o        = frm_q;
     assign fflags_o     = fflags_q;
@@ -268,14 +279,21 @@ module fursoy_s1_csr
     logic        wfi_sleep_q;
     logic [63:0] wfi_resume_pc_q;
 
-    // Milestone 9 Phase A: Dynamic MIP Vector
+    // S3B-M2b: Sstc 2-chunk 32-bit unsigned comparator (mtime_i >= stimecmp_q)
+    // Registered into sstc_stip_q to keep the 64-bit compare off CSR interrupt/read cones.
+    wire sstc_hi_gt = (mtime_i[63:32] >  stimecmp_q[63:32]);
+    wire sstc_hi_eq = (mtime_i[63:32] == stimecmp_q[63:32]);
+    wire sstc_lo_ge = (mtime_i[31:0]  >= stimecmp_q[31:0]);
+    wire sstc_ge    = sstc_hi_gt || (sstc_hi_eq && sstc_lo_ge);
+
+    // Milestone 9 Phase A + S3B-M2b (Sstc): Dynamic MIP Vector
     wire [63:0] mip_val = {52'd0,
-                           irq_external_i,        1'b0, // [11:10] MEIP
-                           mip_q[9] | irq_seip_i, 1'b0, // [9:8]   SEIP
-                           irq_timer_i,           1'b0, // [7:6]   MTIP
-                           mip_q[5],              1'b0, // [5:4]   STIP
-                           irq_software_i,        1'b0, // [3:2]   MSIP
-                           mip_q[1],              1'b0  // [1:0]   SSIP
+                           irq_external_i,                           1'b0, // [11:10] MEIP
+                           mip_q[9] | irq_seip_i,                    1'b0, // [9:8]   SEIP
+                           irq_timer_i,                              1'b0, // [7:6]   MTIP
+                           menvcfg_q[63] ? sstc_stip_q : mip_q[5],   1'b0, // [5:4]   STIP
+                           irq_software_i,                           1'b0, // [3:2]   MSIP
+                           mip_q[1],                                 1'b0  // [1:0]   SSIP
                           };
 
     assign csr_mip_o     = mip_val;
@@ -460,6 +478,7 @@ module fursoy_s1_csr
             12'h142: old_csr_val = scause_q;
             12'h143: old_csr_val = stval_q;
             12'h144: old_csr_val = sip_val;
+            12'h14d: old_csr_val = stimecmp_q;
             12'h180: old_csr_val = satp_q;
 
             default: begin
@@ -533,6 +552,7 @@ module fursoy_s1_csr
                                ((priv_is_s && !mcounteren_q[csr_cnt_idx]) ||
                                 (priv_is_u && (!mcounteren_q[csr_cnt_idx] || !scounteren_q[csr_cnt_idx])));
     wire       csr_tvm_bad   = (p0_sys_csr_addr_i == 12'h180) && priv_is_s && mstatus_q[20];
+    wire       csr_sstc_bad  = (p0_sys_csr_addr_i == 12'h14d) && priv_is_s && (!menvcfg_q[63] || !mcounteren_q[1]);
     wire       csr_fp_addr   = (p0_sys_csr_addr_i[11:2] == 10'h000) && (p0_sys_csr_addr_i[1:0] != 2'b00);
     wire       csr_vec_addr  = (p0_sys_csr_addr_i == 12'h008) || (p0_sys_csr_addr_i == 12'h009) ||
                                (p0_sys_csr_addr_i == 12'h00a) || (p0_sys_csr_addr_i == 12'h00f) ||
@@ -541,7 +561,7 @@ module fursoy_s1_csr
     wire       csr_vs_bad    = csr_vec_addr && (eff_vs == 2'b00);
 
     wire       csr_access_illegal = csr_priv_bad || !csr_implemented || (csr_read_only && csr_write_intent) ||
-                                    csr_tvm_bad || csr_cnt_bad || csr_fs_bad || csr_vs_bad;
+                                    csr_tvm_bad || csr_sstc_bad || csr_cnt_bad || csr_fs_bad || csr_vs_bad;
 
     logic sys_illegal;
 
@@ -795,6 +815,8 @@ module fursoy_s1_csr
             scause_q     <= '0;
             stval_q      <= '0;
             satp_q       <= '0;
+            stimecmp_q   <= 64'hFFFF_FFFF_FFFF_FFFF; // S3B-M2b: slice3-v1.md §4.2 reset to MAX_UINT64
+            sstc_stip_q  <= 1'b0;
 
             // Milestone 8 FP CSRs Reset
             frm_q        <= 3'd0;
@@ -1173,12 +1195,23 @@ module fursoy_s1_csr
                                 12'h305: mtvec_q      <= {pending_sys_q.write_val[63:2],
                                                          (pending_sys_q.write_val[1:0] <= 2'b01) ? pending_sys_q.write_val[1:0] : 2'b00};
                                 12'h306: mcounteren_q <= pending_sys_q.write_val & 64'h0000_0000_ffff_ffff;
-                                12'h30a: menvcfg_q    <= pending_sys_q.write_val & 64'd1;
+                                12'h30a: begin // menvcfg (S3B-M2b: STCE[63], CBZE[7], FIOM[0] WARL)
+                                    menvcfg_q             <= pending_sys_q.write_val & 64'h8000_0000_0000_0081;
+                                    sys_redirect_valid_o  <= 1'b1;
+                                    sys_redirect_target_o <= pending_sys_q.pc_p4;
+                                    sys_flush_valid_o     <= 1'b1;
+                                end
                                 12'h340: mscratch_q   <= pending_sys_q.write_val;
                                 12'h341: mepc_q       <= {pending_sys_q.write_val[63:1], 1'b0};
                                 12'h342: mcause_q     <= pending_sys_q.write_val;
                                 12'h343: mtval_q      <= pending_sys_q.write_val;
-                                12'h344: mip_q        <= (mip_q & ~64'h222) | (pending_sys_q.write_val & 64'h222);
+                                12'h344: begin // mip (STIP bit 5 is read-only when menvcfg.STCE == 1)
+                                    if (menvcfg_q[63]) begin
+                                        mip_q <= (mip_q & ~64'h202) | (pending_sys_q.write_val & 64'h202);
+                                    end else begin
+                                        mip_q <= (mip_q & ~64'h222) | (pending_sys_q.write_val & 64'h222);
+                                    end
+                                end
 
                                 // S-mode CSRs
                                 12'h100: begin // sstatus
@@ -1197,13 +1230,24 @@ module fursoy_s1_csr
                                 12'h105: stvec_q      <= {pending_sys_q.write_val[63:2],
                                                          (pending_sys_q.write_val[1:0] <= 2'b01) ? pending_sys_q.write_val[1:0] : 2'b00};
                                 12'h106: scounteren_q <= pending_sys_q.write_val & 64'h0000_0000_ffff_ffff;
-                                12'h10a: senvcfg_q    <= pending_sys_q.write_val & 64'd1;
+                                12'h10a: begin // senvcfg (S3B-M2b: CBZE[7], FIOM[0] WARL)
+                                    senvcfg_q             <= pending_sys_q.write_val & 64'h0000_0000_0000_0081;
+                                    sys_redirect_valid_o  <= 1'b1;
+                                    sys_redirect_target_o <= pending_sys_q.pc_p4;
+                                    sys_flush_valid_o     <= 1'b1;
+                                end
                                 12'h140: sscratch_q   <= pending_sys_q.write_val;
                                 12'h141: sepc_q       <= {pending_sys_q.write_val[63:1], 1'b0};
                                 12'h142: scause_q     <= pending_sys_q.write_val;
                                 12'h143: stval_q      <= pending_sys_q.write_val;
                                 12'h144: begin
                                     if (mideleg_q[1]) mip_q[1] <= pending_sys_q.write_val[1];
+                                end
+                                12'h14d: begin // stimecmp (S3B-M2b: serialize so sstc_stip_q settles before next inst)
+                                    stimecmp_q            <= pending_sys_q.write_val;
+                                    sys_redirect_valid_o  <= 1'b1;
+                                    sys_redirect_target_o <= pending_sys_q.pc_p4;
+                                    sys_flush_valid_o     <= 1'b1;
                                 end
                                 12'h180: begin // satp (Sv39 MODE=8 or Bare MODE=0 with 16-bit ASID)
                                     if (pending_sys_q.write_val[63:60] == 4'h0)
@@ -1279,6 +1323,12 @@ module fursoy_s1_csr
                     12'h142: scause_q    <= test_csr_wdata_i;
                     default: ;
                 endcase
+            end
+
+            // S3B-M2b: Registered Sstc comparator update (mirrors Sail v0.16 mip.STIP tracking on STCE 1->0)
+            sstc_stip_q <= sstc_ge;
+            if (menvcfg_q[63]) begin
+                mip_q[5] <= sstc_ge;
             end
         end
     end

@@ -617,6 +617,8 @@ module fursoy_s1_core
     logic [63:0]       csr_satp;
     pmp_bus_t          csr_pmp_bus;
     logic              csr_pmp_any_sub4k;
+    logic              csr_menvcfg_cbze;
+    logic              csr_senvcfg_cbze;
     logic              csr_redirect_valid;
     logic [63:0]       csr_redirect_target;
     logic              csr_flush_valid;
@@ -1606,6 +1608,8 @@ module fursoy_s1_core
         .satp_o                  (csr_satp),
         .pmp_bus_o               (csr_pmp_bus),
         .pmp_any_sub4k_o         (csr_pmp_any_sub4k),
+        .menvcfg_cbze_o          (csr_menvcfg_cbze),
+        .senvcfg_cbze_o          (csr_senvcfg_cbze),
 
         // Milestone 8 Floating-Point Context Outputs
         .mstatus_fs_o            (mstatus_fs_o),
@@ -1663,6 +1667,7 @@ module fursoy_s1_core
         .irq_software_i          (irq_software_i),
         .irq_external_i          (irq_external_i),
         .irq_seip_i              (irq_seip_i),
+        .mtime_i                 (mtime_i),
 
         // Milestone 9 Phase A: ROB Head Instruction & Pipeline Status
         .rob_empty_i             (rob_count_o == '0),
@@ -3119,6 +3124,8 @@ module fursoy_s1_core
         .mstatus_i               (eff_mstatus),
         .satp_i                  (eff_satp),
         .fcsr_frm_i              (fcsr_frm_o),
+        .menvcfg_cbze_i          (csr_menvcfg_cbze),
+        .senvcfg_cbze_i          (csr_senvcfg_cbze),
         .vtype_i                 (vtype_o),
         .pmp_allow_i             (pmp_allow_i),
         .pmp_bus_i               (csr_pmp_bus),

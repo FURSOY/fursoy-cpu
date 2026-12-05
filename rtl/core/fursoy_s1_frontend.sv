@@ -44,6 +44,8 @@ module fursoy_s1_frontend
     input  logic [63:0]       mstatus_i,
     input  logic [63:0]       satp_i,
     input  logic [2:0]        fcsr_frm_i,
+    input  logic              menvcfg_cbze_i,
+    input  logic              senvcfg_cbze_i,
     input  logic [63:0]       vtype_i,
     input  logic              pmp_allow_i,          // Legacy external PMP override (tied 1 in SoC)
     input  pmp_bus_t          pmp_bus_i,            // Pre-decoded 16-entry PMP bus (Invariant I5)
@@ -1492,6 +1494,8 @@ module fursoy_s1_frontend
         .mstatus_vs_i             (mstatus_i[10:9]),
         .fcsr_frm_i               (fcsr_frm_i),
         .mstatus_tw_i             (mstatus_i[21]),
+        .menvcfg_cbze_i           (menvcfg_cbze_i),
+        .senvcfg_cbze_i           (senvcfg_cbze_i),
         .vtype_i                  (vtype_i),
         .in0_valid_i              (fq_pop0_valid),
         .in0_entry_i              (fq_pop0_entry),

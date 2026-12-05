@@ -165,6 +165,7 @@ module fursoy_s1_sq_ctrl
     output logic [SQ_DEPTH-1:0]          sq_is_sc_o,
     output logic [SQ_DEPTH-1:0]          sq_is_amo_o,
     output logic [SQ_DEPTH-1:0]          sq_is_fence_o,
+    output logic [SQ_DEPTH-1:0]          sq_is_cbo_zero_o,
     output logic [SQ_DEPTH*2-1:0]        sq_size_flat_o,
     output logic [SQ_DEPTH-1:0]          sq_completed_o,
     output logic [SQ_DEPTH-1:0]          sq_sc_success_o,
@@ -184,6 +185,7 @@ module fursoy_s1_sq_ctrl
     output logic                sq_hd_is_sc_o,
     output logic                sq_hd_is_amo_o,
     output logic                sq_hd_is_mmio_o,
+    output logic                sq_hd_is_cbo_zero_o,
     output logic                sq_hd_pa_valid_o,
     output logic                sq_hd_pmp_done_o,
     output logic                sq_hd_data_valid_o,
@@ -311,6 +313,7 @@ module fursoy_s1_sq_ctrl
     logic [SQ_DEPTH-1:0] sq_is_sc_q;
     logic [SQ_DEPTH-1:0] sq_is_amo_q;
     logic [SQ_DEPTH-1:0] sq_is_fence_q;
+    logic [SQ_DEPTH-1:0] sq_is_cbo_zero_q;
     preg_t               sq_pnew_q       [SQ_DEPTH];
     logic [SQ_DEPTH-1:0] sq_sc_success_q;
     logic [SQ_DEPTH-1:0] sq_exc_pend_q;
@@ -349,6 +352,7 @@ module fursoy_s1_sq_ctrl
     assign sq_is_sc_o         = sq_is_sc_q;
     assign sq_is_amo_o        = sq_is_amo_q;
     assign sq_is_fence_o      = sq_is_fence_q;
+    assign sq_is_cbo_zero_o   = sq_is_cbo_zero_q;
     assign sq_completed_o     = sq_completed_q;
     assign sq_sc_success_o    = sq_sc_success_q;
     assign sq_blocks_spec_o   = sq_blocks_spec_q;
@@ -409,7 +413,7 @@ module fursoy_s1_sq_ctrl
     // -------------------------------------------------------------------------
     logic        sq_hd_valid, sq_hd_committed, sq_hd_completed, sq_hd_drained;
     logic        sq_hd_exc_pend, sq_hd_is_sc, sq_hd_sc_succ, sq_hd_is_amo;
-    logic        sq_hd_is_fence, sq_hd_is_mmio, sq_hd_pa_valid, sq_hd_pmp_done, sq_hd_data_valid, sq_hd_is_fp;
+    logic        sq_hd_is_fence, sq_hd_is_mmio, sq_hd_is_cbo_zero, sq_hd_pa_valid, sq_hd_pmp_done, sq_hd_data_valid, sq_hd_is_fp;
     logic        sq_hd_head_match;
     logic [55:0] sq_hd_pa;
     logic [7:0]  sq_hd_mask;
@@ -428,8 +432,9 @@ module fursoy_s1_sq_ctrl
         sq_hd_is_sc      = |(sq_drain_head_oh_q & sq_is_sc_q);
         sq_hd_sc_succ    = |(sq_drain_head_oh_q & sq_sc_success_q);
         sq_hd_is_amo     = |(sq_drain_head_oh_q & sq_is_amo_q);
-        sq_hd_is_fence   = |(sq_drain_head_oh_q & sq_is_fence_q);
-        sq_hd_is_mmio    = |(sq_drain_head_oh_q & sq_is_mmio_q);
+        sq_hd_is_fence    = |(sq_drain_head_oh_q & sq_is_fence_q);
+        sq_hd_is_mmio     = |(sq_drain_head_oh_q & sq_is_mmio_q);
+        sq_hd_is_cbo_zero = |(sq_drain_head_oh_q & sq_is_cbo_zero_q);
         sq_hd_pa_valid   = |(sq_drain_head_oh_q & sq_pa_valid_q);
         sq_hd_pmp_done   = |(sq_drain_head_oh_q & sq_pmp_done_q);
         sq_hd_data_valid = |(sq_drain_head_oh_q & sq_data_valid_q);
@@ -467,6 +472,7 @@ module fursoy_s1_sq_ctrl
     assign sq_hd_is_sc_o           = sq_hd_is_sc;
     assign sq_hd_is_amo_o          = sq_hd_is_amo;
     assign sq_hd_is_mmio_o         = sq_hd_is_mmio;
+    assign sq_hd_is_cbo_zero_o     = sq_hd_is_cbo_zero;
     assign sq_hd_pa_valid_o        = sq_hd_pa_valid;
     assign sq_hd_pmp_done_o        = sq_hd_pmp_done;
     assign sq_hd_data_valid_o      = sq_hd_data_valid;
@@ -590,14 +596,14 @@ module fursoy_s1_sq_ctrl
     assign agu_store_resolve_o = agu_valid_i && !agu_store_squashed && agu_is_store_i &&
                                  !sq_is_fence_q[agu_sq_idx_i] &&
                                  !agu_align_fault_i && dtlb_hit_i && !dtlb_page_fault_i && !dtlb_access_fault_i &&
-                                 !(sq_is_amo_q[agu_sq_idx_i] && !agu0_is_dram_i);
+                                 !((sq_is_amo_q[agu_sq_idx_i] || sq_is_cbo_zero_q[agu_sq_idx_i]) && !agu0_is_dram_i);
     assign agu_sq_rob_idx_o    = sq_rob_idx_q[agu_sq_idx_i];
     assign agu_sq_rob_epoch_o  = sq_rob_epoch_q[agu_sq_idx_i];
 
     assign trt_sq_match_o      = trt_sq_match;
     assign trt_store_resolve_o = trt_sq_match && !sq_is_fence_q[trt_delivery_q_idx_i] &&
                                  !trt_delivery_page_fault_i && !trt_delivery_access_fault_i &&
-                                 !(sq_is_amo_q[trt_delivery_q_idx_i] && !trt_sq_is_dram_i);
+                                 !((sq_is_amo_q[trt_delivery_q_idx_i] || sq_is_cbo_zero_q[trt_delivery_q_idx_i]) && !trt_sq_is_dram_i);
     assign trt_sq_mask_o       = sq_mask_q[trt_delivery_q_idx_i];
     assign trt_sq_rob_idx_o    = sq_rob_idx_q[trt_delivery_q_idx_i];
     assign trt_sq_rob_epoch_o  = sq_rob_epoch_q[trt_delivery_q_idx_i];
@@ -742,7 +748,7 @@ module fursoy_s1_sq_ctrl
 
         sq_alloc0_dv   = 1'b0;
         sq_alloc0_data = 64'd0;
-        if (uop0_class_i == UOP_FENCE) begin
+        if ((uop0_class_i == UOP_FENCE) || (uop0_subop_i == MEM_CBO_ZERO)) begin
             sq_alloc0_dv   = 1'b1;
             sq_alloc0_data = 64'd0;
         end else if (uop0_is_fp_i) begin
@@ -771,7 +777,7 @@ module fursoy_s1_sq_ctrl
 
         sq_alloc1_dv   = 1'b0;
         sq_alloc1_data = 64'd0;
-        if (uop1_class_i == UOP_FENCE) begin
+        if ((uop1_class_i == UOP_FENCE) || (uop1_subop_i == MEM_CBO_ZERO)) begin
             sq_alloc1_dv   = 1'b1;
             sq_alloc1_data = 64'd0;
         end else if (uop1_is_fp_i) begin
@@ -865,23 +871,25 @@ module fursoy_s1_sq_ctrl
                     sq_rob_epoch_q[s] <= uop1_rob_epoch_i;
                     sq_prs2_q[s]      <= uop1_prs2_i;
                     sq_pnew_q[s]      <= uop1_pnew_i;
-                    sq_is_sc_q[s]     <= (uop1_subop_i == MEM_SC_W) || (uop1_subop_i == MEM_SC_D);
-                    sq_is_amo_q[s]    <= (uop1_class_i == UOP_AMO);
-                    sq_is_fence_q[s]  <= (uop1_class_i == UOP_FENCE);
-                    sq_is_fp_q[s]     <= (uop1_class_i != UOP_FENCE) && uop1_is_fp_i;
-                    sq_prs2_fp_q[s]   <= ((uop1_class_i != UOP_FENCE) && uop1_is_fp_i) ? uop1_prs2_fp_i : 6'd0;
+                    sq_is_sc_q[s]       <= (uop1_subop_i == MEM_SC_W) || (uop1_subop_i == MEM_SC_D);
+                    sq_is_amo_q[s]      <= (uop1_class_i == UOP_AMO);
+                    sq_is_fence_q[s]    <= (uop1_class_i == UOP_FENCE);
+                    sq_is_cbo_zero_q[s] <= (uop1_subop_i == MEM_CBO_ZERO);
+                    sq_is_fp_q[s]       <= (uop1_class_i != UOP_FENCE) && uop1_is_fp_i;
+                    sq_prs2_fp_q[s]     <= ((uop1_class_i != UOP_FENCE) && uop1_is_fp_i) ? uop1_prs2_fp_i : 6'd0;
                 end else if (sq_alloc0_oh[s]) begin
-                    sq_sub_op_q[s]    <= uop0_subop_i;
-                    sq_size_q[s]      <= uop0_size_i;
-                    sq_rob_idx_q[s]   <= uop0_rob_idx_i;
-                    sq_rob_epoch_q[s] <= uop0_rob_epoch_i;
-                    sq_prs2_q[s]      <= uop0_prs2_i;
-                    sq_pnew_q[s]      <= uop0_pnew_i;
-                    sq_is_sc_q[s]     <= (uop0_subop_i == MEM_SC_W) || (uop0_subop_i == MEM_SC_D);
-                    sq_is_amo_q[s]    <= (uop0_class_i == UOP_AMO);
-                    sq_is_fence_q[s]  <= (uop0_class_i == UOP_FENCE);
-                    sq_is_fp_q[s]     <= (uop0_class_i != UOP_FENCE) && uop0_is_fp_i;
-                    sq_prs2_fp_q[s]   <= ((uop0_class_i != UOP_FENCE) && uop0_is_fp_i) ? uop0_prs2_fp_i : 6'd0;
+                    sq_sub_op_q[s]      <= uop0_subop_i;
+                    sq_size_q[s]        <= uop0_size_i;
+                    sq_rob_idx_q[s]     <= uop0_rob_idx_i;
+                    sq_rob_epoch_q[s]   <= uop0_rob_epoch_i;
+                    sq_prs2_q[s]        <= uop0_prs2_i;
+                    sq_pnew_q[s]        <= uop0_pnew_i;
+                    sq_is_sc_q[s]       <= (uop0_subop_i == MEM_SC_W) || (uop0_subop_i == MEM_SC_D);
+                    sq_is_amo_q[s]      <= (uop0_class_i == UOP_AMO);
+                    sq_is_fence_q[s]    <= (uop0_class_i == UOP_FENCE);
+                    sq_is_cbo_zero_q[s] <= (uop0_subop_i == MEM_CBO_ZERO);
+                    sq_is_fp_q[s]       <= (uop0_class_i != UOP_FENCE) && uop0_is_fp_i;
+                    sq_prs2_fp_q[s]     <= ((uop0_class_i != UOP_FENCE) && uop0_is_fp_i) ? uop0_prs2_fp_i : 6'd0;
                 end
             end
 
@@ -913,12 +921,16 @@ module fursoy_s1_sq_ctrl
                           (sq_alloc0_oh[s] ? (uop0_class_i == UOP_FENCE) : sq_is_fence_q[s]);
             wire s_am_n = sq_alloc1_oh[s] ? (uop1_class_i == UOP_AMO) :
                           (sq_alloc0_oh[s] ? (uop0_class_i == UOP_AMO) : sq_is_amo_q[s]);
+            wire s_cz_n = sq_alloc1_oh[s] ? (uop1_subop_i == MEM_CBO_ZERO) :
+                          (sq_alloc0_oh[s] ? (uop0_subop_i == MEM_CBO_ZERO) : sq_is_cbo_zero_q[s]);
 
             wire s_agu_hit     = sq_agu_oh[s] && !agu_align_fault_i && dtlb_hit_i;
             wire s_agu_dtlb_ex = s_agu_hit && !sq_is_fence_q[s] &&
-                                 (dtlb_page_fault_i || dtlb_access_fault_i || (sq_is_amo_q[s] && !agu0_is_dram_i));
+                                 (dtlb_page_fault_i || dtlb_access_fault_i ||
+                                  ((sq_is_amo_q[s] || sq_is_cbo_zero_q[s]) && !agu0_is_dram_i));
             wire s_trt_ex      = sq_trt_oh[s] && !sq_is_fence_q[s] &&
-                                 (trt_delivery_page_fault_i || trt_delivery_access_fault_i || (sq_is_amo_q[s] && !trt_sq_is_dram_i));
+                                 (trt_delivery_page_fault_i || trt_delivery_access_fault_i ||
+                                  ((sq_is_amo_q[s] || sq_is_cbo_zero_q[s]) && !trt_sq_is_dram_i));
 
             always_ff @(posedge clk_i) begin
                 if (rst_i) begin
@@ -944,8 +956,8 @@ module fursoy_s1_sq_ctrl
                     sq_pa_valid_q[s]   <= s_pv_n;
                     sq_drained_q[s]    <= s_dr_n;
                     sq_completed_q[s]  <= s_cp_n;
-                    sq_blocks_spec_q[s]<= s_v_n && !s_dr_n && (s_fn_n || (s_am_n && !s_cp_n));
-                    sq_unres_pa_q[s]   <= s_v_n && !s_dr_n && !s_fn_n && !s_am_n && !s_pv_n;
+                    sq_blocks_spec_q[s]<= s_v_n && !s_dr_n && (s_fn_n || s_cz_n || (s_am_n && !s_cp_n));
+                    sq_unres_pa_q[s]   <= s_v_n && !s_dr_n && !s_fn_n && !s_am_n && !s_cz_n && !s_pv_n;
                     sq_live_pa_q[s]    <= s_v_n && !s_dr_n && s_pv_n;
                     sq_head_match_q[s] <= !sq_alloc_any_oh[s] && sq_surviving_mask[s] && !sq_committed_q[s] && !sq_completed_q[s] &&
                                           (sq_is_sc_q[s] || sq_is_amo_q[s]) && (sq_rob_idx_q[s] == rob_head_i);
@@ -956,8 +968,8 @@ module fursoy_s1_sq_ctrl
                                           (sq_alloc0_oh[s] ? sq_alloc0_dv : (sq_data_valid_q[s] || sq_snoop_we[s]));
                     sq_mask_q[s]       <= sq_alloc_any_oh[s] ? 8'd0 : (sq_agu_oh[s] ? agu_byte_mask_i : sq_mask_q[s]);
                     sq_is_mmio_q[s]    <= sq_alloc_any_oh[s] ? 1'b0 :
-                                          (sq_trt_oh[s] ? (!sq_is_fence_q[s] && !trt_sq_is_dram_i) :
-                                           (s_agu_hit   ? (!sq_is_fence_q[s] && !agu0_is_dram_i)   : sq_is_mmio_q[s]));
+                                          (sq_trt_oh[s] ? (!sq_is_fence_q[s] && !sq_is_cbo_zero_q[s] && !trt_sq_is_dram_i) :
+                                           (s_agu_hit   ? (!sq_is_fence_q[s] && !sq_is_cbo_zero_q[s] && !agu0_is_dram_i)   : sq_is_mmio_q[s]));
                     sq_sc_success_q[s] <= sq_alloc_any_oh[s] ? 1'b0 :
                                           ((sq_p2_comp_oh[s] && sq_is_sc_q[s]) ? sc_ok_i : sq_sc_success_q[s]);
                     sq_pmp_done_q[s]   <= sq_alloc1_oh[s] ? (uop1_class_i == UOP_FENCE) :
@@ -1013,10 +1025,10 @@ module fursoy_s1_sq_ctrl
                     (!sq_pa_valid_q[si] || sq_is_fence_q[si] || sq_is_amo_q[si])) begin
                     $fatal(1, "[LSU QUEUES ASSERTION FAILED] Failed SC had unresolved PA or fence/AMO flag at SQ slot %0d!", si);
                 end
-                if (sq_blocks_spec_q[si] !== (sq_valid_q[si] && !sq_drained_q[si] && (sq_is_fence_q[si] || (sq_is_amo_q[si] && !sq_completed_q[si])))) begin
+                if (sq_blocks_spec_q[si] !== (sq_valid_q[si] && !sq_drained_q[si] && (sq_is_fence_q[si] || sq_is_cbo_zero_q[si] || (sq_is_amo_q[si] && !sq_completed_q[si])))) begin
                     $fatal(1, "[LSU QUEUES ASSERTION FAILED] sq_blocks_spec_q[%0d] mismatch!", si);
                 end
-                if (sq_unres_pa_q[si] !== (sq_valid_q[si] && !sq_drained_q[si] && !sq_is_fence_q[si] && !sq_is_amo_q[si] && !sq_pa_valid_q[si])) begin
+                if (sq_unres_pa_q[si] !== (sq_valid_q[si] && !sq_drained_q[si] && !sq_is_fence_q[si] && !sq_is_amo_q[si] && !sq_is_cbo_zero_q[si] && !sq_pa_valid_q[si])) begin
                     $fatal(1, "[LSU QUEUES ASSERTION FAILED] sq_unres_pa_q[%0d] mismatch!", si);
                 end
                 if (sq_live_pa_q[si] !== (sq_valid_q[si] && !sq_drained_q[si] && sq_pa_valid_q[si])) begin

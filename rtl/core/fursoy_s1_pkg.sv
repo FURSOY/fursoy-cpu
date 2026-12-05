@@ -573,7 +573,9 @@ package fursoy_s1_pkg;
         VEC_VSRL      = 8'd211,
         VEC_VSRA      = 8'd212,
         VEC_VMIN      = 8'd213,
-            VEC_VMAX      = 8'd214
+        VEC_VMAX      = 8'd214,
+        // Slice-3B S3B-M2b Zicboz Cache-Block Zero
+        MEM_CBO_ZERO  = 8'd215
     } uop_subop_t;
 
     // -------------------------------------------------------------------------

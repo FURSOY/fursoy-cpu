@@ -92,6 +92,7 @@ struct L1dHarness {
         dut.store_drain_pa_i = 0;
         dut.store_drain_mask_i = 0;
         dut.store_drain_data_i = 0;
+        dut.store_drain_is_cbo_zero_i = 0;
         dut.sc_acquire_valid_i = 0;
         dut.sc_acquire_pa_i = 0;
         dut.sc_acquire_mask_i = 0;
@@ -1109,6 +1110,283 @@ static void test_s3a_m3_stride_prefetcher() {
                 TEST_SMP_EN);
 }
 
+// -----------------------------------------------------------------------------
+// Test 7 (S3B-M2b): Zicboz cbo.zero 64B Cache-Block Zeroing (Hit-M, Hit-S
+// COH_UPGRADE, Cold Miss COH_GETM, Dirty-Victim Eviction, WBB Hit)
+// -----------------------------------------------------------------------------
+static void test_s3b_m2b_cbo_zero() {
+    L1dHarness h;
+    h.reset();
+
+    auto issue_cbo_zero = [&](uint64_t pa, bool *saw_upgrade, bool *saw_getm) {
+        bool done = false;
+        if (saw_upgrade) *saw_upgrade = false;
+        if (saw_getm) *saw_getm = false;
+        for (int cyc = 0; cyc < 120 && !done; cyc++) {
+            h.clear_inputs();
+            h.dut.store_drain_valid_i       = 1;
+            h.dut.store_drain_sq_idx_i      = 2;
+            h.dut.store_drain_pa_i          = pa;
+            h.dut.store_drain_mask_i        = 0x01; // Intentionally non-0xFF; RTL must force 8'hFF
+            h.dut.store_drain_data_i        = 0xDEADBEEFCAFEBABEULL; // Intentionally non-0; RTL must force 0
+            h.dut.store_drain_is_cbo_zero_i = 1;
+            h.dut.eval();
+            if (h.dut.bus_rd_req_valid_o && h.dut.bus_rd_req_addr_o == (pa >> 6)) {
+                if (h.dut.bus_rd_req_op_o == COH_UPGRADE && saw_upgrade) *saw_upgrade = true;
+                if (h.dut.bus_rd_req_op_o == COH_GETM    && saw_getm)    *saw_getm    = true;
+            }
+            if (h.dut.store_drain_done_o) {
+                done = true;
+            }
+            h.tick();
+        }
+        assert(done && "S3B-M2b cbo.zero timed out!");
+    };
+
+    auto read_word = [&](uint64_t pa) -> uint64_t {
+        bool issued = false;
+        for (int cyc = 0; cyc < 80; cyc++) {
+            h.clear_inputs();
+            if (!issued) {
+                h.dut.load0_req_valid_i     = 1;
+                h.dut.load0_req_pa_i        = pa;
+                h.dut.load0_req_lq_idx_i    = 3;
+                h.dut.load0_req_size_i      = SZ_D;
+                h.dut.load0_req_rob_idx_i   = 5;
+                h.dut.load0_req_rob_epoch_i = 1;
+            }
+            h.dut.eval();
+            if (!issued && h.dut.load0_req_ready_o) issued = true;
+            if (h.dut.load0_rsp_valid_o && h.dut.load0_rsp_hit_o) {
+                uint64_t v = h.dut.load0_rsp_data_o;
+                h.tick();
+                return v;
+            }
+            if (h.dut.refill_comp_valid_o) {
+                uint64_t v = h.dut.refill_comp_data_o;
+                h.tick();
+                return v;
+            }
+            h.tick();
+        }
+        assert(false && "read_word timed out in Test 7!");
+        return 0;
+    };
+
+    auto verify_line_all_zero = [&](uint64_t line_pa) {
+        for (int b = 0; b < 8; b++) {
+            uint64_t got = read_word(line_pa + uint64_t(b) * 8ULL);
+            if (got != 0ULL) {
+                std::fprintf(stderr, "FAIL cbo.zero: PA=0x%llx bank %d expected 0 got 0x%016llx\n",
+                             (unsigned long long)line_pa, b, (unsigned long long)got);
+                std::abort();
+            }
+        }
+    };
+
+    auto verify_line_nonzero = [&](uint64_t line_pa) {
+        uint64_t exp = h.line_ref(line_pa >> 6)[0];
+        uint64_t got = read_word(line_pa);
+        assert(got == exp && exp != 0ULL && "Adjacent line corrupted by cbo.zero!");
+    };
+
+    // 7a. Cold Miss (COH_GETM) with unaligned offset (+0x23) -> all 64B zeroed, adjacent lines intact
+    const uint64_t line_cold = 0x80100040ULL;
+    const uint64_t line_adj0 = 0x80100000ULL;
+    const uint64_t line_adj1 = 0x80100080ULL;
+    bool saw_upg = false, saw_getm = false;
+    issue_cbo_zero(line_cold + 0x23ULL, &saw_upg, &saw_getm);
+    if (TEST_SMP_EN) assert(saw_getm && "cbo.zero cold miss must issue COH_GETM in SMP!");
+    verify_line_all_zero(line_cold);
+    verify_line_nonzero(line_adj0);
+    verify_line_nonzero(line_adj1);
+
+    // 7b. Hit-in-M: write a non-zero store into line_hitm (dirty in M), then cbo.zero with unaligned +0x3F
+    const uint64_t line_hitm = 0x80101000ULL;
+    for (int cyc = 0; cyc < 80; cyc++) {
+        h.clear_inputs();
+        h.dut.store_drain_valid_i = 1;
+        h.dut.store_drain_pa_i    = line_hitm + 0x18ULL;
+        h.dut.store_drain_mask_i  = 0xFF;
+        h.dut.store_drain_data_i  = 0x1122334455667788ULL;
+        h.dut.eval();
+        bool d = h.dut.store_drain_done_o;
+        h.tick();
+        if (d) break;
+    }
+    assert(read_word(line_hitm + 0x18ULL) == 0x1122334455667788ULL);
+    issue_cbo_zero(line_hitm + 0x3FULL, &saw_upg, &saw_getm);
+    assert(!saw_upg && !saw_getm && "cbo.zero hit-in-M must not issue bus request!");
+    verify_line_all_zero(line_hitm);
+
+    // 7c. Hit-in-S (SMP=1): load line in MESI_S, then cbo.zero -> must COH_UPGRADE and zero all 64B
+    const uint64_t line_hits = 0x80102000ULL;
+    uint64_t orig_s = h.warm_line(line_hits, MESI_S);
+    assert(orig_s != 0ULL);
+    issue_cbo_zero(line_hits + 0x0DULL, &saw_upg, &saw_getm);
+    if (TEST_SMP_EN) assert(saw_upg && "cbo.zero hit-in-S must issue COH_UPGRADE in SMP!");
+    verify_line_all_zero(line_hits);
+
+    // 7d. Dirty-victim eviction + WBB hit: fill all 4 ways of Set 5 with dirty lines, evict Way 0 into WBB,
+    //     and immediately hit WBB with cbo.zero (while bus_wr_req_ready_i is stalled) -> DRAM gets 8x0!
+    const uint64_t set5_base = 0x80110000ULL + (5ULL << 6);
+    for (int w = 0; w < 4; w++) {
+        uint64_t lpa = set5_base + (uint64_t(w) << 12);
+        for (int cyc = 0; cyc < 80; cyc++) {
+            h.clear_inputs();
+            h.dut.store_drain_valid_i = 1;
+            h.dut.store_drain_pa_i    = lpa + 0x20ULL;
+            h.dut.store_drain_mask_i  = 0xFF;
+            h.dut.store_drain_data_i  = 0xA5A5000000000000ULL | uint64_t(w + 1);
+            h.dut.eval();
+            bool d = h.dut.store_drain_done_o;
+            h.tick();
+            if (d) break;
+        }
+    }
+    // 5th line in Set 5 via cbo.zero -> evicts dirty victim into WBB and zeroes 5th line
+    const uint64_t line_5th = set5_base + (4ULL << 12);
+    issue_cbo_zero(line_5th + 0x11ULL, &saw_upg, &saw_getm);
+    verify_line_all_zero(line_5th);
+
+    // Verify backing data + dirty state for line_cold, line_hitm, line_hits, line_5th:
+    // - UP (SMP=0): dcache_clean_all sweeps all dirty lines to DRAM -> DRAM has 8x0
+    // - SMP (SMP=1): dcache_clean_all only drains WBB, so verify each line via SNOOP_GETM (2'b11)
+    //   returning snoop_rsp_was_dirty_o==1, snoop_rsp_has_data_o==1, and 512 bits of 0!
+    if (!TEST_SMP_EN) {
+        bool clean_done = false;
+        for (int cyc = 0; cyc < 4000 && !clean_done; cyc++) {
+            h.clear_inputs();
+            h.dut.dcache_clean_all_req_i = 1;
+            h.dut.eval();
+            if (h.dut.dcache_clean_all_done_o) clean_done = true;
+            h.tick();
+        }
+        assert(clean_done && "dcache_clean_all timed out in Test 7!");
+        for (int i = 0; i < 40; i++) { h.clear_inputs(); h.tick(); }
+        for (uint64_t lpa : {line_cold, line_hitm, line_hits, line_5th}) {
+            const auto &ln = h.line_ref(lpa >> 6);
+            for (int b = 0; b < 8; b++) {
+                assert(ln[b] == 0ULL && "DRAM backing store not zeroed after cbo.zero + clean!");
+            }
+        }
+        // Evicted dirty victims in set 5 (ways 0..3) must retain their non-zero written words in DRAM
+        for (int w = 0; w < 4; w++) {
+            uint64_t lpa = set5_base + (uint64_t(w) << 12);
+            const auto &ln = h.line_ref(lpa >> 6);
+            assert(ln[4] == (0xA5A5000000000000ULL | uint64_t(w + 1)) &&
+                   "Dirty victim corrupted during cbo.zero conflict eviction!");
+        }
+    } else {
+        for (int i = 0; i < 40; i++) { h.clear_inputs(); h.tick(); }
+        for (uint64_t lpa : {line_cold, line_hitm, line_hits, line_5th}) {
+            bool snp_sent = false, snp_done = false;
+            for (int cyc = 0; cyc < 40 && !snp_done; cyc++) {
+                h.clear_inputs();
+                if (!snp_sent) {
+                    h.dut.snoop_req_valid_i = 1;
+                    h.dut.snoop_req_addr_i  = lpa >> 6;
+                    h.dut.snoop_req_type_i  = 3; // SNOOP_GETM (read + inv)
+                }
+                h.dut.eval();
+                if (!snp_sent && h.dut.snoop_req_ready_o) snp_sent = true;
+                if (h.dut.snoop_rsp_valid_o) {
+                    assert(h.dut.snoop_rsp_has_data_o == 1 && "cbo.zero line missing data on SNOOP_GETM!");
+                    assert(h.dut.snoop_rsp_was_dirty_o == 1 && "cbo.zero line not dirty on SNOOP_GETM!");
+                    for (int w = 0; w < 16; w++) {
+                        assert(h.dut.snoop_rsp_data_o[w] == 0u && "SNOOP_GETM data non-zero after cbo.zero!");
+                    }
+                    snp_done = true;
+                }
+                h.tick();
+            }
+            assert(snp_done && "SNOOP_GETM timed out in Test 7!");
+        }
+        // Confirm the evicted Set 5 victim retained its non-zero written word in DRAM
+        int evicted_ok = 0;
+        for (int w = 0; w < 4; w++) {
+            uint64_t lpa = set5_base + (uint64_t(w) << 12);
+            const auto &ln = h.line_ref(lpa >> 6);
+            if (ln[4] == (0xA5A5000000000000ULL | uint64_t(w + 1))) evicted_ok++;
+        }
+        assert(evicted_ok >= 1 && "Expected at least one Set 5 dirty victim cleanly written back to DRAM!");
+    }
+
+    // 7e. Direct WBB hit by cbo.zero: hold bus_wr_req_ready_i=0 while evicting a dirty line into WBB,
+    //     then issue cbo.zero to that exact victim line -> WBB entry becomes 512'd0 -> drain to DRAM!
+    const uint64_t set6_base = 0x80120000ULL + (6ULL << 6);
+    for (int w = 0; w < 4; w++) {
+        uint64_t lpa = set6_base + (uint64_t(w) << 12);
+        for (int cyc = 0; cyc < 80; cyc++) {
+            h.clear_inputs();
+            h.dut.store_drain_valid_i = 1;
+            h.dut.store_drain_pa_i    = lpa + 0x08ULL;
+            h.dut.store_drain_mask_i  = 0xFF;
+            h.dut.store_drain_data_i  = 0x5A5A000000000000ULL | uint64_t(w + 1);
+            h.dut.eval();
+            bool d = h.dut.store_drain_done_o;
+            h.tick();
+            if (d) break;
+        }
+    }
+    // Stall WBB drain while evicting Set 6 victim with a load miss to 5th line
+    const uint64_t set6_5th = set6_base + (4ULL << 12);
+    uint64_t evicted_wbb_line = 0;
+    {
+        bool ld_issued = false;
+        for (int cyc = 0; cyc < 40; cyc++) {
+            h.clear_inputs();
+            h.dut.bus_wr_req_ready_i = 0; // hold WBB entry resident (not draining!)
+            if (!ld_issued) {
+                h.dut.load0_req_valid_i = 1;
+                h.dut.load0_req_pa_i    = set6_5th;
+                h.dut.load0_req_lq_idx_i = 1;
+                h.dut.load0_req_size_i  = SZ_D;
+                h.dut.load0_req_rob_idx_i = 2;
+                h.dut.load0_req_rob_epoch_i = 1;
+            }
+            h.dut.eval();
+            if (!ld_issued && h.dut.load0_req_ready_o) ld_issued = true;
+            if (h.dut.bus_wr_req_valid_o) {
+                evicted_wbb_line = h.dut.bus_wr_req_addr_o << 6;
+                h.tick();
+                break;
+            }
+            h.tick();
+        }
+    }
+    assert(evicted_wbb_line != 0ULL && "Failed to trap dirty victim in WBB for Test 7e!");
+    // Issue cbo.zero to evicted_wbb_line while bus_wr_req_ready_i stays 0 (hits WBB directly!)
+    {
+        bool cz_done = false;
+        for (int cyc = 0; cyc < 40 && !cz_done; cyc++) {
+            h.clear_inputs();
+            h.dut.bus_wr_req_ready_i        = 0;
+            h.dut.store_drain_valid_i       = 1;
+            h.dut.store_drain_sq_idx_i      = 3;
+            h.dut.store_drain_pa_i          = evicted_wbb_line + 0x15ULL;
+            h.dut.store_drain_mask_i        = 0x01;
+            h.dut.store_drain_data_i        = 0xBAD0ULL;
+            h.dut.store_drain_is_cbo_zero_i = 1;
+            h.dut.eval();
+            if (h.dut.store_drain_done_o) cz_done = true;
+            h.tick();
+        }
+        assert(cz_done && "cbo.zero WBB hit timed out in Test 7e!");
+    }
+    // Release WBB writeback and verify DRAM received all 8x0 for evicted_wbb_line!
+    for (int i = 0; i < 40; i++) { h.clear_inputs(); h.tick(); }
+    {
+        const auto &ln = h.line_ref(evicted_wbb_line >> 6);
+        for (int b = 0; b < 8; b++) {
+            assert(ln[b] == 0ULL && "WBB hit cbo.zero did not zero all 512 bits before DRAM writeback!");
+        }
+    }
+
+    std::printf("  [PASS] Test 7 (SMP=%d): S3B-M2b Zicboz cbo.zero (Cold Miss COH_GETM, Hit-M, Hit-S COH_UPGRADE, Dirty Eviction, WBB Hit)\n",
+                TEST_SMP_EN);
+}
+
 int main() {
     std::printf("=== Fursoy S3A-M2b Standalone fursoy_s1_l1d Sync-SRAM Unit & Torture Suite (SMP=%d) ===\n", TEST_SMP_EN);
     test_i1_and_dual_load_arb();
@@ -1117,6 +1395,7 @@ int main() {
     test_store_ptw_wbb_clean();
     test_p01_ptw_wbb_pending_race();
     test_s3a_m3_stride_prefetcher();
+    test_s3b_m2b_cbo_zero();
     for (uint32_t s = 0; s < 5; s++) {
         test_random_torture(0x3A2B0001u + s * 0x101u + uint32_t(TEST_SMP_EN) * 0x99u);
     }
