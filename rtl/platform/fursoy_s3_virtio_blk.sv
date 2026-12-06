@@ -175,6 +175,8 @@ module fursoy_s3_virtio_blk #(
     logic [63:0] q_used_q;
     logic        notify_pend_q;
     logic        dev_reset_pend_q;
+    logic        reset_wait_dma_q;
+    logic        reset_wait_blk_q;
 
     assign irq_o = irq_used_q || irq_cfg_q;
 
@@ -368,7 +370,12 @@ module fursoy_s3_virtio_blk #(
         end
     end
 
-    // Drive Coherent DMA Master Outputs
+    // Shared guard for ST_RD_DESC (prevents unauthorized DMA on OOB/cyclic/non-DRAM descriptors)
+    wire rd_desc_ok = (cur_desc_idx_q < {8'd0, queue_num_q}) &&
+                      (chain_cnt_q < queue_num_q[6:0]) &&
+                      range_in_dram(desc_entry_addr, 32'd16);
+
+    // Drive Coherent DMA Master Outputs (unconditionally gated by !dev_reset_pend_q)
     always_comb begin
         dma_req_valid_o = 1'b0;
         dma_req_write_o = 1'b0;
@@ -376,68 +383,70 @@ module fursoy_s3_virtio_blk #(
         dma_req_wdata_o = 512'd0;
         dma_req_wstrb_o = 64'd0;
 
-        if (used_idx_phase_q == 2'd1) begin
-            dma_req_valid_o = 1'b1;
-            dma_req_write_o = 1'b1;
-            dma_req_addr_o  = used_idx_addr[55:6];
-            dma_req_wdata_o = wr_uidx_data;
-            dma_req_wstrb_o = wr_uidx_strb;
-        end else if (used_idx_phase_q == 2'd0) begin
-            case (state_q)
-                ST_RD_AVAIL_IDX: begin
-                    dma_req_valid_o = 1'b1;
-                    dma_req_write_o = 1'b0;
-                    dma_req_addr_o  = avail_idx_addr[55:6];
-                end
-                ST_RD_AVAIL_RING: begin
-                    dma_req_valid_o = 1'b1;
-                    dma_req_write_o = 1'b0;
-                    dma_req_addr_o  = avail_ring_addr[55:6];
-                end
-                ST_RD_DESC: begin
-                    dma_req_valid_o = 1'b1;
-                    dma_req_write_o = 1'b0;
-                    dma_req_addr_o  = desc_entry_addr[55:6];
-                end
-                ST_HDR_DMA_RD, ST_OUT_DMA_RD: begin
-                    dma_req_valid_o = 1'b1;
-                    dma_req_write_o = 1'b0;
-                    dma_req_addr_o  = cur_addr_q[55:6];
-                end
-                ST_IN_DMA_WR, ST_GETID_DMA_WR: begin
-                    dma_req_valid_o = 1'b1;
-                    dma_req_write_o = 1'b1;
-                    dma_req_addr_o  = dma_line_addr_q;
-                    dma_req_wdata_o = dma_buf_q;
-                    dma_req_wstrb_o = dma_wstrb_q;
-                end
-                ST_WR_STATUS: begin
-                    dma_req_valid_o = 1'b1;
-                    dma_req_write_o = 1'b1;
-                    dma_req_addr_o  = desc_addr_q[55:6];
-                    dma_req_wdata_o = wr_status_data;
-                    dma_req_wstrb_o = wr_status_strb;
-                end
-                ST_WR_USED_ID: begin
-                    dma_req_valid_o = 1'b1;
-                    dma_req_write_o = 1'b1;
-                    dma_req_addr_o  = used_id_addr[55:6];
-                    dma_req_wdata_o = wr_uid_data;
-                    dma_req_wstrb_o = wr_uid_strb;
-                end
-                ST_WR_USED_LEN: begin
-                    dma_req_valid_o = 1'b1;
-                    dma_req_write_o = 1'b1;
-                    dma_req_addr_o  = used_len_addr[55:6];
-                    dma_req_wdata_o = wr_ulen_data;
-                    dma_req_wstrb_o = wr_ulen_strb;
-                end
-                default: ;
-            endcase
+        if (!dev_reset_pend_q) begin
+            if (used_idx_phase_q == 2'd1) begin
+                dma_req_valid_o = 1'b1;
+                dma_req_write_o = 1'b1;
+                dma_req_addr_o  = used_idx_addr[55:6];
+                dma_req_wdata_o = wr_uidx_data;
+                dma_req_wstrb_o = wr_uidx_strb;
+            end else if (used_idx_phase_q == 2'd0) begin
+                case (state_q)
+                    ST_RD_AVAIL_IDX: begin
+                        dma_req_valid_o = 1'b1;
+                        dma_req_write_o = 1'b0;
+                        dma_req_addr_o  = avail_idx_addr[55:6];
+                    end
+                    ST_RD_AVAIL_RING: begin
+                        dma_req_valid_o = 1'b1;
+                        dma_req_write_o = 1'b0;
+                        dma_req_addr_o  = avail_ring_addr[55:6];
+                    end
+                    ST_RD_DESC: begin
+                        dma_req_valid_o = rd_desc_ok;
+                        dma_req_write_o = 1'b0;
+                        dma_req_addr_o  = desc_entry_addr[55:6];
+                    end
+                    ST_HDR_DMA_RD, ST_OUT_DMA_RD: begin
+                        dma_req_valid_o = 1'b1;
+                        dma_req_write_o = 1'b0;
+                        dma_req_addr_o  = cur_addr_q[55:6];
+                    end
+                    ST_IN_DMA_WR, ST_GETID_DMA_WR: begin
+                        dma_req_valid_o = 1'b1;
+                        dma_req_write_o = 1'b1;
+                        dma_req_addr_o  = dma_line_addr_q;
+                        dma_req_wdata_o = dma_buf_q;
+                        dma_req_wstrb_o = dma_wstrb_q;
+                    end
+                    ST_WR_STATUS: begin
+                        dma_req_valid_o = 1'b1;
+                        dma_req_write_o = 1'b1;
+                        dma_req_addr_o  = desc_addr_q[55:6];
+                        dma_req_wdata_o = wr_status_data;
+                        dma_req_wstrb_o = wr_status_strb;
+                    end
+                    ST_WR_USED_ID: begin
+                        dma_req_valid_o = 1'b1;
+                        dma_req_write_o = 1'b1;
+                        dma_req_addr_o  = used_id_addr[55:6];
+                        dma_req_wdata_o = wr_uid_data;
+                        dma_req_wstrb_o = wr_uid_strb;
+                    end
+                    ST_WR_USED_LEN: begin
+                        dma_req_valid_o = 1'b1;
+                        dma_req_write_o = 1'b1;
+                        dma_req_addr_o  = used_len_addr[55:6];
+                        dma_req_wdata_o = wr_ulen_data;
+                        dma_req_wstrb_o = wr_ulen_strb;
+                    end
+                    default: ;
+                endcase
+            end
         end
     end
 
-    // Drive Backing-Store Sector Outputs
+    // Drive Backing-Store Sector Outputs (unconditionally gated by !dev_reset_pend_q)
     always_comb begin
         blk_req_valid_o  = 1'b0;
         blk_req_write_o  = 1'b0;
@@ -446,7 +455,7 @@ module fursoy_s3_virtio_blk #(
         blk_req_beat_o   = beat_q;
         blk_req_wdata_o  = sec_buf_q;
 
-        if (used_idx_phase_q == 2'd0) begin
+        if (!dev_reset_pend_q && (used_idx_phase_q == 2'd0)) begin
             case (state_q)
                 ST_BLK_FLUSH: begin
                     blk_req_valid_o = 1'b1;
@@ -465,7 +474,7 @@ module fursoy_s3_virtio_blk #(
         end
     end
 
-    // Helper: is an external DMA or backing-store transaction currently awaiting response?
+    // Helper: exact pending external responses & same-cycle completion indicator
     wire awaiting_dma_rsp = (used_idx_phase_q == 2'd2) ||
                             ((used_idx_phase_q == 2'd0) &&
                              ((state_q == ST_RD_AVAIL_IDX_W)  ||
@@ -482,8 +491,9 @@ module fursoy_s3_virtio_blk #(
                             ((state_q == ST_BLK_FLUSH_W) ||
                              (state_q == ST_IN_BLK_RD_W) ||
                              (state_q == ST_OUT_BLK_WR_W));
-    wire dma_req_accepted = dma_req_valid_o && dma_req_ready_i;
-    wire blk_req_accepted = blk_req_valid_o && blk_req_ready_i;
+    wire dma_still_inflight = (awaiting_dma_rsp && !dma_rsp_valid_i) || (dma_req_valid_o && dma_req_ready_i);
+    wire blk_still_inflight = (awaiting_blk_rsp && !blk_rsp_valid_i) || (blk_req_valid_o && blk_req_ready_i);
+    wire used_idx_complete  = !dev_reset_pend_q && (used_idx_phase_q == 2'd2) && dma_rsp_valid_i;
 
     // =========================================================================
     // 3. Sequential MMIO + DMA State Machine
@@ -502,6 +512,8 @@ module fursoy_s3_virtio_blk #(
             q_used_q         <= 64'd0;
             notify_pend_q    <= 1'b0;
             dev_reset_pend_q <= 1'b0;
+            reset_wait_dma_q <= 1'b0;
+            reset_wait_blk_q <= 1'b0;
 
             rsp_valid_q      <= 1'b0;
             rsp_error_q      <= 1'b0;
@@ -547,22 +559,13 @@ module fursoy_s3_virtio_blk #(
             // B. DMA & Virtqueue FSM Progression
             // -----------------------------------------------------------------
             if (dev_reset_pend_q) begin
-                // Drain any single in-flight DMA/blk response cleanly before returning to ST_IDLE
-                if (awaiting_dma_rsp) begin
-                    if (dma_rsp_valid_i) begin
-                        state_q          <= ST_IDLE;
-                        used_idx_phase_q <= 2'd0;
-                        dev_reset_pend_q <= 1'b0;
-                        status_q         <= 8'd0;
-                    end
-                end else if (awaiting_blk_rsp) begin
-                    if (blk_rsp_valid_i) begin
-                        state_q          <= ST_IDLE;
-                        used_idx_phase_q <= 2'd0;
-                        dev_reset_pend_q <= 1'b0;
-                        status_q         <= 8'd0;
-                    end
-                end else begin
+                // Drain genuinely pending external DMA/blk responses before releasing Status=0
+                logic next_wait_dma, next_wait_blk;
+                next_wait_dma    = reset_wait_dma_q && !dma_rsp_valid_i;
+                next_wait_blk    = reset_wait_blk_q && !blk_rsp_valid_i;
+                reset_wait_dma_q <= next_wait_dma;
+                reset_wait_blk_q <= next_wait_blk;
+                if (!next_wait_dma && !next_wait_blk) begin
                     state_q          <= ST_IDLE;
                     used_idx_phase_q <= 2'd0;
                     dev_reset_pend_q <= 1'b0;
@@ -643,10 +646,8 @@ module fursoy_s3_virtio_blk #(
                     end
 
                     ST_RD_DESC: begin
-                        if ((cur_desc_idx_q >= {8'd0, queue_num_q}) ||
-                            (chain_cnt_q >= queue_num_q[6:0]) ||
-                            !range_in_dram(desc_entry_addr, 32'd16)) begin
-                            // Malformed ring/cycle: write used entry cleanly if used ring is valid
+                        if (!rd_desc_ok) begin
+                            // Malformed ring/cycle/OOB: write used entry cleanly if used ring is valid
                             req_status_q <= BLK_S_IOERR;
                             if (range_in_dram(used_id_addr, 32'd8) && range_in_dram(used_idx_addr, 32'd2)) begin
                                 state_q <= ST_WR_USED_ID;
@@ -1155,10 +1156,10 @@ module fursoy_s3_virtio_blk #(
                         end
                     end else begin
                         case ({offset[11:2], 2'b00})
-                            12'h014: dev_feat_sel_q <= wdata_32[1:0];
+                            12'h014: dev_feat_sel_q <= (|wdata_32[31:2]) ? 2'd3 : wdata_32[1:0];
                             12'h020: ; // DriverFeatures (write-only, accepted)
                             12'h024: ; // DriverFeaturesSel (write-only, accepted)
-                            12'h030: queue_sel_q    <= wdata_32[3:0];
+                            12'h030: queue_sel_q    <= (|wdata_32[31:4]) ? 4'hF : wdata_32[3:0];
                             12'h038: begin
                                 if (queue_sel_q == 4'd0) begin
                                     queue_num_q <= (wdata_32 > QUEUE_NUM_MAX) ? 8'd64 : wdata_32[7:0];
@@ -1179,12 +1180,16 @@ module fursoy_s3_virtio_blk #(
                                 end
                             end
                             12'h064: begin
-                                if (wdata_32[0]) irq_used_q <= 1'b0;
-                                if (wdata_32[1]) irq_cfg_q  <= 1'b0;
+                                // Newly completing request has priority over same-cycle InterruptACK
+                                if (wdata_32[0] && !used_idx_complete) irq_used_q <= 1'b0;
+                                if (wdata_32[1])                       irq_cfg_q  <= 1'b0;
                             end
                             12'h070: begin
                                 if (wdata_32 == 32'd0) begin
                                     // VirtIO v2 Device Reset (Status = 0)
+                                    logic pend_dma, pend_blk;
+                                    pend_dma = dev_reset_pend_q ? (reset_wait_dma_q && !dma_rsp_valid_i) : dma_still_inflight;
+                                    pend_blk = dev_reset_pend_q ? (reset_wait_blk_q && !blk_rsp_valid_i) : blk_still_inflight;
                                     dev_feat_sel_q   <= 2'd0;
                                     queue_sel_q      <= 4'd0;
                                     queue_num_q      <= 8'd0;
@@ -1196,15 +1201,19 @@ module fursoy_s3_virtio_blk #(
                                     q_used_q         <= 64'd0;
                                     last_avail_idx_q <= 16'd0;
                                     notify_pend_q    <= 1'b0;
-                                    if (awaiting_dma_rsp || awaiting_blk_rsp || dma_req_accepted || blk_req_accepted) begin
-                                        // Hold non-zero status until the single in-flight beat drains cleanly
+                                    state_q          <= ST_IDLE;
+                                    used_idx_phase_q <= 2'd0;
+                                    if (pend_dma || pend_blk) begin
+                                        // Hold non-zero status until genuinely pending external responses drain cleanly
                                         status_q         <= 8'h80;
                                         dev_reset_pend_q <= 1'b1;
+                                        reset_wait_dma_q <= pend_dma;
+                                        reset_wait_blk_q <= pend_blk;
                                     end else begin
                                         status_q         <= 8'd0;
-                                        state_q          <= ST_IDLE;
-                                        used_idx_phase_q <= 2'd0;
                                         dev_reset_pend_q <= 1'b0;
+                                        reset_wait_dma_q <= 1'b0;
+                                        reset_wait_blk_q <= 1'b0;
                                     end
                                 end else if (!dev_reset_pend_q) begin
                                     status_q <= wdata_32[7:0];
@@ -1223,6 +1232,19 @@ module fursoy_s3_virtio_blk #(
             end
         end
     end
+
+`ifndef SYNTHESIS
+    always_ff @(posedge clk_i) begin
+        if (!rst_i && dev_reset_pend_q) begin
+            if (dma_req_valid_o) begin
+                $fatal(1, "fursoy_s3_virtio_blk: dma_req_valid_o asserted while dev_reset_pend_q=1");
+            end
+            if (blk_req_valid_o) begin
+                $fatal(1, "fursoy_s3_virtio_blk: blk_req_valid_o asserted while dev_reset_pend_q=1");
+            end
+        end
+    end
+`endif
 
 endmodule
 

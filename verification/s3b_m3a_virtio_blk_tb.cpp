@@ -57,6 +57,16 @@ public:
     uint64_t dma_oob_count = 0;
     std::mt19937_64 rng{0x533b3a01ULL};
     bool stress_backpressure = false;
+    bool monitor_no_new_reqs = false;
+    uint64_t spurious_dma_reqs = 0;
+    uint64_t spurious_blk_reqs = 0;
+    int fixed_dma_delay = 1;
+    int fixed_blk_delay = 1;
+    uint64_t last_dma_wr_addr = 0;
+    bool last_cycle_dma_acc = false;
+    bool last_cycle_blk_acc = false;
+    bool last_cycle_dma_rsp = false;
+    bool last_cycle_blk_rsp = false;
 
     std::deque<PendingDma> dma_q;
     std::deque<PendingBlk> blk_q;
@@ -133,13 +143,21 @@ public:
         // Sample accepted requests right before posedge
         bool acc_dma = dut.dma_req_valid_o && dut.dma_req_ready_i;
         bool acc_blk = dut.blk_req_valid_o && dut.blk_req_ready_i;
+        last_cycle_dma_acc = acc_dma;
+        last_cycle_blk_acc = acc_blk;
+        last_cycle_dma_rsp = dut.dma_rsp_valid_i != 0;
+        last_cycle_blk_rsp = dut.blk_rsp_valid_i != 0;
+        if (monitor_no_new_reqs) {
+            if (dut.dma_req_valid_o) spurious_dma_reqs++;
+            if (dut.blk_req_valid_o) spurious_blk_reqs++;
+        }
 
         PendingDma new_dma{};
         bool push_dma = false;
         if (acc_dma) {
             uint64_t byte_addr = uint64_t(dut.dma_req_addr_o) << 6;
             bool in_dram = (byte_addr >= DRAM_BASE) && (byte_addr + 64 <= DRAM_BASE + DRAM_SIZE);
-            new_dma.delay = stress_backpressure ? int(1 + (rng() % 4)) : 1;
+            new_dma.delay = stress_backpressure ? int(1 + (rng() % 4)) : fixed_dma_delay;
             new_dma.write = dut.dma_req_write_o != 0;
             new_dma.error = !in_dram;
             std::memset(new_dma.rdata, 0, 64);
@@ -147,6 +165,7 @@ public:
                 dma_oob_count++;
             } else if (new_dma.write) {
                 dma_wr_count++;
+                last_dma_wr_addr = byte_addr;
                 uint64_t off = byte_addr - DRAM_BASE;
                 uint64_t strb = dut.dma_req_wstrb_o;
                 uint8_t wbytes[64];
@@ -165,7 +184,7 @@ public:
         PendingBlk new_blk{};
         bool push_blk = false;
         if (acc_blk) {
-            new_blk.delay = stress_backpressure ? int(1 + (rng() % 4)) : 1;
+            new_blk.delay = stress_backpressure ? int(1 + (rng() % 4)) : fixed_blk_delay;
             new_blk.error = false;
             std::memset(new_blk.rdata, 0, 64);
             if (dut.blk_req_flush_o) {
@@ -541,6 +560,275 @@ int main(int argc, char **argv) {
     tb.submit_and_wait(vq, {{hdr_pa, 16, 0}, {buf_in, 512, DESC_F_WRITE}, {st_pa, 1, DESC_F_WRITE}});
     CHECK(tb.dram_rd8(st_pa) == BLK_S_OK, "Post-reset IN failed");
     CHECK(std::memcmp(&tb.dram[buf_in - DRAM_BASE], &tb.disk[10 * 512], 512) == 0, "Post-reset IN data mismatch");
+
+    // Helper for optional --repro mode (prints all adversarial failures without early exit)
+    bool repro_mode = false;
+    for (int a = 1; a < argc; a++) {
+        if (std::strcmp(argv[a], "--repro") == 0) repro_mode = true;
+    }
+    int adv_failures = 0;
+    auto adv_check = [&](bool cond, const char *msg) {
+        if (!cond) {
+            std::cerr << "[ADV-FAIL] " << msg << "\n";
+            adv_failures++;
+            if (!repro_mode) std::exit(1);
+        }
+    };
+
+    // =========================================================================
+    // 10. [P3-1] Saturating Selector Tests (DeviceFeaturesSel >= 4, QueueSel >= 16)
+    // =========================================================================
+    tb.mmio_wr32(0x014, 4); // would wrap to 0 without saturation!
+    adv_check(tb.mmio_rd32(0x010) == 0u, "[P3-1] DeviceFeaturesSel=4 wrapped to non-zero DeviceFeatures");
+    tb.mmio_wr32(0x014, 0x10000001u);
+    adv_check(tb.mmio_rd32(0x010) == 0u, "[P3-1] DeviceFeaturesSel=0x10000001 wrapped to non-zero DeviceFeatures");
+    tb.mmio_wr32(0x030, 16); // would wrap to 0 without saturation!
+    adv_check(tb.mmio_rd32(0x034) == 0u, "[P3-1] QueueSel=16 wrapped to QueueNumMax!=0");
+    adv_check(tb.mmio_rd32(0x044) == 0u, "[P3-1] QueueSel=16 wrapped to QueueReady!=0");
+    tb.mmio_wr32(0x030, 0);
+    tb.mmio_wr32(0x014, 0);
+
+    // =========================================================================
+    // 11. [P1-2] ST_RD_DESC Guard: OOB cur_desc_idx, Cyclic Chain, and OOB Desc Table
+    // =========================================================================
+    // 11a. OOB next index (cur_desc_idx = 99 >= 64)
+    {
+        tb.init_device(vq, 64);
+        tb.dram_wr32(hdr_pa + 0, BLK_T_FLUSH);
+        tb.dram_wr64(hdr_pa + 8, 0);
+        // desc[0] is valid header with NEXT=1 -> next=99 (OOB!)
+        tb.write_desc(vq, 0, hdr_pa, 16, DESC_F_NEXT, 99);
+        tb.dram_wr16(vq.avail_pa + 4, 0);
+        vq.avail_idx = 1;
+        tb.dram_wr16(vq.avail_pa + 2, 1);
+        uint64_t rd_before = tb.dma_rd_count;
+        uint64_t oob_b = tb.dma_oob_count;
+        tb.mmio_wr32(0x050, 0);
+        int tmo = 2000;
+        while (tb.dram_rd16(vq.used_pa + 2) == 0 && tmo-- > 0) tb.step();
+        for (int w = 0; w < 20 && !tb.dut.irq_o; w++) tb.step();
+        // Exact expected DMA reads: avail.idx(1) + avail.ring(1) + desc[0](1) + hdr(2 lines, since hdr_pa=+0x38) = 5 reads.
+        // An unguarded ST_RD_DESC for idx=99 would issue a 6th unauthorized DMA read AND leave an orphaned response in dma_q!
+        uint64_t rd_delta = tb.dma_rd_count - rd_before;
+        adv_check(tmo > 0, "[P1-2a] OOB next descriptor timed out");
+        adv_check(rd_delta == 5, "[P1-2a] ST_RD_DESC issued unauthorized DMA read on OOB cur_desc_idx=99");
+        adv_check(tb.dma_q.empty(), "[P1-2a] Orphaned DMA response left in dma_q after OOB cur_desc_idx");
+        adv_check(tb.dma_oob_count == oob_b, "[P1-2a] OOB DMA issued on OOB cur_desc_idx");
+        if (tb.dut.irq_o) tb.mmio_wr32(0x064, 1);
+    }
+
+    // 11b. Cyclic descriptor chain (desc[0] -> desc[1] -> desc[2] -> desc[1] ... hits chain_cnt == 64!)
+    {
+        tb.init_device(vq, 16); // queue_num = 16 -> hits cycle after 16 descriptors
+        tb.dram_wr32(hdr_pa + 0, BLK_T_FLUSH);
+        tb.dram_wr64(hdr_pa + 8, 0);
+        tb.write_desc(vq, 0, hdr_pa, 16, DESC_F_NEXT, 1);
+        tb.write_desc(vq, 1, buf_in, 0,  DESC_F_NEXT, 2);
+        tb.write_desc(vq, 2, buf_in, 0,  DESC_F_NEXT, 1); // cycle 1 <-> 2!
+        tb.dram_wr16(vq.avail_pa + 4, 0);
+        vq.avail_idx = 1;
+        tb.dram_wr16(vq.avail_pa + 2, 1);
+        uint64_t rd_before = tb.dma_rd_count;
+        tb.mmio_wr32(0x050, 0);
+        int tmo = 5000;
+        while (tb.dram_rd16(vq.used_pa + 2) == 0 && tmo-- > 0) tb.step();
+        for (int w = 0; w < 20 && !tb.dut.irq_o; w++) tb.step();
+        // Expected DMA reads: avail.idx(1) + avail.ring(1) + 16 descs(16) + hdr(2 lines) = 20 reads (NOT 21!).
+        uint64_t rd_delta = tb.dma_rd_count - rd_before;
+        adv_check(tmo > 0, "[P1-2b] Cyclic descriptor chain timed out");
+        adv_check(rd_delta == 20, "[P1-2b] ST_RD_DESC issued unauthorized 17th DMA read when chain_cnt==queue_num");
+        adv_check(tb.dma_q.empty(), "[P1-2b] Orphaned DMA response left in dma_q after cyclic chain");
+        if (tb.dut.irq_o) tb.mmio_wr32(0x064, 1);
+    }
+
+    // 11c. Out-of-DRAM descriptor table base (q_desc = 0x10000000)
+    {
+        tb.init_device(vq, 64);
+        // Reprogram q_desc to MMIO address 0x10000000 while keeping avail/used in DRAM
+        tb.mmio_wr32(0x044, 0);
+        tb.mmio_wr32(0x080, 0x10000000u);
+        tb.mmio_wr32(0x084, 0u);
+        tb.mmio_wr32(0x044, 1);
+        tb.dram_wr16(vq.avail_pa + 4, 0);
+        tb.dram_wr16(vq.avail_pa + 2, 1);
+        uint64_t oob_b = tb.dma_oob_count;
+        tb.mmio_wr32(0x050, 0);
+        int tmo = 2000;
+        while (tb.dram_rd16(vq.used_pa + 2) == 0 && tmo-- > 0) tb.step();
+        for (int w = 0; w < 20 && !tb.dut.irq_o; w++) tb.step();
+        adv_check(tmo > 0, "[P1-2c] Out-of-DRAM desc table timed out");
+        adv_check(tb.dma_oob_count == oob_b, "[P1-2c] ST_RD_DESC issued OOB DMA read to 0x10000000");
+        adv_check(tb.dma_q.empty(), "[P1-2c] Orphaned DMA response left in dma_q after OOB desc table");
+        if (tb.dut.irq_o) tb.mmio_wr32(0x064, 1);
+    }
+
+    // =========================================================================
+    // 12. [P1-1] Same-Cycle InterruptACK vs Request #2 Completion Race
+    // =========================================================================
+    {
+        tb.init_device(vq, 64);
+        tb.fixed_dma_delay = 2;
+        tb.fixed_blk_delay = 2;
+        // Enqueue 2 back-to-back FLUSH requests simultaneously (avail_idx = 2)
+        uint64_t hdr1 = DRAM_BASE + 0x011000;
+        uint64_t hdr2 = DRAM_BASE + 0x011040;
+        uint64_t st1  = DRAM_BASE + 0x011100;
+        uint64_t st2  = DRAM_BASE + 0x011140;
+        tb.dram_wr32(hdr1 + 0, BLK_T_FLUSH); tb.dram_wr64(hdr1 + 8, 0); tb.dram_wr8(st1, 0xFF);
+        tb.dram_wr32(hdr2 + 0, BLK_T_FLUSH); tb.dram_wr64(hdr2 + 8, 0); tb.dram_wr8(st2, 0xFF);
+        tb.write_desc(vq, 0, hdr1, 16, DESC_F_NEXT, 1);
+        tb.write_desc(vq, 1, st1,  1,  DESC_F_WRITE, 0);
+        tb.write_desc(vq, 2, hdr2, 16, DESC_F_NEXT, 3);
+        tb.write_desc(vq, 3, st2,  1,  DESC_F_WRITE, 0);
+        tb.dram_wr16(vq.avail_pa + 4, 0);
+        tb.dram_wr16(vq.avail_pa + 6, 2);
+        tb.dram_wr16(vq.avail_pa + 2, 2);
+        tb.mmio_wr32(0x050, 0);
+
+        // Wait for Req 1 completion (used.idx == 1 && irq_o == 1), WITHOUT acking yet!
+        int tmo = 2000;
+        while ((tb.dram_rd16(vq.used_pa + 2) < 1 || !tb.dut.irq_o) && tmo-- > 0) tb.step();
+        adv_check(tmo > 0, "[P1-1] Req 1 did not complete");
+
+        // Now wait until Req 2 writes used.idx (dram_rd16(used_pa+2) transitions 1 -> 2),
+        // which happens on the cycle its DMA write is accepted; its dma_rsp_valid_i will
+        // arrive on the cycle when dma_q.front().delay == 0!
+        tmo = 2000;
+        while (tb.dram_rd16(vq.used_pa + 2) < 2 && tmo-- > 0) tb.step();
+        adv_check(tmo > 0, "[P1-1] Req 2 used.idx write not observed");
+
+        // Advance until the EXACT cycle where Req 2's used.idx dma_rsp_valid_i is about to fire
+        while (!tb.dma_q.empty() && tb.dma_q.front().delay > 0) tb.step();
+        adv_check(!tb.dma_q.empty() && tb.dma_q.front().delay == 0, "[P1-1] Missed Req 2 used.idx dma_rsp cycle");
+
+        // Issue MMIO InterruptACK = 1 on THIS EXACT CYCLE!
+        tb.dut.req_valid_i = 1;
+        tb.dut.req_store_i = 1;
+        tb.dut.req_addr_i  = VIRTIO_BASE + 0x064;
+        tb.dut.req_size_i  = 2;
+        tb.dut.req_store_data_i = (1ULL << 32); // offset 0x064 has addr[2]==1!
+        tb.dut.rsp_ready_i = 1;
+        tb.step(); // posedge with BOTH dma_rsp_valid_i==1 (Req 2 complete) AND InterruptACK==1!
+        tb.dut.req_valid_i = 0;
+        tb.step(); // drain MMIO response
+
+        adv_check(tb.dut.irq_o == 1, "[P1-1] LOST COMPLETION IRQ: same-cycle InterruptACK clobbered Req 2 irq_used_q!");
+        adv_check((tb.mmio_rd32(0x060) & 1u) == 1u, "[P1-1] InterruptStatus[0] cleared despite same-cycle Req 2 completion!");
+        tb.mmio_wr32(0x064, 1);
+        adv_check(tb.dut.irq_o == 0, "[P1-1] IRQ did not clear on follow-up InterruptACK");
+        tb.fixed_dma_delay = 1;
+        tb.fixed_blk_delay = 1;
+    }
+
+    // =========================================================================
+    // 13. [P0-1] Exhaustive Cycle-Sweep Status=0 Reset Race on IN and OUT
+    // =========================================================================
+    {
+        int hit_dma_acc = 0, hit_blk_acc = 0, hit_dma_rsp = 0, hit_blk_rsp = 0;
+        int total_sweeps = 0;
+        for (int is_out = 0; is_out <= 1; is_out++) {
+            for (int delay_cyc = 0; delay_cyc <= 140; delay_cyc++) {
+                tb.reset();
+                tb.stress_backpressure = false;
+                tb.fixed_dma_delay = 2;
+                tb.fixed_blk_delay = 2;
+                tb.init_device(vq, 64);
+
+                uint64_t bpa = DRAM_BASE + 0x030000;
+                for (int k = 0; k < 512; k++) tb.dram[bpa - DRAM_BASE + k] = uint8_t((0x33 + k) & 0xFF);
+                tb.dram_wr32(hdr_pa + 0, is_out ? BLK_T_OUT : BLK_T_IN);
+                tb.dram_wr64(hdr_pa + 8, 7);
+                tb.dram_wr8(st_pa, 0xFF);
+                tb.write_desc(vq, 0, hdr_pa, 16, DESC_F_NEXT, 1);
+                tb.write_desc(vq, 1, bpa, 512, uint16_t(DESC_F_NEXT | (is_out ? 0 : DESC_F_WRITE)), 2);
+                tb.write_desc(vq, 2, st_pa, 1, DESC_F_WRITE, 0);
+                tb.dram_wr16(vq.avail_pa + 4, 0);
+                tb.dram_wr16(vq.avail_pa + 2, 1);
+                tb.mmio_wr32(0x050, 0);
+
+                for (int c = 0; c < delay_cyc; c++) tb.step();
+
+                // Issue Status = 0 write on this exact cycle!
+                tb.dut.req_valid_i = 1;
+                tb.dut.req_store_i = 1;
+                tb.dut.req_addr_i  = VIRTIO_BASE + 0x070;
+                tb.dut.req_size_i  = 2;
+                tb.dut.req_store_data_i = 0;
+                tb.dut.rsp_ready_i = 1;
+                tb.step();
+                tb.dut.req_valid_i = 0;
+
+                if (tb.last_cycle_dma_acc) hit_dma_acc++;
+                if (tb.last_cycle_blk_acc) hit_blk_acc++;
+                if (tb.last_cycle_dma_rsp) hit_dma_rsp++;
+                if (tb.last_cycle_blk_rsp) hit_blk_rsp++;
+
+                // Immediately snapshot DRAM & disk after Status=0 cycle AND enable strict zero-new-req monitor!
+                std::vector<uint8_t> dram_snap = tb.dram;
+                std::vector<uint8_t> disk_snap = tb.disk;
+                tb.spurious_dma_reqs = 0;
+                tb.spurious_blk_reqs = 0;
+                tb.monitor_no_new_reqs = true;
+
+                // Drain MMIO write response and wait for Status == 0
+                tb.step();
+                int dw = 0;
+                while (tb.mmio_rd32(0x070) != 0 && dw++ < 40) tb.step();
+                // Extra 10 idle cycles to ensure no delayed phantom requests
+                for (int e = 0; e < 10; e++) tb.step();
+                tb.monitor_no_new_reqs = false;
+
+                bool ok_sweep = (tb.mmio_rd32(0x070) == 0) &&
+                                (tb.spurious_dma_reqs == 0) &&
+                                (tb.spurious_blk_reqs == 0) &&
+                                tb.dma_q.empty() && tb.blk_q.empty() &&
+                                (tb.dram == dram_snap) && (tb.disk == disk_snap);
+                if (!ok_sweep) {
+                    std::cerr << "[ADV-FAIL] [P0-1] Status=0 sweep failed is_out=" << is_out
+                              << " delay_cyc=" << delay_cyc
+                              << " status=" << tb.mmio_rd32(0x070)
+                              << " spur_dma=" << tb.spurious_dma_reqs
+                              << " spur_blk=" << tb.spurious_blk_reqs
+                              << " dma_q=" << tb.dma_q.size()
+                              << " blk_q=" << tb.blk_q.size()
+                              << " dram_eq=" << (tb.dram == dram_snap)
+                              << " disk_eq=" << (tb.disk == disk_snap)
+                              << " (at_reset: dma_acc=" << tb.last_cycle_dma_acc
+                              << " blk_acc=" << tb.last_cycle_blk_acc
+                              << " dma_rsp=" << tb.last_cycle_dma_rsp
+                              << " blk_rsp=" << tb.last_cycle_blk_rsp << ")\n";
+                    adv_failures++;
+                    if (!repro_mode) std::exit(1);
+                    break; // stop sweep for this direction in repro mode
+                }
+
+                // Every 20th offset (and offset 0), also prove clean post-reset follow-up IN request!
+                if ((delay_cyc % 20) == 0) {
+                    tb.init_device(vq, 64);
+                    tb.dram_wr32(hdr_pa + 0, BLK_T_IN);
+                    tb.dram_wr64(hdr_pa + 8, 5);
+                    tb.dram_wr8(st_pa, 0xFF);
+                    tb.submit_and_wait(vq, {{hdr_pa, 16, 0}, {buf_in, 512, DESC_F_WRITE}, {st_pa, 1, DESC_F_WRITE}});
+                    adv_check(tb.dram_rd8(st_pa) == BLK_S_OK &&
+                              std::memcmp(&tb.dram[buf_in - DRAM_BASE], &tb.disk[5 * 512], 512) == 0,
+                              "[P0-1] Post-reset follow-up IN failed");
+                }
+                total_sweeps++;
+            }
+        }
+        adv_check(hit_dma_acc > 0 && hit_blk_acc > 0 && hit_dma_rsp > 0 && hit_blk_rsp > 0,
+                  "[P0-1] Sweep did not hit all 4 coincidence events (dma_acc/blk_acc/dma_rsp/blk_rsp)");
+        std::cout << "[INFO] [P0-1] Status=0 cycle sweep covered " << total_sweeps
+                  << " offsets (coincidences hit: dma_acc=" << hit_dma_acc
+                  << " blk_acc=" << hit_blk_acc
+                  << " dma_rsp=" << hit_dma_rsp
+                  << " blk_rsp=" << hit_blk_rsp << ")\n";
+    }
+
+    if (adv_failures > 0) {
+        std::cerr << "[FAIL] Adversarial suite recorded " << adv_failures << " failure(s)\n";
+        return 1;
+    }
 
     std::cout << "[PASS] fursoy_s3_virtio_blk standalone TB: 0 mismatches | cycles=" << tb.cycle
               << " | dma_rd=" << tb.dma_rd_count << " | dma_wr=" << tb.dma_wr_count
