@@ -39,11 +39,14 @@ module fursoy_s2_soc
     input  logic                  rst_i,
     input  logic                  frontend_en_i,
 
-    // External Interrupts & Console TX
+    // External Interrupts & Console TX/RX
     input  logic [31:0]           irq_sources_i,
     input  logic [NUM_HARTS-1:0]  irq_external_i,
     output logic                  uart_tx_valid_o,
     output logic [7:0]            uart_tx_data_o,
+    input  logic                  uart_rx_valid_i,
+    input  logic [7:0]            uart_rx_data_i,
+    output logic                  uart_rx_ready_o,
 
     // External 256 MB DRAM Controller Interface (512-bit lines)
     output logic                  dram_req_valid_o,
@@ -371,6 +374,9 @@ module fursoy_s2_soc
         .access_error_o   (uart_access_error),
         .tx_valid_o       (uart_tx_valid_o),
         .tx_data_o        (uart_tx_data_o),
+        .rx_valid_i       (uart_rx_valid_i),
+        .rx_data_i        (uart_rx_data_i),
+        .rx_ready_o       (uart_rx_ready_o),
         .irq_o            (uart_irq)
     );
 

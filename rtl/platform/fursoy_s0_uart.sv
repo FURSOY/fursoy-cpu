@@ -1,13 +1,13 @@
 `ifndef FURSOY_S0_UART_SV
 `define FURSOY_S0_UART_SV
 
-// Lite-16550A MMIO UART for Fursoy CPU (Slice-0 single-hart platform)
-// Normative specification: docs/architecture/platform-sbi-v1.md (frozen v1)
+// Lite-16550A MMIO UART for Fursoy CPU (Slice-0..3B platform)
+// Normative specification: docs/architecture/platform-sbi-v1.md & slice3-v1.md §4.3
 // - Base Address: 0x1000_0000, Aperture: 4 KiB (0x1000_0000 - 0x1000_0FFF)
-// - Access model: 32-bit naturally aligned MMIO only (reg-shift=2, reg-io-width=4)
+// - Access model: 1B/2B/4B naturally aligned MMIO (reg-shift=2, reg-io-width=4)
 // - DLAB divisor latches (DLL at 0x00, DLM at 0x04 when LCR[7]==1) with zero TX emission
-// - Deterministic non-FIFO mode (IIR[7:6] = 2'b00, FCR writes ignored)
-// - Active-high level-sensitive IRQ routed to PLIC source 1
+// - 16-byte synthesizable circular RX FIFO (RBR pop, LSR.DR/OE, IER.ERBFI, FCR[1] RX clear)
+// - Active-high level-sensitive IRQ routed to PLIC source 1 (IIR: 0x04 RX > 0x02 THRE > 0x01)
 
 module fursoy_s0_uart #(
     parameter logic [63:0] BASE_ADDR = 64'h0000_0000_1000_0000
@@ -34,6 +34,11 @@ module fursoy_s0_uart #(
     output logic        tx_valid_o,
     output logic [7:0]  tx_data_o,
 
+    // Console RX inject interface (16-byte circular RX FIFO)
+    input  logic        rx_valid_i,
+    input  logic [7:0]  rx_data_i,
+    output logic        rx_ready_o,
+
     // External interrupt line (to PLIC Source 1)
     output logic        irq_o
 );
@@ -52,6 +57,29 @@ module fursoy_s0_uart #(
     logic [7:0] scr_q;      // Scratch Register (offset 0x1C)
     logic       thrempty_irq_pending_q; // THRE interrupt pending flag
     logic [7:0] tx_timer_q;             // TX transmission delay counter for THRE IRQ
+
+    // 16-byte circular RX FIFO (synthesizable flops, zero * / %)
+    logic [7:0] rx_fifo_q [16];
+    logic [3:0] rx_rd_ptr_q;
+    logic [3:0] rx_wr_ptr_q;
+    logic [4:0] rx_count_q;
+    logic       rx_overrun_q;
+
+    wire        rx_empty = (rx_count_q == 5'd0);
+    wire        rx_full  = (rx_count_q == 5'd16);
+    assign      rx_ready_o = !rx_full;
+
+    // Balanced 4-stage binary-tree 16:1 RX byte read mux (500 MHz safe)
+    logic [7:0] rx_head_byte;
+    always_comb begin
+        logic [7:0] s1 [8];
+        logic [7:0] s2 [4];
+        logic [7:0] s3 [2];
+        for (int i = 0; i < 8; i++) s1[i] = rx_rd_ptr_q[0] ? rx_fifo_q[2*i+1] : rx_fifo_q[2*i];
+        for (int i = 0; i < 4; i++) s2[i] = rx_rd_ptr_q[1] ? s1[2*i+1] : s1[2*i];
+        for (int i = 0; i < 2; i++) s3[i] = rx_rd_ptr_q[2] ? s2[2*i+1] : s2[2*i];
+        rx_head_byte = rx_rd_ptr_q[3] ? s3[1] : s3[0];
+    end
 
     // Response registers
     logic        rsp_valid_q;
@@ -82,9 +110,16 @@ module fursoy_s0_uart #(
     assign rsp_error_o     = rsp_error_q;
     assign rsp_data_o      = {32'b0, rsp_data_q};
 
-    // Interrupt generation (active-high level-sensitive)
-    // In v1, RX data ready is 0. THRE interrupt fires when IER[1]==1 and pending.
-    assign irq_o = ier_q[1] && thrempty_irq_pending_q;
+    // Interrupt generation (active-high level-sensitive, RX priority > THRE per 16550A & slice3-v1 §4.3)
+    wire rx_irq_pend = ier_q[0] && !rx_empty;
+    wire tx_irq_pend = ier_q[1] && thrempty_irq_pending_q;
+    assign irq_o = rx_irq_pend || tx_irq_pend;
+
+    // RX FIFO control strobes
+    wire rx_clr   = req_fire && valid_access && req_store_i && (reg_offset == 12'h008) && req_store_data_i[1];
+    wire rx_pop   = req_fire && valid_access && !req_store_i && (reg_offset == 12'h000) && !lcr_q[7] && !rx_empty;
+    wire rx_push  = rx_valid_i && !rx_full;
+    wire lsr_read = req_fire && valid_access && !req_store_i && (reg_offset == 12'h014);
 
     // Read mux
     logic [7:0] read_byte;
@@ -94,20 +129,21 @@ module fursoy_s0_uart #(
             case (reg_offset)
                 12'h000: begin
                     if (lcr_q[7]) read_byte = dll_q; // DLL when DLAB=1
-                    else          read_byte = 8'h00; // RBR when DLAB=0 (empty)
+                    else          read_byte = rx_empty ? 8'h00 : rx_head_byte; // RBR when DLAB=0
                 end
                 12'h004: begin
                     if (lcr_q[7]) read_byte = dlm_q; // DLM when DLAB=1
                     else          read_byte = {4'b0, ier_q[3:0]}; // IER
                 end
                 12'h008: begin
-                    // IIR: bits 7:6=00 (non-FIFO), bit 3=0, bits 2:1=ID, bit 0=no_pending
-                    if (irq_o) read_byte = 8'h02; // THRE interrupt pending (bit 0=0)
-                    else       read_byte = 8'h01; // No interrupt pending (bit 0=1)
+                    // IIR: bits 7:6=00, priority 0x04 (RX Data Available) > 0x02 (THRE) > 0x01 (None)
+                    if (rx_irq_pend)      read_byte = 8'h04;
+                    else if (tx_irq_pend) read_byte = 8'h02;
+                    else                  read_byte = 8'h01;
                 end
                 12'h00C: read_byte = lcr_q;
                 12'h010: read_byte = mcr_q;
-                12'h014: read_byte = 8'h60; // LSR: THRE=1 (bit 5), TEMT=1 (bit 6), DR=0
+                12'h014: read_byte = {1'b0, 1'b1, 1'b1, 3'b0, rx_overrun_q, !rx_empty}; // LSR: TEMT, THRE, OE, DR
                 12'h018: read_byte = 8'h00; // MSR: all lines inactive
                 12'h01C: read_byte = scr_q;
                 default: read_byte = 8'h00; // Unimplemented aperture offsets read as 0
@@ -126,6 +162,11 @@ module fursoy_s0_uart #(
             scr_q                  <= 8'h00;
             thrempty_irq_pending_q <= 1'b0;
             tx_timer_q             <= 8'h00;
+            for (int i = 0; i < 16; i++) rx_fifo_q[i] <= 8'h00;
+            rx_rd_ptr_q            <= 4'd0;
+            rx_wr_ptr_q            <= 4'd0;
+            rx_count_q             <= 5'd0;
+            rx_overrun_q           <= 1'b0;
             rsp_valid_q            <= 1'b0;
             rsp_error_q            <= 1'b0;
             rsp_data_q             <= 32'h0;
@@ -134,6 +175,30 @@ module fursoy_s0_uart #(
         end else begin
             // Clear single-cycle TX pulse
             tx_valid_o <= 1'b0;
+
+            // 16-byte RX FIFO state machine (FCR[1] reset > push/pop; LSR.OE set on full push, cleared on LSR read)
+            if (rx_clr) begin
+                rx_rd_ptr_q  <= 4'd0;
+                rx_wr_ptr_q  <= 4'd0;
+                rx_count_q   <= 5'd0;
+                rx_overrun_q <= 1'b0;
+            end else begin
+                if (rx_push) begin
+                    for (int i = 0; i < 16; i++) begin
+                        if (rx_wr_ptr_q == 4'(i)) rx_fifo_q[i] <= rx_data_i;
+                    end
+                    rx_wr_ptr_q <= rx_wr_ptr_q + 4'd1;
+                end
+                if (rx_pop) begin
+                    rx_rd_ptr_q <= rx_rd_ptr_q + 4'd1;
+                end
+                rx_count_q <= rx_count_q + (rx_push ? 5'd1 : 5'd0) - (rx_pop ? 5'd1 : 5'd0);
+                if (rx_valid_i && rx_full) begin
+                    rx_overrun_q <= 1'b1;
+                end else if (lsr_read) begin
+                    rx_overrun_q <= 1'b0;
+                end
+            end
 
             // Decrement TX transmission timer for THRE interrupt generation
             if (tx_timer_q > 8'd0) begin
@@ -186,7 +251,7 @@ module fursoy_s0_uart #(
                                 end
                             end
                             12'h008: begin
-                                // FCR write: accepted and ignored per frozen contract
+                                // FCR write: bit[1] clears RX FIFO (handled above via rx_clr)
                             end
                             12'h00C: lcr_q <= req_store_data_i[7:0];
                             12'h010: mcr_q <= req_store_data_i[7:0];
@@ -198,8 +263,8 @@ module fursoy_s0_uart #(
                     end else begin
                         // Load access
                         rsp_data_q <= {24'b0, read_byte};
-                        // Reading IIR clears pending THRE interrupt
-                        if (reg_offset == 12'h008) begin
+                        // Reading IIR clears pending THRE interrupt ONLY when THRE was reported (not RX)
+                        if ((reg_offset == 12'h008) && !rx_irq_pend) begin
                             thrempty_irq_pending_q <= 1'b0;
                         end
                     end

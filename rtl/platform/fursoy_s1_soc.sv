@@ -472,6 +472,11 @@ module fursoy_s1_soc
         .access_error_o   (uart_access_error),
         .tx_valid_o       (uart_tx_valid_o),
         .tx_data_o        (uart_tx_data_o),
+        .rx_valid_i       (1'b0),
+        .rx_data_i        (8'h00),
+        /* verilator lint_off PINCONNECTEMPTY */
+        .rx_ready_o       (),
+        /* verilator lint_on PINCONNECTEMPTY */
         .irq_o            (uart_irq)
     );
 

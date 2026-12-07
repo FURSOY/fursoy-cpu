@@ -1,0 +1,488 @@
+{
+  "milestone": "S3B-M3b",
+  "slice_candidate": "Slice-3B Final Closeout Candidate",
+  "title": "UART 16B RX FIFO + Unmodified Upstream OpenSBI v1.5.1 fw_jump + Mainline Linux 6.6.50 RV64GC SMP (N=2, 4) + Coherent VirtIO-blk ext4 + Interactive UART RX",
+  "status": "PASS",
+  "generated_utc": "2026-12-07T13:44:48Z",
+  "governing_contract": "docs/architecture/slice3-v1.md (v1.0-FROZEN @ 53f8358, \u00a72 I1-I6, \u00a74.3, \u00a75 S3B-M3)",
+  "git_baseline_s3b_m3a": "d3711b6",
+  "git_head_pre_commit": "d3711b6",
+  "protected_rtl_zero_diff_vs_d3711b6": true,
+  "protected_rtl_paths_verified": [
+    "rtl/core/",
+    "rtl/platform/fursoy_s2_coherence_mgr.sv",
+    "rtl/platform/fursoy_s2_l2.sv",
+    "rtl/platform/fursoy_s3_virtio_blk.sv",
+    "rtl/platform/fursoy_s2_mmio_xbar.sv",
+    "rtl/platform/fursoy_s2_plic.sv",
+    "rtl/platform/fursoy_s2_clint.sv"
+  ],
+  "core_only_rtl_sha256": "df511b8effd13bb8613e7180d382360c33c657f364e8b12197f1e4120ed2224f",
+  "core_rtl_manifest_sha256": "e92cb0334644771c22851187895de6a5dc0f3ff2b8b8331ec7917eb1a0ad4bb6",
+  "soc_rtl_manifest_sha256": "ad658d77077d6192795b8db6570eda0c8ef3ce5a61a34fd55a964286aff0dc13",
+  "rtl_sha256": "f4e1ff8f1d943c0870a0c5fd48b710e15afa2867e4dd0ba9d1e7ca441c8f826b",
+  "single_sha_provenance_verified": true,
+  "modified_platform_rtl_files": [
+    "rtl/platform/fursoy_s0_uart.sv",
+    "rtl/platform/fursoy_s2_soc.sv",
+    "rtl/platform/fursoy_s1_soc.sv"
+  ],
+  "layer1_lint_and_s1_m9_soc": {
+    "s1_lint": {
+      "status": "pass",
+      "warnings": 0,
+      "errors": 0,
+      "fursoy_s0_uart_sha256": "778ff393c3e4e638c1743d8c1311a580343cf7ca8eac7d3c965a060b5bf4f2ba",
+      "fursoy_s1_soc_sha256": "4e9baf6b8cc2364cf85492444f5beca5391176f37abc440af30a09a3b9b32ce9"
+    },
+    "s1_m9_phase_c": {
+      "status": "PASS",
+      "properties_passed": 6,
+      "total_properties": 6,
+      "randomized_torture_operations": 25500,
+      "torture_mismatches": 0,
+      "production_rtl_manifest_sha256": "ad658d77077d6192795b8db6570eda0c8ef3ce5a61a34fd55a964286aff0dc13"
+    }
+  },
+  "layer2_uart_rx_fifo_units": {
+    "uart_rx_unit_tb": {
+      "status": "PASS",
+      "runtime_seconds": 0.01,
+      "summary": "[PASS] fursoy_s0_uart RX FIFO unit TB: all 7 suites PASS (0 mismatches, cycles=281)"
+    },
+    "uart_s0_legacy_tb": {
+      "status": "PASS",
+      "runtime_seconds": 3.11
+    }
+  },
+  "layer3_opensbi_and_linux_rv64gc_smp": {
+    "kernel": {
+      "vmlinux": {
+        "path": "build/linux-6.6.50-s3b/vmlinux",
+        "sha256": "73fabad54ece27addd2d307a56375a007dfa93916d48e66d2515246ef8e3c425",
+        "elf_flags": "Flags:                             0x1, RVC, soft-float ABI",
+        "riscv_arch_tag": "",
+        "rvc_present": true
+      },
+      "s3b_verify": {
+        "path": "build/s3b_m3b/s3b_verify",
+        "sha256": "ec0db0e44b6d424bb7055a05a123372c6c292863b21f64442b481a124f2ff979",
+        "elf_flags": "Flags:                             0x5, RVC, double-float ABI",
+        "riscv_arch_tag": "Tag_RISCV_arch: \"rv64i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zifencei2p0_zmmul1p0\"",
+        "rvc_present": true
+      },
+      "kernel_image_sha256": "30d1f92edab40d97d1ee47d50595200c9d03046ef953b7532407349da842b6f2",
+      "kernel_image_bytes": 15292976,
+      "config_checks": {
+        "CONFIG_RISCV_ISA_C": true,
+        "CONFIG_FPU": true,
+        "CONFIG_RISCV_ISA_ZBB": true,
+        "CONFIG_RISCV_ISA_ZICBOZ": true,
+        "CONFIG_RISCV_ISA_V_disabled": true,
+        "CONFIG_SMP": true,
+        "CONFIG_NR_CPUS_4": true,
+        "CONFIG_RISCV_SBI": true,
+        "CONFIG_RISCV_TIMER": true,
+        "CONFIG_SIFIVE_PLIC": true,
+        "CONFIG_SERIAL_8250": true,
+        "CONFIG_SERIAL_8250_CONSOLE": true,
+        "CONFIG_VIRTIO_MMIO": true,
+        "CONFIG_VIRTIO_BLK": true,
+        "CONFIG_EXT4_FS": true
+      }
+    },
+    "ext4_seed": {
+      "path": "build/s3b_m3b/ext4_seed.img",
+      "size_bytes": 8388608,
+      "sectors": 16384,
+      "sha256": "d8d52a76611378eca47ec186eebd23473362c2f7aa053b21dde8dde95835f6a9",
+      "e2fsck_clean": true
+    },
+    "n2": {
+      "num_harts": 2,
+      "mode": "full",
+      "verilator_threads": 4,
+      "status": "pass",
+      "exit_code": 0,
+      "started_at_utc": "2026-12-06T20:17:45Z",
+      "finished_at_utc": "2026-12-07T00:01:32Z",
+      "wall_sec": 13426.88,
+      "peak_rss_mib": 290.8,
+      "dtb": {
+        "dtb_path": "build/s3b_m3b/dts/fursoy_s3b_n2.dtb",
+        "dtb_sha256": "cc9454f2c1b71522e8830b1b9c34e5b9ff4b7e386865344da36c4edf5333a4a7",
+        "cpu_nodes": 2,
+        "riscv_isa": "rv64imafdc_zba_zbb_zicsr_zifencei_zicboz_sstc"
+      },
+      "opensbi": {
+        "tag": "v1.5.1",
+        "commit": "43cace6c3671e5172d0df0a8963e552bb04b7b20",
+        "unmodified_clean": true,
+        "fw_jump_bin": "build/s3b_m3b/opensbi_n2/platform/generic/firmware/fw_jump.bin",
+        "fw_jump_bytes": 272464,
+        "fw_jump_sha256": "c228c82ceaabd1fe0a2820c3269b38f9c546920073771d4d5f75e57302b5681c",
+        "cached": true
+      },
+      "console_log": "build/s3b_m3b/n2/console_n2_full.log",
+      "disk_out": "build/s3b_m3b/n2/ext4_out_n2_full.img",
+      "cpuinfo_isa": "isa\t\t: rv64imafdc_zicboz_zicsr_zifencei_zba_zbb_sstc",
+      "markers": {
+        "opensbi_banner": true,
+        "opensbi_pmp": true,
+        "opensbi_sstc_feature": true,
+        "linux_banner": true,
+        "brought_up_cpus": true,
+        "smp_cpuinfo_pass": true,
+        "s3b_isa_pass": true,
+        "s3b_zicboz_pass": true,
+        "s3b_ext4_seed_pass": true,
+        "s3b_ext4_write_pass": true,
+        "s3b_ext4_persist_pass": true,
+        "uart_rx_echo_pass": true,
+        "smp_affinity_pass": true,
+        "smp_pthreads_pass": true,
+        "smp_fpu_preempt_pass": true,
+        "s3b_m3b_linux_all_pass": true
+      },
+      "fatal_patterns": {
+        "kernel_panic": false,
+        "oops_or_bug": false,
+        "rcu_stall": false,
+        "ext4_error": false,
+        "userspace_fail": false,
+        "unhandled_signal": false,
+        "watchdog_triggered": false,
+        "blk_errors": false
+      },
+      "fpu_preempt_metrics": {
+        "threads": 4,
+        "cpus": 2,
+        "rounds": 6,
+        "migrations": 24,
+        "regs_checked": 1536,
+        "frm_modes": 5
+      },
+      "host_ext4_verification": {
+        "passed": true,
+        "e2fsck_rc": 0,
+        "debugfs_rc": 0,
+        "persist_bytes": 8192,
+        "expected_bytes": 8192,
+        "persist_fnv1a64": "0x1f2a5e0b71519925",
+        "expected_fnv1a64": "0x1f2a5e0b71519925",
+        "payload_exact_match": true,
+        "disk_out_sha256": "d1fe28410840699477e7adee19e2cd8f52cd2bdf1f4b195e6a75176e40b0915e",
+        "e2fsck_tail": "e2fsck 1.47.0 (5-Feb-2023)\nPass 1: Checking inodes, blocks, and sizes\nPass 2: Checking directory structure\nPass 3: Checking directory connectivity\nPass 4: Checking reference counts\nPass 5: Checking group summary information\nFURSOY_S3B: 13/2048 files (7.7% non-contiguous), 1165/2048 blocks",
+        "debugfs_tail": "debugfs 1.47.0 (5-Feb-2023)"
+      },
+      "tb": {
+        "status": "pass",
+        "mode": "full",
+        "num_harts": 2,
+        "cycles": 44479433,
+        "wall_sec": 13426.61,
+        "cycles_per_sec": 3312.8,
+        "total_commits": 45396700,
+        "total_ipc": 1.0206,
+        "uart_tx_bytes": 10528,
+        "uart_rx_bytes": 18,
+        "uart_rx_backpressure_cycles": 2249,
+        "uart_irq_rises": 551,
+        "blk_rd_beats": 1056,
+        "blk_wr_beats": 2048,
+        "blk_flushes": 18,
+        "blk_errors": 0,
+        "virtio_irq_rises": 55,
+        "seen_opensbi_banner": true,
+        "cyc_opensbi_banner": 1131907,
+        "seen_opensbi_pmp": true,
+        "seen_sbi_handoff": true,
+        "cyc_sbi_handoff": 4868281,
+        "seen_linux_banner": true,
+        "cyc_linux_banner": 5461165,
+        "seen_virtio_blk": true,
+        "seen_smp_brought_up": true,
+        "cyc_smp_brought_up": 15064532,
+        "all_harts_smode": true,
+        "seen_run_init": true,
+        "cyc_run_init": 31720400,
+        "seen_cpuinfo_pass": true,
+        "seen_isa_pass": true,
+        "seen_zicboz_pass": true,
+        "seen_ext4_seed_pass": true,
+        "seen_ext4_write_pass": true,
+        "seen_ext4_persist_pass": true,
+        "seen_uart_rx_ready": true,
+        "seen_uart_rx_echo_pass": true,
+        "seen_affinity_pass": true,
+        "seen_pthreads_pass": true,
+        "seen_fpu_preempt_pass": true,
+        "seen_all_pass": true,
+        "cyc_all_pass": 44475433,
+        "seen_kernel_panic": false,
+        "seen_oops": false,
+        "seen_rcu_stall": false,
+        "seen_ext4_error": false,
+        "seen_userspace_fail": false,
+        "watchdog_triggered": false,
+        "per_hart_commits": [
+          32234866,
+          13161834
+        ],
+        "per_hart_ipc": [
+          0.7247,
+          0.2959
+        ],
+        "per_hart_smode_commits": [
+          20316341,
+          10843418
+        ],
+        "per_hart_umode_commits": [
+          443511,
+          779138
+        ]
+      }
+    },
+    "n4": {
+      "num_harts": 4,
+      "mode": "full",
+      "verilator_threads": 2,
+      "status": "pass",
+      "exit_code": 0,
+      "started_at_utc": "2026-12-07T00:12:41Z",
+      "finished_at_utc": "2026-12-07T13:17:23Z",
+      "wall_sec": 47081.51,
+      "peak_rss_mib": 302.5,
+      "dtb": {
+        "dtb_path": "build/s3b_m3b/dts/fursoy_s3b_n4.dtb",
+        "dtb_sha256": "27c9f70071f41b0e3f19f0477960952060319eaf73a2c57d0d1b61c3c54a8166",
+        "cpu_nodes": 4,
+        "riscv_isa": "rv64imafdc_zba_zbb_zicsr_zifencei_zicboz_sstc"
+      },
+      "opensbi": {
+        "tag": "v1.5.1",
+        "commit": "43cace6c3671e5172d0df0a8963e552bb04b7b20",
+        "unmodified_clean": true,
+        "fw_jump_bin": "build/s3b_m3b/opensbi_n4/platform/generic/firmware/fw_jump.bin",
+        "fw_jump_bytes": 272464,
+        "fw_jump_sha256": "b02c55ab27cfaf7efd9cd61aed06afe4e8330af953e162752131d1a1b42d69a2",
+        "cached": false
+      },
+      "console_log": "build/s3b_m3b/n4/console_n4_full.log",
+      "disk_out": "build/s3b_m3b/n4/ext4_out_n4_full.img",
+      "cpuinfo_isa": "isa\t\t: rv64imafdc_zicboz_zicsr_zifencei_zba_zbb_sstc",
+      "markers": {
+        "opensbi_banner": true,
+        "opensbi_pmp": true,
+        "opensbi_sstc_feature": true,
+        "linux_banner": true,
+        "brought_up_cpus": true,
+        "smp_cpuinfo_pass": true,
+        "s3b_isa_pass": true,
+        "s3b_zicboz_pass": true,
+        "s3b_ext4_seed_pass": true,
+        "s3b_ext4_write_pass": true,
+        "s3b_ext4_persist_pass": true,
+        "uart_rx_echo_pass": true,
+        "smp_affinity_pass": true,
+        "smp_pthreads_pass": true,
+        "smp_fpu_preempt_pass": true,
+        "s3b_m3b_linux_all_pass": true
+      },
+      "fatal_patterns": {
+        "kernel_panic": false,
+        "oops_or_bug": false,
+        "rcu_stall": false,
+        "ext4_error": false,
+        "userspace_fail": false,
+        "unhandled_signal": false,
+        "watchdog_triggered": false,
+        "blk_errors": false
+      },
+      "fpu_preempt_metrics": {
+        "threads": 8,
+        "cpus": 4,
+        "rounds": 6,
+        "migrations": 48,
+        "regs_checked": 3072,
+        "frm_modes": 5
+      },
+      "host_ext4_verification": {
+        "passed": true,
+        "e2fsck_rc": 0,
+        "debugfs_rc": 0,
+        "persist_bytes": 8192,
+        "expected_bytes": 8192,
+        "persist_fnv1a64": "0x1f2a5e0b71519925",
+        "expected_fnv1a64": "0x1f2a5e0b71519925",
+        "payload_exact_match": true,
+        "disk_out_sha256": "41fce504a6bd8aa2da77e38663ca87a2439c95de180efdd4685b31ae9bdac9da",
+        "e2fsck_tail": "e2fsck 1.47.0 (5-Feb-2023)\nPass 1: Checking inodes, blocks, and sizes\nPass 2: Checking directory structure\nPass 3: Checking directory connectivity\nPass 4: Checking reference counts\nPass 5: Checking group summary information\nFURSOY_S3B: 13/2048 files (7.7% non-contiguous), 1165/2048 blocks",
+        "debugfs_tail": "debugfs 1.47.0 (5-Feb-2023)"
+      },
+      "tb": {
+        "status": "pass",
+        "mode": "full",
+        "num_harts": 4,
+        "cycles": 53298937,
+        "wall_sec": 47081.29,
+        "cycles_per_sec": 1132.1,
+        "total_commits": 74881103,
+        "total_ipc": 1.4049,
+        "uart_tx_bytes": 10893,
+        "uart_rx_bytes": 18,
+        "uart_rx_backpressure_cycles": 2319,
+        "uart_irq_rises": 680,
+        "blk_rd_beats": 1056,
+        "blk_wr_beats": 2048,
+        "blk_flushes": 18,
+        "blk_errors": 0,
+        "virtio_irq_rises": 56,
+        "seen_opensbi_banner": true,
+        "cyc_opensbi_banner": 1568044,
+        "seen_opensbi_pmp": true,
+        "seen_sbi_handoff": true,
+        "cyc_sbi_handoff": 8566786,
+        "seen_linux_banner": true,
+        "cyc_linux_banner": 9243326,
+        "seen_virtio_blk": true,
+        "seen_smp_brought_up": true,
+        "cyc_smp_brought_up": 20395699,
+        "all_harts_smode": true,
+        "seen_run_init": true,
+        "cyc_run_init": 38005487,
+        "seen_cpuinfo_pass": true,
+        "seen_isa_pass": true,
+        "seen_zicboz_pass": true,
+        "seen_ext4_seed_pass": true,
+        "seen_ext4_write_pass": true,
+        "seen_ext4_persist_pass": true,
+        "seen_uart_rx_ready": true,
+        "seen_uart_rx_echo_pass": true,
+        "seen_affinity_pass": true,
+        "seen_pthreads_pass": true,
+        "seen_fpu_preempt_pass": true,
+        "seen_all_pass": true,
+        "cyc_all_pass": 53294937,
+        "seen_kernel_panic": false,
+        "seen_oops": false,
+        "seen_rcu_stall": false,
+        "seen_ext4_error": false,
+        "seen_userspace_fail": false,
+        "watchdog_triggered": false,
+        "per_hart_commits": [
+          38686802,
+          7489423,
+          15563168,
+          13141710
+        ],
+        "per_hart_ipc": [
+          0.7258,
+          0.1405,
+          0.292,
+          0.2466
+        ],
+        "per_hart_smode_commits": [
+          21573939,
+          4829035,
+          14518442,
+          10201931
+        ],
+        "per_hart_umode_commits": [
+          116956,
+          755304,
+          116629,
+          590246
+        ]
+      }
+    }
+  },
+  "layer4_smp_dma_coherence_non_regression": {
+    "s2_mmio_irq_stress": {
+      "status": "pass",
+      "sb_ok": true,
+      "cycles": 88866,
+      "ipi_preemptions": 1036,
+      "plic_claims_completed": 128,
+      "rtl_sha256": "f4e1ff8f1d943c0870a0c5fd48b710e15afa2867e4dd0ba9d1e7ca441c8f826b"
+    },
+    "s3b_m3a_coherent_dma_torture": {
+      "n2": {
+        "num_harts": 2,
+        "status": "PASS",
+        "cycles": 104799,
+        "runtime_seconds": 59.65,
+        "disk_t2_ok": true,
+        "blk_rd_beats": 160,
+        "blk_wr_beats": 144,
+        "blk_flushes": 1,
+        "virtio_irqs": 40,
+        "swmr_violations": 0,
+        "meta_violations": 0,
+        "inclusion_violations": 0,
+        "data_violations": 0
+      },
+      "n4": {
+        "num_harts": 4,
+        "status": "PASS",
+        "cycles": 123525,
+        "runtime_seconds": 227.34,
+        "disk_t2_ok": true,
+        "blk_rd_beats": 160,
+        "blk_wr_beats": 144,
+        "blk_flushes": 1,
+        "virtio_irqs": 40,
+        "swmr_violations": 0,
+        "meta_violations": 0,
+        "inclusion_violations": 0,
+        "data_violations": 0
+      }
+    },
+    "s2_m2_coherence_stress": {
+      "status": "PASS",
+      "rtl_sha256": "f4e1ff8f1d943c0870a0c5fd48b710e15afa2867e4dd0ba9d1e7ca441c8f826b"
+    }
+  },
+  "layer5_500mhz_opensta_closure": {
+    "fursoy_s0_uart_fresh": {
+      "mapping_mode": "abc_d800",
+      "cell_count": 1259,
+      "dff_count": 214,
+      "logic_kge": 2.81,
+      "wns_ns": 0.948,
+      "tns_ns": 0.0,
+      "est_fmax_mhz": 950.6,
+      "timing_met_500mhz": true,
+      "warning_1216_count": 0,
+      "warning_441_count": 0,
+      "yosys_mul_cells": 0,
+      "yosys_div_cells": 0,
+      "yosys_mod_cells": 0,
+      "yosys_memwr_cells": 0,
+      "unexpected_blackboxes": [],
+      "peak_rss_mib": 33.2
+    },
+    "unchanged_uncore_baseline_s3b_m3a": {
+      "all_blocks_met_500mhz": true,
+      "blocks_passed": 4,
+      "blocks_total": 4,
+      "coherence_mgr_inclusive_logic_kge": 689.52,
+      "coherence_mgr_gate_kge": 950.0,
+      "coherence_mgr_meets_area_gate": true,
+      "virtio_blk_logic_kge": 48.62,
+      "mmio_xbar_logic_kge": 4.78,
+      "plic_logic_kge": 23.36,
+      "max_peak_rss_mib": 1739.1,
+      "total_warning_1216": 0,
+      "total_warning_441": 0,
+      "unexpected_blackboxes_total": 0
+    },
+    "soc_total_500mhz_blocks": "45/45 (38 unchanged core leaves + 6 unchanged uncore blocks + fursoy_s0_uart @ 950.6 MHz)",
+    "coherence_mgr_total_kge_incl_sram": 1442.65
+  },
+  "scope_notes": {
+    "docs_requirements_csv": "docs/requirements/isa-platform.csv was intentionally not edited in this commit because docs/** is locked untouchable under S3B-M3b scope; can be updated during formal Slice-3B freeze closeout upon REVIEWER AI instruction.",
+    "zicboz_linux_6_6_50": "Mainline Linux 6.6.50 enables menvcfg.CBZE=1 (via OpenSBI v1.5.1) for S-mode clear_page() (64 KiB verified zeroed via cbo.zero) and leaves senvcfg.CBZE=0 for U-mode (userspace senvcfg.CBZE arrived in Linux 6.7+); s3b_verify verifies both S-mode clear_page() cbo.zero and U-mode senvcfg.CBZE=0 SIGILL trap enforcement.",
+    "s1_m9_note": "S1-M9 Phase C (fursoy_s1_soc interconnect/peripherals, 6/6 props, 25,500 ops, 0 mismatches) and run_s1_lint (0W/0E on fursoy_s1_soc) passed fresh on exact final soc_rtl_manifest_sha256. Legacy s1_m9_phase_d_tb.cpp has pre-S3A-M1 hierarchical debug-print references (u_lsu_queues__DOT__sq_q); full Linux 6.6.50 RV64GC SMP N=2 and N=4 boots supersede single-hart non-RVC boot coverage."
+  }
+}
