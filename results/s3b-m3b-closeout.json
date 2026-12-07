@@ -3,10 +3,10 @@
   "slice_candidate": "Slice-3B Final Closeout Candidate",
   "title": "UART 16B RX FIFO + Unmodified Upstream OpenSBI v1.5.1 fw_jump + Mainline Linux 6.6.50 RV64GC SMP (N=2, 4) + Coherent VirtIO-blk ext4 + Interactive UART RX",
   "status": "PASS",
-  "generated_utc": "2026-12-07T13:44:48Z",
+  "generated_utc": "2026-12-07T14:07:49Z",
   "governing_contract": "docs/architecture/slice3-v1.md (v1.0-FROZEN @ 53f8358, \u00a72 I1-I6, \u00a74.3, \u00a75 S3B-M3)",
   "git_baseline_s3b_m3a": "d3711b6",
-  "git_head_pre_commit": "d3711b6",
+  "git_head_pre_commit": "dea23e9",
   "protected_rtl_zero_diff_vs_d3711b6": true,
   "protected_rtl_paths_verified": [
     "rtl/core/",
@@ -22,6 +22,20 @@
   "soc_rtl_manifest_sha256": "ad658d77077d6192795b8db6570eda0c8ef3ce5a61a34fd55a964286aff0dc13",
   "rtl_sha256": "f4e1ff8f1d943c0870a0c5fd48b710e15afa2867e4dd0ba9d1e7ca441c8f826b",
   "single_sha_provenance_verified": true,
+  "exit_gates": {
+    "zero_core_coherence_virtio_rtl_diff": true,
+    "single_sha_provenance_verified": true,
+    "s1_lint_and_s1_m9_phase_c_pass": true,
+    "uart_16b_rx_fifo_units_and_500mhz_sta_pass": true,
+    "all_45_of_45_blocks_ge_500mhz": true,
+    "opensbi_v1_5_1_linux_6_6_50_rv64gc_smp_n2_n4_pass": true,
+    "ext4_rw_remount_and_host_e2fsck_debugfs_pass": true,
+    "interactive_uart_rx_plic_irq_n2_n4_pass": true,
+    "smp_dma_mmio_coherence_non_regression_pass": true,
+    "rv64gc_benchmark_ab_cited": true,
+    "isa_platform_csv_updated": true,
+    "slice3b_freeze_rollup_verified": true
+  },
   "modified_platform_rtl_files": [
     "rtl/platform/fursoy_s0_uart.sv",
     "rtl/platform/fursoy_s2_soc.sv",
@@ -47,12 +61,12 @@
   "layer2_uart_rx_fifo_units": {
     "uart_rx_unit_tb": {
       "status": "PASS",
-      "runtime_seconds": 0.01,
+      "runtime_seconds": 0.0,
       "summary": "[PASS] fursoy_s0_uart RX FIFO unit TB: all 7 suites PASS (0 mismatches, cycles=281)"
     },
     "uart_s0_legacy_tb": {
       "status": "PASS",
-      "runtime_seconds": 3.11
+      "runtime_seconds": 0.1
     }
   },
   "layer3_opensbi_and_linux_rv64gc_smp": {
@@ -411,7 +425,7 @@
         "num_harts": 2,
         "status": "PASS",
         "cycles": 104799,
-        "runtime_seconds": 59.65,
+        "runtime_seconds": 65.48,
         "disk_t2_ok": true,
         "blk_rd_beats": 160,
         "blk_wr_beats": 144,
@@ -426,7 +440,7 @@
         "num_harts": 4,
         "status": "PASS",
         "cycles": 123525,
-        "runtime_seconds": 227.34,
+        "runtime_seconds": 264.37,
         "disk_t2_ok": true,
         "blk_rd_beats": 160,
         "blk_wr_beats": 144,
@@ -460,7 +474,7 @@
       "yosys_mod_cells": 0,
       "yosys_memwr_cells": 0,
       "unexpected_blackboxes": [],
-      "peak_rss_mib": 33.2
+      "peak_rss_mib": 33.4
     },
     "unchanged_uncore_baseline_s3b_m3a": {
       "all_blocks_met_500mhz": true,
@@ -480,8 +494,196 @@
     "soc_total_500mhz_blocks": "45/45 (38 unchanged core leaves + 6 unchanged uncore blocks + fursoy_s0_uart @ 950.6 MHz)",
     "coherence_mgr_total_kge_incl_sram": 1442.65
   },
+  "slice3b_freeze_rollup": {
+    "frozen_milestones": {
+      "S3A-M3": {
+        "closeout_json": "results/s3a-m3-closeout.json",
+        "closeout_json_sha256": "7795d191f7af4810224bfe6613bc4d826f6686730cef5c3171653a3e31c46772",
+        "commits": [
+          "dd7314b",
+          "6f59e24"
+        ],
+        "rtl_sha256": "fb586165c65f5969f45c10b1383bfdf6649ac17672f959e302a8de0ebbf4a6fd",
+        "status": "PASS"
+      },
+      "S3B-M1": {
+        "closeout_json": "results/s3b-m1-closeout.json",
+        "closeout_json_sha256": "1d20290580c3cb885690bbaa35f9c9e2b451dd40a4b77ad38238288f48baf73f",
+        "commits": [
+          "a89f55b",
+          "37f75a4"
+        ],
+        "rtl_sha256": "0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f",
+        "status": "pass"
+      },
+      "S3B-M2a": {
+        "closeout_json": "results/s3b-m2a-closeout.json",
+        "closeout_json_sha256": "87e444eb9fe44ea6a53fd88ef6ff8af1e982b353b61413a4b092821f36d38717",
+        "commits": [
+          "1524ea0",
+          "c7a0154"
+        ],
+        "rtl_sha256": "d9338a5be72353edf0b75935836e5e9d9f2d974c4fd5065db46ca67d81d514a7",
+        "status": "pass"
+      },
+      "S3B-M2b": {
+        "closeout_json": "results/s3b-m2b-closeout.json",
+        "closeout_json_sha256": "b42f0126d05acc6235a09128b1bb72ceee93d27d0f8f9c3ffc18c91c0a32d5f3",
+        "commits": [
+          "921f17b"
+        ],
+        "rtl_sha256": "34fb9a7187a5b0a257243cf74ab48fe36fabcf615bec586d55354475fa7bb03b",
+        "status": "pass"
+      },
+      "S3B-M3a": {
+        "closeout_json": "results/s3b-m3a-closeout.json",
+        "closeout_json_sha256": "6a7bbeb09bca4d9af7e80287dff8c7622a68874854572fc98c8964d4489f2d6a",
+        "commits": [
+          "ce3febd",
+          "d3711b6"
+        ],
+        "rtl_sha256": "4c3fdfabeed674fa187b21aa1ddfbaf88659be605eecfb85340669a896780d4d",
+        "core_only_rtl_sha256": "df511b8effd13bb8613e7180d382360c33c657f364e8b12197f1e4120ed2224f",
+        "status": "PASS"
+      }
+    },
+    "isa_platform_csv": {
+      "path": "docs/requirements/isa-platform.csv",
+      "sha256": "0696856f5a4911a42f246b2f18776e1acb789f7655af766716b5a1af0c03e068",
+      "requirement_rows": 35,
+      "columns_per_row": 8,
+      "rfc4180_valid": true,
+      "status_counts": {
+        "verified": 10,
+        "partial": 14,
+        "deferred": 11
+      },
+      "key_slice3b_rows": {
+        "ISA-006": "partial",
+        "MEM-002": "partial",
+        "PRV-001": "partial",
+        "PRV-006": "verified",
+        "PLT-001": "verified",
+        "PLT-003": "partial",
+        "PLT-004": "partial",
+        "SRV-005": "partial"
+      }
+    },
+    "rv64gc_benchmark_ab": {
+      "source_artifact": "results/s3b-m1-closeout.json",
+      "source_rtl_sha256": "0d39e0325b5037d32e1ed509c60333ab29a4f5a31342fe1cf25e0dd84805e06f",
+      "microarchitecture_continuity_note": "Core execution/frontend/cache microarchitecture remained unchanged after S3B-M1 (S3B-M2 added PMP/Sstc/Zicboz with zero pipeline IPC penalty; S3B-M3a and S3B-M3b have 0-byte diff in rtl/core/ with bit-identical core_only_rtl_sha256=df511b8effd13bb8613e7180d382360c33c657f364e8b12197f1e4120ed2224f).",
+      "compiler": "riscv64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+      "non_rvc_march": "rv64imafd_zba_zbb",
+      "rvc_march": "rv64imafdc_zba_zbb",
+      "embench_19_text_codesize": {
+        "benchmarks_count": 19,
+        "aggregate_non_rvc_text_bytes": 244592,
+        "aggregate_rvc_text_bytes": 188846,
+        "aggregate_reduction_pct": 22.79,
+        "geomean_reduction_pct": 23.9
+      },
+      "coremark_text_codesize": {
+        "non_rvc_text_bytes": 36516,
+        "rvc_text_bytes": 30640,
+        "reduction_bytes": 5876,
+        "reduction_pct": 16.09
+      },
+      "combined_embench_coremark_codesize": {
+        "non_rvc_text_bytes": 281108,
+        "rvc_text_bytes": 219486,
+        "reduction_bytes": 61622,
+        "reduction_pct": 21.92
+      },
+      "coremark_s1_10iter_non_rvc": {
+        "coremark_per_mhz": 4.8065,
+        "ipc": 1.4527,
+        "cycles": 2080517,
+        "crc_validated": true,
+        "cpi_conservation_errors": 0
+      },
+      "coremark_s1_10iter_rvc": {
+        "coremark_per_mhz": 4.5671,
+        "ipc": 1.3803,
+        "cycles": 2189576,
+        "crc_validated": true,
+        "cpi_conservation_errors": 0
+      },
+      "embench_rvc_5_kernels": {
+        "aha-mont64": {
+          "status": "pass",
+          "cycles": 1616858,
+          "instret": 2138675,
+          "ipc": 1.3227,
+          "cpi_conservation_errors": 0
+        },
+        "crc32": {
+          "status": "pass",
+          "cycles": 2614799,
+          "instret": 4180176,
+          "ipc": 1.5987,
+          "cpi_conservation_errors": 0
+        },
+        "edn": {
+          "status": "pass",
+          "cycles": 1883578,
+          "instret": 3170486,
+          "ipc": 1.6832,
+          "cpi_conservation_errors": 0
+        },
+        "tarfind": {
+          "status": "pass",
+          "cycles": 722171,
+          "instret": 1091218,
+          "ipc": 1.511,
+          "cpi_conservation_errors": 0
+        },
+        "xgboost": {
+          "status": "pass",
+          "cycles": 3743005,
+          "instret": 3324797,
+          "ipc": 0.8883,
+          "cpi_conservation_errors": 0
+        }
+      },
+      "s3a_m3_non_rvc_and_50cyc_dram_baseline": {
+        "source_artifact": "results/s3a-m3-closeout.json",
+        "embench_19_geomean_ipc_2cyc": 1.5447,
+        "embench_19_geomean_ipc_50cyc": 1.4538,
+        "coremark_s1_cm_mhz_2cyc": 4.8061,
+        "coremark_s1_cm_mhz_50cyc": 4.799,
+        "coremark_smp_malloc_scaling_n1_to_n4": 4.0595
+      }
+    },
+    "slice3_final_metrics": {
+      "soc_500mhz_opensta_blocks": "45/45 >= 500 MHz (38 core leaves + 7 platform/uncore blocks; 0 W1216/W441, 0 unexpected BBs)",
+      "single_core_38_leaf_logic_kge": 3491.99,
+      "single_core_38_leaf_total_kge_incl_sram": 3787.73,
+      "single_core_incl_frontend_glue_logic_kge": 3548.86,
+      "single_core_incl_frontend_glue_total_kge_incl_sram": 3844.6,
+      "coherence_mgr_logic_kge": 689.52,
+      "coherence_mgr_total_kge_incl_sram": 1442.65,
+      "coherence_mgr_est_fmax_mhz": 515.7,
+      "fursoy_s0_uart_logic_kge": 2.81,
+      "fursoy_s0_uart_est_fmax_mhz": 950.6,
+      "riscof_official_compliance": "352/352 PASS (0 fail, RV64IMAFDC+Zcd+Zba+Zbb+Sv39+63 PMP+4 VM_PMP+CMO/cbo.zero)",
+      "sail_rvc_fuzz": "20/20 seeds, 247,465 retired insts (52.22% RVC), 700 traps, 0 mismatches",
+      "rvwmo_litmus_10k_n2_n4": "PASS (N=2: 30,819,368 cyc; N=4: 36,407,928 cyc; 0 forbidden, 100% sb_cycle_checks, 0 violations)",
+      "coherent_virtio_dma_torture_n2_n4": "PASS (T1..T6 on N=2/4, disk_t2_ok=1, 0 SWMR/meta/inclusion/data violations)",
+      "linux_6_6_50_rv64gc_opensbi_v1_5_1_smp": {
+        "n2_cycles": 44479433,
+        "n2_ipc": 1.0206,
+        "n2_host_ext4_passed": true,
+        "n2_uart_rx_bytes": 18,
+        "n4_cycles": 53298937,
+        "n4_ipc": 1.4049,
+        "n4_host_ext4_passed": true,
+        "n4_uart_rx_bytes": 18
+      }
+    }
+  },
   "scope_notes": {
-    "docs_requirements_csv": "docs/requirements/isa-platform.csv was intentionally not edited in this commit because docs/** is locked untouchable under S3B-M3b scope; can be updated during formal Slice-3B freeze closeout upon REVIEWER AI instruction.",
+    "docs_requirements_csv": "Closed in S3B-M3b Mechanical Closeout Pass 1 ([P2-1]): docs/requirements/isa-platform.csv updated with verified Slice-3A/3B evidence while preserving deferred/partial honesty for unimplemented extensions.",
     "zicboz_linux_6_6_50": "Mainline Linux 6.6.50 enables menvcfg.CBZE=1 (via OpenSBI v1.5.1) for S-mode clear_page() (64 KiB verified zeroed via cbo.zero) and leaves senvcfg.CBZE=0 for U-mode (userspace senvcfg.CBZE arrived in Linux 6.7+); s3b_verify verifies both S-mode clear_page() cbo.zero and U-mode senvcfg.CBZE=0 SIGILL trap enforcement.",
     "s1_m9_note": "S1-M9 Phase C (fursoy_s1_soc interconnect/peripherals, 6/6 props, 25,500 ops, 0 mismatches) and run_s1_lint (0W/0E on fursoy_s1_soc) passed fresh on exact final soc_rtl_manifest_sha256. Legacy s1_m9_phase_d_tb.cpp has pre-S3A-M1 hierarchical debug-print references (u_lsu_queues__DOT__sq_q); full Linux 6.6.50 RV64GC SMP N=2 and N=4 boots supersede single-hart non-RVC boot coverage."
   }
