@@ -1,0 +1,5 @@
+`verilator_config
+// Scoped lint waiver ONLY for frozen rtl/core/fursoy_s1_sq_payload.sv:82
+// function argument `sel` shadowing AWS F2 cl_ports.vh:288 JTAG input `sel`.
+// Frozen rtl/** cannot be modified (I35-1); zero waivers on fpga/**.
+lint_off -rule VARHIDDEN -file "*/rtl/core/fursoy_s1_sq_payload.sv" -match "*sel*"

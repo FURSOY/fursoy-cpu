@@ -1,0 +1,9 @@
+`verilator_config
+// Under -DSYNTHESIS, frozen Slice-3 rtl/core/** `ifndef SYNTHESIS assertion
+// blocks are stripped, leaving pre-existing assertion-only signals unused.
+// Zero waivers are applied to fpga/rtl/** (strict -Wall --assert 0W/0E).
+lint_off -rule UNUSEDSIGNAL -file "*/rtl/core/fursoy_s1_hpm.sv" -match "*"
+lint_off -rule UNUSEDSIGNAL -file "*/rtl/core/fursoy_s1_int_iq.sv" -match "*"
+lint_off -rule UNUSEDSIGNAL -file "*/rtl/core/fursoy_s1_l1d.sv" -match "*"
+lint_off -rule UNUSEDSIGNAL -file "*/rtl/core/fursoy_s1_lsu_queues.sv" -match "*"
+lint_off -rule UNUSEDSIGNAL -file "*/rtl/core/fursoy_s1_sq_ctrl.sv" -match "*"
