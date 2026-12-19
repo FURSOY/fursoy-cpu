@@ -1,0 +1,68 @@
+`verilator_config
+
+// S35-M5 Non-Invasive Read-Only Deadlock Reproducer Probes (ZERO rtl/** edits)
+// Exposes exact internal signals in TRT, LSU queues, SQ ctrl, L1D, PTW, and ROB
+// for cycle-accurate deadlock diagnosis on untouched frozen Slice-3 RTL.
+
+// fursoy_s1_trt (Rank 1: TRT overrun / silent drop)
+public_flat_rd -module "fursoy_s1_trt" -var "alloc_req_i"
+public_flat_rd -module "fursoy_s1_trt" -var "alloc_is_store_i"
+public_flat_rd -module "fursoy_s1_trt" -var "alloc_q_idx_i"
+public_flat_rd -module "fursoy_s1_trt" -var "alloc_vpn_i"
+public_flat_rd -module "fursoy_s1_trt" -var "flush_valid_i"
+public_flat_rd -module "fursoy_s1_trt" -var "alloc_squashed"
+public_flat_rd -module "fursoy_s1_trt" -var "free_found"
+public_flat_rd -module "fursoy_s1_trt" -var "alloc_ready_o"
+public_flat_rd -module "fursoy_s1_trt" -var "entries_q"
+public_flat_rd -module "fursoy_s1_trt" -var "ptw_pending_q"
+public_flat_rd -module "fursoy_s1_trt" -var "ptw_inflight_q"
+
+// fursoy_s1_lsu_queues (Rank 1 & Rank 2: LQ wait_trans, p3_retry, AMO FSM)
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "port2_busy_o"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "port3_busy_o"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "dtlb_miss_alloc_o"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "p3_dtlb_retry_q"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "lq_valid_q"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "lq_pa_valid_q"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "lq_wait_trans_q"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "lq_completed_q"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "amo_state_q"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "sc_state_q"
+public_flat_rd -module "fursoy_s1_lsu_queues" -var "mmio_state_q"
+
+// fursoy_s1_sq_ctrl (Rank 1: SQ wait_trans)
+public_flat_rd -module "fursoy_s1_sq_ctrl" -var "sq_valid_q"
+public_flat_rd -module "fursoy_s1_sq_ctrl" -var "sq_pa_valid_q"
+public_flat_rd -module "fursoy_s1_sq_ctrl" -var "sq_wait_trans_q"
+public_flat_rd -module "fursoy_s1_sq_ctrl" -var "sq_completed_q"
+public_flat_rd -module "fursoy_s1_sq_ctrl" -var "sq_committed_q"
+public_flat_rd -module "fursoy_s1_sq_ctrl" -var "sq_is_fence_q"
+public_flat_rd -module "fursoy_s1_sq_ctrl" -var "sq_is_amo_q"
+public_flat_rd -module "fursoy_s1_sq_ctrl" -var "sq_drain_head_q"
+
+// fursoy_s1_l1d (Rank 2: amo_line_lock_q, store_m2_wbb_fire, wbb_alloc_fire, snoop, quiescent, pf)
+public_flat_rd -module "fursoy_s1_l1d" -var "amo_line_lock_q"
+public_flat_rd -module "fursoy_s1_l1d" -var "amo_lock_addr_q"
+public_flat_rd -module "fursoy_s1_l1d" -var "store_m2_valid_q"
+public_flat_rd -module "fursoy_s1_l1d" -var "store_m2_wr_fire"
+public_flat_rd -module "fursoy_s1_l1d" -var "store_m2_wbb_fire"
+public_flat_rd -module "fursoy_s1_l1d" -var "store_m2_line"
+public_flat_rd -module "fursoy_s1_l1d" -var "wbb_alloc_fire"
+public_flat_rd -module "fursoy_s1_l1d" -var "wbb_alloc_line_addr"
+public_flat_rd -module "fursoy_s1_l1d" -var "p0_alloc_miss"
+public_flat_rd -module "fursoy_s1_l1d" -var "p0_victim_way"
+public_flat_rd -module "fursoy_s1_l1d" -var "l1d_quiescent_o"
+public_flat_rd -module "fursoy_s1_l1d" -var "snoop_req_valid_i"
+public_flat_rd -module "fursoy_s1_l1d" -var "snoop_req_ready_o"
+public_flat_rd -module "fursoy_s1_l1d" -var "mshr_occ_o"
+public_flat_rd -module "fursoy_s1_l1d" -var "pf_m1_launch"
+public_flat_rd -module "fursoy_s1_l1d" -var "pf_m2_valid_q"
+public_flat_rd -module "fursoy_s1_l1d" -var "pf_m2_line_q"
+public_flat_rd -module "fursoy_s1_l1d" -var "pf_q_valid_q"
+
+// fursoy_s1_ptw & fursoy_s1_rob (Run-4 signature forensics)
+public_flat_rd -module "fursoy_s1_ptw" -var "ptw_state_q"
+public_flat_rd -module "fursoy_s1_rob" -var "head_q"
+public_flat_rd -module "fursoy_s1_rob" -var "count_q"
+public_flat_rd -module "fursoy_s1_rob" -var "recovering_q"
+public_flat_rd -module "fursoy_s1_core" -var "int_reconstructing"

@@ -438,6 +438,23 @@ class S2SwmrScoreboard {
   void bind_harts();
 };
 
+#if defined(NUM_HARTS) && (NUM_HARTS == 1)
+template <>
+inline void S2SwmrScoreboard<1>::bind_harts() {
+  harts_[0] = {
+    &root_->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__valid_array,
+    &root_->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__dirty_array,
+    &root_->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__coh_state_array,
+    &root_->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__tag_array,
+    &root_->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__bank_data,
+    &root_->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__wbb_q,
+    &root_->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__refill_busy_q,
+    &root_->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__rsp_fifo_count_q,
+  };
+}
+#endif
+
+#if !defined(NUM_HARTS) || (NUM_HARTS == 2)
 template <>
 inline void S2SwmrScoreboard<2>::bind_harts() {
   harts_[0] = {
@@ -461,6 +478,7 @@ inline void S2SwmrScoreboard<2>::bind_harts() {
     &root_->fursoy_s2_soc__DOT__gen_harts__BRA__1__KET____DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__rsp_fifo_count_q,
   };
 }
+#endif
 
 #if NUM_HARTS == 4
 template <>
