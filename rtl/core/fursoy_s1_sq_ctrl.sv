@@ -231,7 +231,10 @@ module fursoy_s1_sq_ctrl
     output logic                st_is_amo_o,
     output preg_t               store_preg_o,
     output logic [63:0]         store_data_o,
-    output logic                store_sc_ok_o
+    output logic                store_sc_ok_o,
+    output logic                agu_store_recover_squash_o,
+    // Errata E3: Read-only debug-tap
+    output logic                dbg_sq_wait_trans_any_o
 );
 
     localparam logic [1:0] SC_ST_IDLE        = 2'd0;
@@ -306,6 +309,7 @@ module fursoy_s1_sq_ctrl
     logic [55:0]         sq_pa_q         [SQ_DEPTH];
     logic [SQ_DEPTH-1:0] sq_pa_valid_q;
     logic [SQ_DEPTH-1:0] sq_wait_trans_q;
+    assign dbg_sq_wait_trans_any_o = |(sq_valid_q & sq_wait_trans_q);
     logic [SQ_DEPTH-1:0] sq_data_valid_q;
     preg_t               sq_prs2_q       [SQ_DEPTH];
     logic [7:0]          sq_mask_q       [SQ_DEPTH];
@@ -592,6 +596,7 @@ module fursoy_s1_sq_ctrl
                         (sq_rob_idx_q[trt_delivery_q_idx_i] == trt_delivery_rob_idx_i) &&
                         (sq_rob_epoch_q[trt_delivery_q_idx_i] == trt_delivery_rob_epoch_i);
     wire agu_store_squashed = flush_valid_i || sq_recover_squash[agu_sq_idx_i];
+    assign agu_store_recover_squash_o = sq_recover_squash[agu_sq_idx_i];
 
     assign agu_store_resolve_o = agu_valid_i && !agu_store_squashed && agu_is_store_i &&
                                  !sq_is_fence_q[agu_sq_idx_i] &&

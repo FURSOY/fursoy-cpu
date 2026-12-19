@@ -128,7 +128,10 @@ module fursoy_s2_coherence_mgr
     input  logic [511:0]           dram_rd_rsp_data_i,
     input  logic                   dram_rd_rsp_error_i,
 
-    input  logic                   dram_wr_rsp_valid_i
+    input  logic                   dram_wr_rsp_valid_i,
+
+    // Errata E3: Read-only debug-tap ({coh_dma_busy, coh_snoop_active, coh_dmshr_valid_any})
+    output logic [2:0]             dbg_coh_stat_o
 );
 
     localparam logic [63:0] DRAM_END_ADDR = DRAM_BASE_ADDR + DRAM_SIZE;
@@ -1074,6 +1077,27 @@ module fursoy_s2_coherence_mgr
             snoop_req_type_o[h]  = snoop_ch_q[h].op;
             snoop_rsp_ready_o[h] = 1'b1; // VC2 unconditionally sinkable
         end
+    end
+
+    // Errata E3: Read-only coherence debug-tap (pure flop OR-reductions)
+    always_comb begin
+        logic dmshr_any, snoop_any, dma_any;
+        dmshr_any = 1'b0;
+        snoop_any = 1'b0;
+        dma_any   = (c1_valid_q && (c1_src_q == SRC_DMA_RD || c1_src_q == SRC_DMA_WR)) ||
+                    (c2_valid_q && (c2_src_q == SRC_DMA_RD || c2_src_q == SRC_DMA_WR));
+        for (int m = 0; m < DIR_MSHR_DEPTH; m++) begin
+            if (dir_mshr_q[m].valid) begin
+                dmshr_any = 1'b1;
+                if (dir_mshr_q[m].req_src == SRC_DMA_RD || dir_mshr_q[m].req_src == SRC_DMA_WR) begin
+                    dma_any = 1'b1;
+                end
+            end
+        end
+        for (int h = 0; h < NUM_HARTS; h++) begin
+            if (snoop_ch_q[h].active) snoop_any = 1'b1;
+        end
+        dbg_coh_stat_o = {dma_any, snoop_any, dmshr_any};
     end
 
     // =========================================================================

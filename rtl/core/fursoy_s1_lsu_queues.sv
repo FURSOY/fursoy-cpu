@@ -394,7 +394,14 @@ module fursoy_s1_lsu_queues
     input  mem_size_t         vmem_pmp_req_size_i,
     input  logic [55:0]       vmem_pmp_req_pa_i,
     output logic              vmem_pmp_rsp_valid_o,
-    output logic              vmem_pmp_allow_o
+    output logic              vmem_pmp_allow_o,
+
+    // Errata E3: Read-only debug-tap
+    output logic              dbg_lq_wait_trans_any_o,
+    output logic              dbg_sq_wait_trans_any_o,
+    output logic [2:0]        dbg_amo_state_o,
+    output logic [1:0]        dbg_sc_state_o,
+    output logic              dbg_p3_dtlb_retry_o
 );
 
     // =========================================================================
@@ -679,6 +686,7 @@ module fursoy_s1_lsu_queues
     preg_t               store_preg;
     logic [63:0]         store_data;
     logic                store_sc_ok;
+    logic                agu_store_recover_squash;
 
     // Architectural LR/SC Reservation Registers (Section 14)
     logic        res_valid_q;
@@ -771,8 +779,16 @@ module fursoy_s1_lsu_queues
     assign vmem_pmp_rsp_valid_o = vmem_pmp_rsp_valid_q;
     assign vmem_pmp_allow_o     = vmem_pmp_allow_q;
 
-    assign port2_busy_o = p3_dtlb_retry_q || !trt_alloc_ready_i;
-    assign port3_busy_o = p3_dtlb_retry_q || !trt_alloc_ready_i;
+    // Errata E1: Include registered dtlb_miss_alloc_o in port2/port3 busy so the 1-cycle
+    // registered miss allocation cannot overrun TRT when occupancy transitions 31->32.
+    assign port2_busy_o = p3_dtlb_retry_q || dtlb_miss_alloc_o || !trt_alloc_ready_i;
+    assign port3_busy_o = p3_dtlb_retry_q || dtlb_miss_alloc_o || !trt_alloc_ready_i;
+
+    // Errata E3: Read-only debug-tap assignments
+    assign dbg_lq_wait_trans_any_o = |(lq_valid_q & lq_wait_trans_q);
+    assign dbg_amo_state_o         = amo_state_q;
+    assign dbg_sc_state_o          = sc_state_q;
+    assign dbg_p3_dtlb_retry_o     = p3_dtlb_retry_q;
 
     // Pre-computed per-slot branch-recovery survival mask
     rob_dist_t           recover_dist_head;
@@ -2096,7 +2112,9 @@ module fursoy_s1_lsu_queues
         .st_is_amo_o                (st_is_amo),
         .store_preg_o               (store_preg),
         .store_data_o               (store_data),
-        .store_sc_ok_o              (store_sc_ok)
+        .store_sc_ok_o              (store_sc_ok),
+        .agu_store_recover_squash_o (agu_store_recover_squash),
+        .dbg_sq_wait_trans_any_o    (dbg_sq_wait_trans_any_o)
     );
     assign alloc_sq_slot0_o = sq_slot0;
 
@@ -2239,9 +2257,18 @@ module fursoy_s1_lsu_queues
     // =========================================================================
     // 13. Per-Slot Generate Sequential Updates — LQ & SQ Control/Tag Flops
     // =========================================================================
-    wire agu0_dtlb_miss = agu_valid_i && !flush_valid_i && !agu_align_fault_i && !dtlb_hit_i;
+    // Errata E1: Gate AGU0/AGU1 DTLB misses against same-cycle branch-recovery squash and
+    // require trt_alloc_ready_i && !dtlb_miss_alloc_o on p3_retry_fire so zero misses overrun TRT.
+    // Reuses pre-computed sq_recover_squash[agu_sq_idx_i] / lq_recover_squash[agu_lq_idx_i]
+    // to avoid adding extra rob_head_i fanout.
+    wire agu0_recover_squash = agu_is_store_i ? agu_store_recover_squash
+                                              : lq_recover_squash[agu_lq_idx_i];
+    wire agu1_recover_squash = lq_recover_squash[agu1_lq_idx_i];
+    wire agu0_dtlb_miss = agu_valid_i && !flush_valid_i && !agu0_recover_squash && !agu_align_fault_i && !dtlb_hit_i;
+    wire agu1_dtlb_miss = agu1_valid_i && !flush_valid_i && !agu1_recover_squash && !agu1_align_fault_i && !dtlb1_hit_i;
     wire p3_retry_fire  = !agu1_valid_i && p3_dtlb_retry_q && !flush_valid_i &&
-                          !lq_recover_squash[p3_retry_lq_idx_q] && !agu0_dtlb_miss;
+                          !lq_recover_squash[p3_retry_lq_idx_q] && !agu0_dtlb_miss &&
+                          trt_alloc_ready_i && !dtlb_miss_alloc_o;
 
     // Pre-decoded 16-bit one-hot LQ event vectors (decoded ONCE instead of 16x -> cuts Yosys runtime!)
     wire [LQ_DEPTH-1:0] lq_kill_oh =
@@ -2308,8 +2335,7 @@ module fursoy_s1_lsu_queues
                          !agu_align_fault_i && dtlb_hit_i && !dtlb_page_fault_i && !dtlb_access_fault_i &&
                          !(agu_is_store_i && sq_is_fence_q[agu_sq_idx_i]) &&
                          !(agu_is_store_i && (sq_is_amo_q[agu_sq_idx_i] || sq_is_cbo_zero_q[agu_sq_idx_i]) && !agu0_is_dram) &&
-                         (agu_is_store_i ? !(recover_valid_i && (rob_dist(agu_sq_rob_idx, rob_head_i) > recover_dist_head))
-                                         : !lq_recover_squash[agu_lq_idx_i]);
+                         !agu0_recover_squash;
     wire agu0_ld_need  = agu0_need_pmp && !agu_is_store_i;
     wire agu0_st_need  = agu0_need_pmp &&  agu_is_store_i;
     wire agu1_ld_need  = pmp_check_en_i && agu1_valid_i && !flush_valid_i &&
@@ -2799,7 +2825,7 @@ module fursoy_s1_lsu_queues
                 dtlb_miss_rob_epoch_o <= agu_is_store_i ? agu_sq_rob_epoch : lq_rob_epoch_q[agu_lq_idx_i];
             end
 
-            if (agu1_valid_i && !flush_valid_i && !agu1_align_fault_i && !dtlb1_hit_i) begin
+            if (agu1_dtlb_miss) begin
                 if (agu0_dtlb_miss) begin
                     p3_dtlb_retry_q      <= 1'b1;
                     p3_retry_lq_idx_q    <= agu1_lq_idx_i;

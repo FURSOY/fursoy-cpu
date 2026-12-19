@@ -91,7 +91,9 @@ module fursoy_s1_ptw
     input  logic              mem_rsp_error_i,
 
     // Diagnostics
-    output logic [2:0]        diag_grants_since_itlb_o
+    output logic [2:0]        diag_grants_since_itlb_o,
+    // Errata E3: Read-only debug-tap
+    output logic [2:0]        dbg_ptw_state_o
 );
 
     // SATP fields
@@ -121,6 +123,7 @@ module fursoy_s1_ptw
     } ptw_state_t;
 
     ptw_state_t ptw_state_q;
+    assign dbg_ptw_state_o = ptw_state_q;
 
     always_comb begin
         arb_grant_dtlb = 1'b0;

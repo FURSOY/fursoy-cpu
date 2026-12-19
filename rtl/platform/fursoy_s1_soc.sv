@@ -1034,7 +1034,9 @@ module fursoy_s1_soc
         .mmio_rsp_valid_i         (mmio_rsp_valid),
         .mmio_rsp_rdata_i         (mmio_rsp_rdata),
         .mmio_rsp_error_i         (mmio_rsp_error),
-        .mmio_rsp_ready_o         (mmio_rsp_ready)
+        .mmio_rsp_ready_o         (mmio_rsp_ready),
+        .dbg_core_stat_o          (),
+        .dbg_core_mem_stat_o      ()
     );
     /* verilator lint_on PINCONNECTEMPTY */
 

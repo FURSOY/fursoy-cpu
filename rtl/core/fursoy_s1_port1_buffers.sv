@@ -77,43 +77,87 @@ module fursoy_s1_port1_buffers
     } buf_entry_t;
 
     // -------------------------------------------------------------------------
-    // 1. Divider Buffer (1 Entry)
+    // 1. Storage Arrays: Divider (1), Multiplier (3), ALU1 (3)
     // -------------------------------------------------------------------------
     buf_entry_t div_buf_q;
+    buf_entry_t mul_q  [3];
+    buf_entry_t alu1_q [3];
+
+    // -------------------------------------------------------------------------
+    // 2. Errata E4 (v1.3): Pure Combinational Squash -> Compact -> Pop -> Push
+    // -------------------------------------------------------------------------
+    // Shared recovery distance for all per-entry and arriving-input squash checks.
+    rob_dist_t rec_dist;
+    assign rec_dist = rob_dist(recover_rob_idx_i, rob_head_i);
 
     wire div_squashed = div_buf_q.valid && recover_valid_i &&
-                        (rob_dist(div_buf_q.rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+                        (rob_dist(div_buf_q.rob_idx, rob_head_i) > rec_dist);
 
-    // -------------------------------------------------------------------------
-    // 2. Multiplier FIFO (3 Entries)
-    // -------------------------------------------------------------------------
-    buf_entry_t mul_q [3];
+    logic [2:0] mul_keep;
+    logic [2:0] alu1_keep;
+    always_comb begin
+        for (int i = 0; i < 3; i++) begin
+            mul_keep[i]  = mul_q[i].valid  && !(recover_valid_i && (rob_dist(mul_q[i].rob_idx,  rob_head_i) > rec_dist));
+            alu1_keep[i] = alu1_q[i].valid && !(recover_valid_i && (rob_dist(alu1_q[i].rob_idx, rob_head_i) > rec_dist));
+        end
+    end
 
-    // -------------------------------------------------------------------------
-    // 3. ALU1 FIFO (3 Entries, A=3 >= 2)
-    // -------------------------------------------------------------------------
-    buf_entry_t alu1_q [3];
+    // Compact surviving entries tightly into FIFO order (eliminates E4-1 bubble freeze)
+    buf_entry_t mul_surv  [3];
+    buf_entry_t alu1_surv [3];
+    always_comb begin
+        mul_surv[0] = '0;
+        mul_surv[1] = '0;
+        mul_surv[2] = '0;
+        case (mul_keep)
+            3'b000: ;
+            3'b001: begin mul_surv[0] = mul_q[0]; end
+            3'b010: begin mul_surv[0] = mul_q[1]; end
+            3'b100: begin mul_surv[0] = mul_q[2]; end
+            3'b011: begin mul_surv[0] = mul_q[0]; mul_surv[1] = mul_q[1]; end
+            3'b101: begin mul_surv[0] = mul_q[0]; mul_surv[1] = mul_q[2]; end
+            3'b110: begin mul_surv[0] = mul_q[1]; mul_surv[1] = mul_q[2]; end
+            3'b111: begin mul_surv[0] = mul_q[0]; mul_surv[1] = mul_q[1]; mul_surv[2] = mul_q[2]; end
+            default: ;
+        endcase
+
+        alu1_surv[0] = '0;
+        alu1_surv[1] = '0;
+        alu1_surv[2] = '0;
+        case (alu1_keep)
+            3'b000: ;
+            3'b001: begin alu1_surv[0] = alu1_q[0]; end
+            3'b010: begin alu1_surv[0] = alu1_q[1]; end
+            3'b100: begin alu1_surv[0] = alu1_q[2]; end
+            3'b011: begin alu1_surv[0] = alu1_q[0]; alu1_surv[1] = alu1_q[1]; end
+            3'b101: begin alu1_surv[0] = alu1_q[0]; alu1_surv[1] = alu1_q[2]; end
+            3'b110: begin alu1_surv[0] = alu1_q[1]; alu1_surv[1] = alu1_q[2]; end
+            3'b111: begin alu1_surv[0] = alu1_q[0]; alu1_surv[1] = alu1_q[1]; alu1_surv[2] = alu1_q[2]; end
+            default: ;
+        endcase
+    end
 
     // -------------------------------------------------------------------------
     // Arbitration & Priority Selection: Divider > Multiplier > ALU1
     // Slice-3A S3A-M3b: Zero-cycle empty-FIFO bypass when higher-priority queues
     // and own FIFO head are empty (cuts Port-1 ALU1/MUL/DIV latency by 1 cycle).
+    // Errata E4-4: Gate ready signals & WB mux on post-squash surviving heads.
     // -------------------------------------------------------------------------
-    wire div_in_squashed = recover_valid_i &&
-        (rob_dist(div_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
-    wire mul_in_squashed = recover_valid_i &&
-        (rob_dist(mul_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
-    wire alu1_in_squashed = recover_valid_i &&
-        (rob_dist(alu1_rob_idx_i, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+    wire div_in_squashed  = recover_valid_i && (rob_dist(div_rob_idx_i,  rob_head_i) > rec_dist);
+    wire mul_in_squashed  = recover_valid_i && (rob_dist(mul_rob_idx_i,  rob_head_i) > rec_dist);
+    wire alu1_in_squashed = recover_valid_i && (rob_dist(alu1_rob_idx_i, rob_head_i) > rec_dist);
 
-    wire div_ready   = div_buf_q.valid;
+    wire div_ready   = div_buf_q.valid && !div_squashed;
     wire div_bypass  = !div_ready && div_valid_i && !div_in_squashed;
-    wire mul_ready   = mul_q[0].valid;
+    wire mul_ready   = mul_surv[0].valid;
     wire mul_bypass  = !div_ready && !div_bypass && !mul_ready && mul_valid_i && !mul_in_squashed;
-    wire alu1_ready  = alu1_q[0].valid;
+    wire alu1_ready  = alu1_surv[0].valid;
     wire alu1_bypass = !div_ready && !div_bypass && !mul_ready && !mul_bypass && !alu1_ready && alu1_valid_i && !alu1_in_squashed;
 
-    assign p1_buf_idle_o   = !div_buf_q.valid && !mul_q[0].valid && !alu1_q[0].valid;
+    // Errata E4-3: Raw all-slot occupancy keeps p1_fast_alu_ok -> IntIQ off recover_valid_i path.
+    assign p1_buf_idle_o   = !div_buf_q.valid &&
+                             !mul_q[0].valid && !mul_q[1].valid && !mul_q[2].valid &&
+                             !alu1_q[0].valid && !alu1_q[1].valid && !alu1_q[2].valid;
     assign alu1_wb_stall_o = (alu1_ready || (alu1_valid_i && !alu1_in_squashed)) &&
                              (div_ready || div_bypass || mul_ready || mul_bypass);
 
@@ -151,10 +195,10 @@ module fursoy_s1_port1_buffers
             div_byp_fire   = 1'b1;
         end else if (mul_ready) begin
             wb_valid_o     = 1'b1;
-            wb_data_o      = mul_q[0].data;
-            wb_pnew_o      = mul_q[0].pnew;
-            wb_rob_idx_o   = mul_q[0].rob_idx;
-            wb_rob_epoch_o = mul_q[0].rob_epoch;
+            wb_data_o      = mul_surv[0].data;
+            wb_pnew_o      = mul_surv[0].pnew;
+            wb_rob_idx_o   = mul_surv[0].rob_idx;
+            wb_rob_epoch_o = mul_surv[0].rob_epoch;
             mul_pop        = 1'b1;
         end else if (mul_bypass) begin
             wb_valid_o     = 1'b1;
@@ -165,10 +209,10 @@ module fursoy_s1_port1_buffers
             mul_byp_fire   = 1'b1;
         end else if (alu1_ready) begin
             wb_valid_o     = 1'b1;
-            wb_data_o      = alu1_q[0].data;
-            wb_pnew_o      = alu1_q[0].pnew;
-            wb_rob_idx_o   = alu1_q[0].rob_idx;
-            wb_rob_epoch_o = alu1_q[0].rob_epoch;
+            wb_data_o      = alu1_surv[0].data;
+            wb_pnew_o      = alu1_surv[0].pnew;
+            wb_rob_idx_o   = alu1_surv[0].rob_idx;
+            wb_rob_epoch_o = alu1_surv[0].rob_epoch;
             alu1_pop       = 1'b1;
         end else if (alu1_bypass) begin
             wb_valid_o     = 1'b1;
@@ -183,18 +227,17 @@ module fursoy_s1_port1_buffers
     // -------------------------------------------------------------------------
     // Pre-Issue Credit Accounting
     // -------------------------------------------------------------------------
-    // Free entries in mul_fifo
+    // Free entries in mul_fifo (conservative raw occupancy + pop)
     logic [2:0] mul_free_cnt;
     always_comb begin
         mul_free_cnt = 3'd0;
         for (int i = 0; i < 3; i++) begin
             if (!mul_q[i].valid) mul_free_cnt = mul_free_cnt + 3'd1;
         end
-        // If an entry is being popped this cycle, account for the newly opened slot
         if (mul_pop && (mul_free_cnt < 3'd3)) mul_free_cnt = mul_free_cnt + 3'd1;
     end
 
-    // Free entries in alu1_fifo
+    // Free entries in alu1_fifo (conservative raw occupancy + pop)
     logic [2:0] alu1_free_cnt;
     always_comb begin
         alu1_free_cnt = 3'd0;
@@ -210,160 +253,134 @@ module fursoy_s1_port1_buffers
     assign can_issue_div_o  = !divider_busy_i && !div_buf_q.valid && !div_valid_i && !flush_valid_i;
 
     // -------------------------------------------------------------------------
-    // Divider Buffer Update
+    // Combinational Pop -> Push Next-State Logic (E4-2, E4-5)
+    // -------------------------------------------------------------------------
+    buf_entry_t div_new_e, mul_new_e, alu1_new_e;
+    always_comb begin
+        div_new_e.valid      = 1'b1;
+        div_new_e.data       = div_data_i;
+        div_new_e.pnew       = div_pnew_i;
+        div_new_e.rob_idx    = div_rob_idx_i;
+        div_new_e.rob_epoch  = div_rob_epoch_i;
+
+        mul_new_e.valid      = 1'b1;
+        mul_new_e.data       = mul_data_i;
+        mul_new_e.pnew       = mul_pnew_i;
+        mul_new_e.rob_idx    = mul_rob_idx_i;
+        mul_new_e.rob_epoch  = mul_rob_epoch_i;
+
+        alu1_new_e.valid     = 1'b1;
+        alu1_new_e.data      = alu1_data_i;
+        alu1_new_e.pnew      = alu1_pnew_i;
+        alu1_new_e.rob_idx   = alu1_rob_idx_i;
+        alu1_new_e.rob_epoch = alu1_rob_epoch_i;
+    end
+
+    wire div_push  = div_valid_i  && !div_in_squashed  && !div_byp_fire;
+    wire mul_push  = mul_valid_i  && !mul_in_squashed  && !mul_byp_fire;
+    wire alu1_push = alu1_valid_i && !alu1_in_squashed && !alu1_byp_fire;
+
+    buf_entry_t mul_after_pop  [3];
+    buf_entry_t alu1_after_pop [3];
+    buf_entry_t mul_next       [3];
+    buf_entry_t alu1_next      [3];
+
+    always_comb begin
+        // Pop stage operates strictly on post-squash compacted surviving arrays
+        if (mul_pop) begin
+            mul_after_pop[0] = mul_surv[1];
+            mul_after_pop[1] = mul_surv[2];
+            mul_after_pop[2] = '0;
+        end else begin
+            mul_after_pop[0] = mul_surv[0];
+            mul_after_pop[1] = mul_surv[1];
+            mul_after_pop[2] = mul_surv[2];
+        end
+
+        mul_next[0] = mul_after_pop[0];
+        mul_next[1] = mul_after_pop[1];
+        mul_next[2] = mul_after_pop[2];
+        if (mul_push) begin
+            if (!mul_after_pop[0].valid)      mul_next[0] = mul_new_e;
+            else if (!mul_after_pop[1].valid) mul_next[1] = mul_new_e;
+            else                              mul_next[2] = mul_new_e;
+        end
+
+        if (alu1_pop) begin
+            alu1_after_pop[0] = alu1_surv[1];
+            alu1_after_pop[1] = alu1_surv[2];
+            alu1_after_pop[2] = '0;
+        end else begin
+            alu1_after_pop[0] = alu1_surv[0];
+            alu1_after_pop[1] = alu1_surv[1];
+            alu1_after_pop[2] = alu1_surv[2];
+        end
+
+        alu1_next[0] = alu1_after_pop[0];
+        alu1_next[1] = alu1_after_pop[1];
+        alu1_next[2] = alu1_after_pop[2];
+        if (alu1_push) begin
+            if (!alu1_after_pop[0].valid)      alu1_next[0] = alu1_new_e;
+            else if (!alu1_after_pop[1].valid) alu1_next[1] = alu1_new_e;
+            else                               alu1_next[2] = alu1_new_e;
+        end
+    end
+
+    // -------------------------------------------------------------------------
+    // Sequential Storage Updates
     // -------------------------------------------------------------------------
     always_ff @(posedge clk_i) begin
         if (rst_i || flush_valid_i) begin
             div_buf_q <= '0;
+            for (int i = 0; i < 3; i++) begin
+                mul_q[i]  <= '0;
+                alu1_q[i] <= '0;
+            end
         end else begin
-            if (div_pop) begin
+            if (div_push) begin
+                div_buf_q <= div_new_e;
+            end else if (div_pop || div_squashed) begin
                 div_buf_q <= '0;
-            end else if (div_squashed) begin
-                div_buf_q.valid <= 1'b0;
             end
 
-            // New arrival into div_buf (skip if bypassed directly to WB)
-            if (div_valid_i && !div_byp_fire) begin
-                if (!div_in_squashed) begin
-                    div_buf_q.valid     <= 1'b1;
-                    div_buf_q.data      <= div_data_i;
-                    div_buf_q.pnew      <= div_pnew_i;
-                    div_buf_q.rob_idx   <= div_rob_idx_i;
-                    div_buf_q.rob_epoch <= div_rob_epoch_i;
-                end
+            for (int i = 0; i < 3; i++) begin
+                mul_q[i]  <= mul_next[i];
+                alu1_q[i] <= alu1_next[i];
             end
         end
     end
 
     // -------------------------------------------------------------------------
-    // Multiplier FIFO Update (3 Entries, Shift-Register Topology)
-    // -------------------------------------------------------------------------
-    always_ff @(posedge clk_i) begin
-        if (rst_i || flush_valid_i) begin
-            for (int i = 0; i < 3; i++) mul_q[i] <= '0;
-        end else begin
-            // 1. Squash invalidation of younger entries
-            if (recover_valid_i) begin
-                for (int i = 0; i < 3; i++) begin
-                    if (mul_q[i].valid && (rob_dist(mul_q[i].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i))) begin
-                        mul_q[i].valid <= 1'b0;
-                    end
-                end
-            end
-
-            // 2. Shift on Pop or Compress Bubbles
-            if (mul_pop) begin
-                mul_q[0] <= mul_q[1];
-                mul_q[1] <= mul_q[2];
-                mul_q[2] <= '0;
-            end
-
-            // 3. Insert new completed multiplier uop (skip if bypassed directly to WB)
-            if (mul_valid_i && !mul_byp_fire) begin
-                if (!mul_in_squashed) begin
-                    buf_entry_t new_e;
-                    new_e.valid     = 1'b1;
-                    new_e.data      = mul_data_i;
-                    new_e.pnew      = mul_pnew_i;
-                    new_e.rob_idx   = mul_rob_idx_i;
-                    new_e.rob_epoch = mul_rob_epoch_i;
-
-                    if (mul_pop) begin
-                        // Entry was shifting down
-                        if (!mul_q[1].valid) begin
-                            mul_q[0] <= new_e;
-                        end else if (!mul_q[2].valid) begin
-                            mul_q[1] <= new_e;
-                        end else begin
-                            mul_q[2] <= new_e;
-                        end
-                    end else begin
-                        // No pop
-                        if (!mul_q[0].valid) begin
-                            mul_q[0] <= new_e;
-                        end else if (!mul_q[1].valid) begin
-                            mul_q[1] <= new_e;
-                        end else begin
-                            mul_q[2] <= new_e;
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    // -------------------------------------------------------------------------
-    // ALU1 FIFO Update (3 Entries, Shift-Register Topology)
-    // -------------------------------------------------------------------------
-    always_ff @(posedge clk_i) begin
-        if (rst_i || flush_valid_i) begin
-            for (int i = 0; i < 3; i++) alu1_q[i] <= '0;
-        end else begin
-            // 1. Squash invalidation of younger entries
-            if (recover_valid_i) begin
-                for (int i = 0; i < 3; i++) begin
-                    if (alu1_q[i].valid && (rob_dist(alu1_q[i].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i))) begin
-                        alu1_q[i].valid <= 1'b0;
-                    end
-                end
-            end
-
-            // 2. Shift on Pop
-            if (alu1_pop) begin
-                alu1_q[0] <= alu1_q[1];
-                alu1_q[1] <= alu1_q[2];
-                alu1_q[2] <= '0;
-            end
-
-            // 3. Insert new completed ALU1 uop (skip if bypassed directly to WB)
-            if (alu1_valid_i && !alu1_byp_fire) begin
-                if (!alu1_in_squashed) begin
-                    buf_entry_t new_e;
-                    new_e.valid     = 1'b1;
-                    new_e.data      = alu1_data_i;
-                    new_e.pnew      = alu1_pnew_i;
-                    new_e.rob_idx   = alu1_rob_idx_i;
-                    new_e.rob_epoch = alu1_rob_epoch_i;
-
-                    if (alu1_pop) begin
-                        if (!alu1_q[1].valid) begin
-                            alu1_q[0] <= new_e;
-                        end else if (!alu1_q[2].valid) begin
-                            alu1_q[1] <= new_e;
-                        end else begin
-                            alu1_q[2] <= new_e;
-                        end
-                    end else begin
-                        if (!alu1_q[0].valid) begin
-                            alu1_q[0] <= new_e;
-                        end else if (!alu1_q[1].valid) begin
-                            alu1_q[1] <= new_e;
-                        end else begin
-                            alu1_q[2] <= new_e;
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    // -------------------------------------------------------------------------
-    // Simulation Assertions
+    // Simulation Assertions (Errata E4 fail-loud invariants)
     // -------------------------------------------------------------------------
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i) begin
         if (!rst_i && !flush_valid_i) begin
-            // 1. Multiplier FIFO must never overflow
-            if (mul_valid_i && mul_q[0].valid && mul_q[1].valid && mul_q[2].valid && !mul_pop) begin
-                $fatal(1, "[PORT1 BUFFER ASSERTION FAILED] mul_fifo overflowed!");
+            // (a) Strictly compacted FIFOs: zero bubbles permitted in mul_q or alu1_q
+            if ((!mul_q[0].valid && (mul_q[1].valid || mul_q[2].valid)) ||
+                (!mul_q[1].valid && mul_q[2].valid)) begin
+                $fatal(1, "[PORT1 BUFFER ASSERTION FAILED] Bubble detected in mul_q (valid=%b%b%b)!",
+                       mul_q[2].valid, mul_q[1].valid, mul_q[0].valid);
             end
-            // 2. ALU1 FIFO must never overflow
-            if (alu1_valid_i && alu1_q[0].valid && alu1_q[1].valid && alu1_q[2].valid && !alu1_pop) begin
-                $fatal(1, "[PORT1 BUFFER ASSERTION FAILED] alu1_fifo overflowed!");
+            if ((!alu1_q[0].valid && (alu1_q[1].valid || alu1_q[2].valid)) ||
+                (!alu1_q[1].valid && alu1_q[2].valid)) begin
+                $fatal(1, "[PORT1 BUFFER ASSERTION FAILED] Bubble detected in alu1_q (valid=%b%b%b)!",
+                       alu1_q[2].valid, alu1_q[1].valid, alu1_q[0].valid);
             end
-            // 3. Divider buffer must never overflow
-            if (div_valid_i && div_buf_q.valid && !div_pop) begin
-                $fatal(1, "[PORT1 BUFFER ASSERTION FAILED] div_buf overflowed!");
+            // (b) Zero post-squash push overflow
+            if (mul_after_pop[2].valid && mul_push) begin
+                $fatal(1, "[PORT1 BUFFER ASSERTION FAILED] mul_fifo overflowed after squash+pop!");
+            end
+            if (alu1_after_pop[2].valid && alu1_push) begin
+                $fatal(1, "[PORT1 BUFFER ASSERTION FAILED] alu1_fifo overflowed after squash+pop!");
+            end
+            if (div_ready && !div_pop && div_push) begin
+                $fatal(1, "[PORT1 BUFFER ASSERTION FAILED] div_buf overflowed after squash+pop!");
+            end
+            // (c) Never emit a squashed entry on wb_valid_o during recover_valid_i
+            if (wb_valid_o && recover_valid_i && (rob_dist(wb_rob_idx_o, rob_head_i) > rec_dist)) begin
+                $fatal(1, "[PORT1 BUFFER ASSERTION FAILED] Squashed entry (rob=%0d) emitted on wb_valid_o during recover (rec=%0d, head=%0d)!",
+                       wb_rob_idx_o, recover_rob_idx_i, rob_head_i);
             end
         end
     end

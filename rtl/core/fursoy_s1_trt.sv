@@ -68,11 +68,13 @@ module fursoy_s1_trt
     output logic              trt_delivery_page_fault_o,
     output logic              trt_delivery_access_fault_o,
     output rob_idx_t          trt_delivery_rob_idx_o,
-    output rob_epoch_t        trt_delivery_rob_epoch_o
+    output rob_epoch_t        trt_delivery_rob_epoch_o,
+    // Errata E3: Read-only debug-tap
+    output logic              dbg_any_valid_o
 );
 
     // -------------------------------------------------------------------------
-    // 4 Persistent Request Entries
+    // TRT_DEPTH Persistent Request Entries
     // -------------------------------------------------------------------------
     trt_entry_t entries_q [TRT_DEPTH];
     logic [TRT_DEPTH-1:0] ptw_pending_q;
@@ -97,6 +99,13 @@ module fursoy_s1_trt
 
     assign alloc_ready_o = free_found && !flush_valid_i;
     assign alloc_tr_id_o = free_slot;
+
+    always_comb begin
+        dbg_any_valid_o = 1'b0;
+        for (int i = 0; i < TRT_DEPTH; i++) begin
+            dbg_any_valid_o |= entries_q[i].valid;
+        end
+    end
 
     // -------------------------------------------------------------------------
     // PTW Request Arbitration & Launch
@@ -243,12 +252,16 @@ module fursoy_s1_trt
 
 `ifndef SYNTHESIS
     // Assertion 12: Squashed translation responses must NEVER modify any LQ or SQ entry (Section 17.3)
+    // Errata E1: Live non-squashed DTLB miss alloc_req_i must NEVER be dropped while TRT is full
     always_ff @(posedge clk_i) begin
-        if (!rst_i && ptw_rsp_valid_i) begin
-            if (entries_q[ptw_rsp_tr_id_i].valid && !entries_q[ptw_rsp_tr_id_i].waiter_valid) begin
+        if (!rst_i) begin
+            if (ptw_rsp_valid_i && entries_q[ptw_rsp_tr_id_i].valid && !entries_q[ptw_rsp_tr_id_i].waiter_valid) begin
                 if (trt_delivery_valid_o) begin
                     $fatal(1, "[TRT ASSERTION FAILED] Squashed translation response was delivered to queue!");
                 end
+            end
+            if (alloc_req_i && !flush_valid_i && !alloc_squashed && !free_found) begin
+                $fatal(1, "[TRT ASSERTION FAILED] E1 violation: live alloc_req_i dropped while TRT is full!");
             end
         end
     end

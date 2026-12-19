@@ -247,11 +247,16 @@ module fursoy_s1_frontend
     // Milestone 9 Phase A: Architectural Fetch PC Export
     output logic [63:0]       fe_pc_o,
     output logic              fence_i_at_head_o,
-    output logic              fence_i_flush_o
+    output logic              fence_i_flush_o,
+
+    // Errata E3: Read-only debug-tap exports
+    output logic [2:0]        dbg_ptw_state_o,
+    output logic              dbg_itlb_busy_o
 );
 
     assign fe_pc_o         = f0_pc_q;
     assign fence_i_flush_o = fence_i_redirect_valid;
+    assign dbg_itlb_busy_o = itlb_busy;
 
     // =========================================================================
     // Subsystem Interconnect Signals
@@ -559,7 +564,8 @@ module fursoy_s1_frontend
         .mem_rsp_data_i           (ptw_mem_rsp_data_i),
         .mem_rsp_error_i          (ptw_mem_rsp_error_i),
 
-        .diag_grants_since_itlb_o (diag_grants_since_itlb_o)
+        .diag_grants_since_itlb_o (diag_grants_since_itlb_o),
+        .dbg_ptw_state_o          (dbg_ptw_state_o)
     );
 
     wire f1_to_l1i_valid = f0_valid_q && !wfi_sleep_i && !sfence_active_i && itlb_rsp_valid && !f2_stall_f1 && l1i_ready && !f3_exception_valid && !any_redirect && !bpu_f1_override;

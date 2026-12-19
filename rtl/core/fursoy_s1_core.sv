@@ -482,7 +482,11 @@ module fursoy_s1_core
     input  logic                   mmio_rsp_valid_i,
     input  logic [63:0]            mmio_rsp_rdata_i,
     input  logic                   mmio_rsp_error_i,
-    output logic                   mmio_rsp_ready_o
+    output logic                   mmio_rsp_ready_o,
+
+    // Errata E3: Read-only debug-tap exports (BAR0 0x48/0x4C)
+    output logic [31:0]            dbg_core_stat_o,
+    output logic [14:0]            dbg_core_mem_stat_o
 );
 
     assign mmio_req_write_o = mmio_req_is_store_o;
@@ -1488,7 +1492,8 @@ module fursoy_s1_core
         .vec_mem_rsp_valid_o     (vec_mem_rsp_valid),
         .vec_mem_rsp_rdata_o     (vec_mem_rsp_rdata),
         .vec_mem_rsp_exception_o (vec_mem_rsp_exception),
-        .vec_mem_rsp_cause_o     (vec_mem_rsp_cause)
+        .vec_mem_rsp_cause_o     (vec_mem_rsp_cause),
+        .dbg_lsu_stat_o          (be_dbg_lsu_stat)
     );
 
     /* verilator lint_off UNUSEDSIGNAL */
@@ -1529,6 +1534,7 @@ module fursoy_s1_core
     logic              be_event_bpu_miss_jalr;
     logic [2:0]        be_event_l1d_mshr_occ;
     logic              be_event_l1d_wbb_full;
+    logic [20:0]       be_dbg_lsu_stat;
     logic              be_event_dtlb_misses;
     logic              be_rob_head_is_mem_stall;
     /* verilator lint_off UNUSEDSIGNAL */
@@ -3300,7 +3306,9 @@ module fursoy_s1_core
         .event_early_jal_o       (fe_event_early_jal),
         .fe_pc_o                 (fe_pc),
         .fence_i_at_head_o       (fe_fence_i_at_head),
-        .fence_i_flush_o         (fe_fence_i_flush)
+        .fence_i_flush_o         (fe_fence_i_flush),
+        .dbg_ptw_state_o         (fe_dbg_ptw_state),
+        .dbg_itlb_busy_o         (fe_dbg_itlb_busy)
     );
 
     logic              fe_event_fetch_cycles;
@@ -3313,6 +3321,39 @@ module fursoy_s1_core
     logic              fe_event_l1i_misses;
     logic [1:0]        fe_event_l1i_imshr_occ;
     logic              fe_event_itlb_misses;
+    logic [2:0]        fe_dbg_ptw_state;
+    logic              fe_dbg_itlb_busy;
+
+    assign dbg_core_stat_o = {
+        4'd0,
+        (be_event_l1d_mshr_occ != 3'd0),
+        be_dbg_lsu_stat[10],
+        fe_dbg_ptw_state,
+        be_dbg_lsu_stat[9:8],
+        be_dbg_lsu_stat[7:5],
+        be_dbg_lsu_stat[4],
+        be_dbg_lsu_stat[3],
+        be_dbg_lsu_stat[2],
+        be_dbg_lsu_stat[1],
+        be_dbg_lsu_stat[0],
+        csr_mstatus_o[1],
+        csr_priv_mode_o,
+        rob_count_o,
+        (rob_count_o >= ROB_CNT_W'(ROB_NUM)),
+        (rob_count_o == '0)
+    };
+
+    assign dbg_core_mem_stat_o = {
+        be_dbg_lsu_stat[20:16],
+        be_dbg_lsu_stat[15],
+        be_dbg_lsu_stat[14],
+        be_dbg_lsu_stat[13],
+        be_dbg_lsu_stat[12],
+        3'd0,
+        be_dbg_lsu_stat[11],
+        (fe_event_l1i_imshr_occ != 2'd0),
+        fe_dbg_itlb_busy
+    };
     logic              fe_event_btb_queries;
     logic              fe_event_btb_hits;
     logic              fe_event_bpu_cond_pred;

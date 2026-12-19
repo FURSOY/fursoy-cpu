@@ -104,7 +104,12 @@ module fursoy_s2_soc
     output logic [NUM_HARTS-1:0]  diag_irq_external_o,
     output logic [NUM_HARTS-1:0]  diag_irq_seip_o,
     output logic                  diag_uart_irq_o,
-    output logic                  diag_virtio_irq_o
+    output logic                  diag_virtio_irq_o,
+
+    // Errata E3: Read-only Hart 0 debug-tap exports (BAR0 0x40..0x4C)
+    output logic [63:0]           dbg_hart0_pc_o,
+    output logic [31:0]           dbg_hart0_core_stat_o,
+    output logic [31:0]           dbg_hart0_mem_stat_o
 );
 
     localparam logic [63:0] DRAM_END_ADDR = DRAM_BASE_ADDR + DRAM_SIZE;
@@ -599,9 +604,11 @@ module fursoy_s2_soc
             .dram_rd_rsp_tag_i     (dram_rd_rsp_tag_i),
             .dram_rd_rsp_data_i    (dram_rd_rsp_data_i),
             .dram_rd_rsp_error_i   (dram_rd_rsp_error_i),
-            .dram_wr_rsp_valid_i   (dram_wr_rsp_valid_i)
+            .dram_wr_rsp_valid_i   (dram_wr_rsp_valid_i),
+            .dbg_coh_stat_o        (coh_dbg_stat)
         );
     end else begin : gen_noncoherent
+        assign coh_dbg_stat = 3'd0;
         /* verilator lint_off UNUSEDSIGNAL */
         logic [NUM_HARTS-1:0] _unused_nc_op;
         logic [NUM_HARTS-1:0] _unused_nc_dirty;
@@ -755,6 +762,16 @@ module fursoy_s2_soc
     // =========================================================================
     // 4. Multi-Hart Core Instances (`fursoy_s1_core`, h = 0 .. NUM_HARTS-1)
     // =========================================================================
+    logic [2:0]  coh_dbg_stat;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [31:0] core_dbg_stat     [NUM_HARTS];
+    logic [14:0] core_dbg_mem_stat [NUM_HARTS];
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    assign dbg_hart0_pc_o        = retire_pc_o[0][0];
+    assign dbg_hart0_core_stat_o = core_dbg_stat[0];
+    assign dbg_hart0_mem_stat_o  = {17'd0, core_dbg_mem_stat[0][14:6], coh_dbg_stat, core_dbg_mem_stat[0][2:0]};
+
     for (genvar h = 0; h < NUM_HARTS; h++) begin : gen_harts
         /* verilator lint_off PINCONNECTEMPTY */
         fursoy_s1_core #(
@@ -1101,7 +1118,9 @@ module fursoy_s2_soc
             .mmio_rsp_valid_i         (mmio_rsp_valid[h]),
             .mmio_rsp_rdata_i         (mmio_rsp_rdata[h]),
             .mmio_rsp_error_i         (mmio_rsp_error[h]),
-            .mmio_rsp_ready_o         (mmio_rsp_ready[h])
+            .mmio_rsp_ready_o         (mmio_rsp_ready[h]),
+            .dbg_core_stat_o          (core_dbg_stat[h]),
+            .dbg_core_mem_stat_o      (core_dbg_mem_stat[h])
         );
         /* verilator lint_on PINCONNECTEMPTY */
     end

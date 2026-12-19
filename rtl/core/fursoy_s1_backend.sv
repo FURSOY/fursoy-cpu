@@ -400,7 +400,10 @@ module fursoy_s1_backend
 
     // Slice-2 Non-Speculative IRQ Interlock for SC/AMO
     input  logic              irq_pending_i,
-    output logic              atomic_irq_inhibit_o
+    output logic              atomic_irq_inhibit_o,
+
+    // Errata E3: Read-only debug-tap packed LSU/L1D/TRT status
+    output logic [20:0]       dbg_lsu_stat_o
 );
 
     // -------------------------------------------------------------------------
@@ -1591,7 +1594,8 @@ module fursoy_s1_backend
         .vec_mem_rsp_valid_o     (vec_mem_rsp_valid_o),
         .vec_mem_rsp_rdata_o     (vec_mem_rsp_rdata_o),
         .vec_mem_rsp_exception_o (vec_mem_rsp_exception_o),
-        .vec_mem_rsp_cause_o     (vec_mem_rsp_cause_o)
+        .vec_mem_rsp_cause_o     (vec_mem_rsp_cause_o),
+        .dbg_lsu_stat_o          (dbg_lsu_stat_o)
     );
 
     wire is1_is_mul = (is1_uop.uop_class == UOP_MUL);

@@ -324,7 +324,10 @@ module fursoy_s1_lsu
     output logic              vec_mem_rsp_valid_o,
     output logic [63:0]       vec_mem_rsp_rdata_o,
     output logic              vec_mem_rsp_exception_o,
-    output logic [4:0]        vec_mem_rsp_cause_o
+    output logic [4:0]        vec_mem_rsp_cause_o,
+
+    // Errata E3: Read-only debug-tap packed LSU/L1D/TRT status
+    output logic [20:0]       dbg_lsu_stat_o
 );
 
     // =========================================================================
@@ -397,6 +400,14 @@ module fursoy_s1_lsu
 
     wire lsu_queues_port2_busy;
     wire lsu_queues_port3_busy;
+    logic       dbg_trt_any_valid;
+    logic       dbg_amo_line_lock;
+    logic       dbg_l1d_wbb_valid_any;
+    logic       dbg_lq_wait_trans_any;
+    logic       dbg_sq_wait_trans_any;
+    logic [2:0] dbg_amo_state;
+    logic [1:0] dbg_sc_state;
+    logic       dbg_p3_dtlb_retry;
 
     // Non-Speculative Vector Memory Element FSM Declarations
     typedef enum logic [2:0] {
@@ -685,7 +696,8 @@ module fursoy_s1_lsu
         .trt_delivery_page_fault_o  (trt_delivery_page_fault),
         .trt_delivery_access_fault_o(trt_delivery_access_fault),
         .trt_delivery_rob_idx_o     (trt_delivery_rob_idx),
-        .trt_delivery_rob_epoch_o   (trt_delivery_rob_epoch)
+        .trt_delivery_rob_epoch_o   (trt_delivery_rob_epoch),
+        .dbg_any_valid_o            (dbg_trt_any_valid)
     );
 
     // =========================================================================
@@ -940,7 +952,9 @@ module fursoy_s1_lsu
         .ptw_snoop_pa_i             (ptw_snoop_pa_i),
         .ptw_snoop_rsp_valid_o      (ptw_snoop_rsp_valid_o),
         .ptw_snoop_dirty_hit_o      (ptw_snoop_dirty_hit_o),
-        .ptw_snoop_data_o           (ptw_snoop_data_o)
+        .ptw_snoop_data_o           (ptw_snoop_data_o),
+        .dbg_amo_line_lock_o        (dbg_amo_line_lock),
+        .dbg_wbb_valid_any_o        (dbg_l1d_wbb_valid_any)
     );
 
     // =========================================================================
@@ -1219,8 +1233,30 @@ module fursoy_s1_lsu
         .vmem_pmp_req_size_i        (vec_mem_req_size_i),
         .vmem_pmp_req_pa_i          (vmem_pa_q),
         .vmem_pmp_rsp_valid_o       (vmem_pmp_rsp_valid),
-        .vmem_pmp_allow_o           (vmem_pmp_allow)
+        .vmem_pmp_allow_o           (vmem_pmp_allow),
+        .dbg_lq_wait_trans_any_o    (dbg_lq_wait_trans_any),
+        .dbg_sq_wait_trans_any_o    (dbg_sq_wait_trans_any),
+        .dbg_amo_state_o            (dbg_amo_state),
+        .dbg_sc_state_o             (dbg_sc_state),
+        .dbg_p3_dtlb_retry_o        (dbg_p3_dtlb_retry)
     );
+
+    assign dbg_lsu_stat_o = {
+        lq_count_o,
+        trt_alloc_req,
+        dbg_p3_dtlb_retry,
+        lsu_queues_port3_busy,
+        lsu_queues_port2_busy,
+        dbg_l1d_wbb_valid_any,
+        dbg_trt_any_valid,
+        dbg_sc_state,
+        dbg_amo_state,
+        dbg_amo_line_lock,
+        l1d_quiescent,
+        sq_empty_o,
+        dbg_sq_wait_trans_any,
+        dbg_lq_wait_trans_any
+    };
 
     // =========================================================================
     // 6. Non-Speculative Single-Element Vector Memory Adapter (ROB Head)

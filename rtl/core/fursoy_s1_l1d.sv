@@ -200,7 +200,11 @@ module fursoy_s1_l1d
     input  logic [55:0]       ptw_snoop_pa_i,
     output logic              ptw_snoop_rsp_valid_o,
     output logic              ptw_snoop_dirty_hit_o,
-    output logic [63:0]       ptw_snoop_data_o
+    output logic [63:0]       ptw_snoop_data_o,
+
+    // Errata E3: Read-only debug-tap
+    output logic              dbg_amo_line_lock_o,
+    output logic              dbg_wbb_valid_any_o
 );
 
     localparam int L1D_SET_W = (L1D_SETS_PARAM > 1) ? $clog2(L1D_SETS_PARAM) : 1;
@@ -541,6 +545,11 @@ module fursoy_s1_l1d
         return |m_oh;
     endfunction
 
+    // Line-Locked AMO Registers (declared ahead of reserved_ways_for_set for strict SV order)
+    logic        amo_line_lock_q;
+    logic [49:0] amo_lock_addr_q;
+    logic [1:0]  amo_lock_way_q;
+
     function automatic logic [3:0] reserved_ways_for_set(input logic [5:0] set_idx);
         logic [3:0] r;
         r = 4'b0;
@@ -548,6 +557,10 @@ module fursoy_s1_l1d
             if (mshr_q[m].valid && (mshr_q[m].line_addr[5:0] == set_idx)) begin
                 r |= way_oh4(mshr_q[m].victim_way);
             end
+        end
+        // Errata E2: Reserve the AMO-locked way against any victim eviction (clean E or dirty M)
+        if (SMP_COHERENCE_EN && amo_line_lock_q && (amo_lock_addr_q[5:0] == set_idx)) begin
+            r |= way_oh4(amo_lock_way_q);
         end
         return r;
     endfunction
@@ -604,9 +617,7 @@ module fursoy_s1_l1d
     logic [511:0] snoop_rsp_data_q;
     logic         snoop_rsp_was_dirty_q;
 
-    // Line-Locked AMO & Coherence-Point SC Acquire Registers
-    logic        amo_line_lock_q;
-    logic [49:0] amo_lock_addr_q;
+    // Coherence-Point SC Acquire Registers (amo_line_lock_q/addr_q/way_q declared above)
     logic        sc_busy_q;
     mshr_idx_t   sc_mshr_idx_q;
     logic        sc_aborted_q;
@@ -999,6 +1010,7 @@ module fursoy_s1_l1d
                                     !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
                                     !snoop_req_valid_i && !snoop_rsp_valid_q &&
                                     !clean_active && !dcache_clean_all_req_i && !flush_valid_i &&
+                                    !amo_line_lock_q &&
                                     !store_m1_launch && !store_m2_valid_q &&
                                     !sc_m1_launch && !sc_m2_valid_q &&
                                     !ptw_want_launch && !ptw_m2_valid_q &&
@@ -1614,6 +1626,8 @@ module fursoy_s1_l1d
                              !m2_any_valid && !snoop_rsp_valid_q && !wbb_vic_capt_q && !wbb_any_data_pend &&
                              !(SMP_COHERENCE_EN && (amo_line_lock_q || sc_busy_q)) &&
                              !drain_found && !bus_wr_inflight_q && !refill_busy_q;
+    assign dbg_amo_line_lock_o = amo_line_lock_q;
+    assign dbg_wbb_valid_any_o = (wbb_free_count != 2'd2);
 
     // =========================================================================
     // Generated Per-Slot Queues (MSHR, Waiters, WBB, Per-Set Flop Metadata)
@@ -2260,6 +2274,7 @@ module fursoy_s1_l1d
             p3_bank_stall_q          <= 1'b0;
             amo_line_lock_q          <= 1'b0;
             amo_lock_addr_q          <= 50'd0;
+            amo_lock_way_q           <= 2'd0;
             sc_busy_q                <= 1'b0;
             sc_mshr_idx_q            <= 2'd0;
             sc_aborted_q             <= 1'b0;
@@ -2423,6 +2438,7 @@ module fursoy_s1_l1d
                         end else if (mshr_q[refill_tag_q].is_amo && !flush_valid_i && (mshr_q[refill_tag_q].waiter_mask != 16'd0)) begin
                             amo_line_lock_q <= 1'b1;
                             amo_lock_addr_q <= mshr_q[refill_tag_q].line_addr;
+                            amo_lock_way_q  <= mshr_q[refill_tag_q].upgrade_way;
                         end
                     end else begin
                         if (SMP_COHERENCE_EN && mshr_q[refill_tag_q].is_sc && sc_busy_q && (refill_tag_q == sc_mshr_idx_q)) begin
@@ -2432,6 +2448,7 @@ module fursoy_s1_l1d
                         if (SMP_COHERENCE_EN && mshr_q[refill_tag_q].is_amo && !flush_valid_i && (mshr_q[refill_tag_q].waiter_mask != 16'd0)) begin
                             amo_line_lock_q <= 1'b1;
                             amo_lock_addr_q <= mshr_q[refill_tag_q].line_addr;
+                            amo_lock_way_q  <= mshr_q[refill_tag_q].victim_way;
                         end
                     end
                 end
@@ -2442,8 +2459,8 @@ module fursoy_s1_l1d
                 end
             end
 
-            // Store Drain AMO Unlock & SC Alloc Tracking
-            if (store_m2_wr_fire && SMP_COHERENCE_EN && amo_line_lock_q && eq50_tree(store_m2_line, amo_lock_addr_q)) begin
+            // Store Drain AMO Unlock & SC Alloc Tracking (Errata E2: unlock on WBB hit too)
+            if ((store_m2_wr_fire || store_m2_wbb_fire) && SMP_COHERENCE_EN && amo_line_lock_q && eq50_tree(store_m2_line, amo_lock_addr_q)) begin
                 amo_line_lock_q <= 1'b0;
             end
             if (sc_alloc_fire) begin
@@ -2459,6 +2476,7 @@ module fursoy_s1_l1d
             if (m2_l0_hit_ok && m2_l0_cache_hit && SMP_COHERENCE_EN && m2_l0_q.is_amo) begin
                 amo_line_lock_q <= 1'b1;
                 amo_lock_addr_q <= m2_l0_line;
+                amo_lock_way_q  <= p0_hit_way;
             end
 
             // Clean-All Maintenance FSM
@@ -2551,6 +2569,21 @@ module fursoy_s1_l1d
             end
             if (pf_enq_en && pf_cand2_ok && (pf_cand2_line[49:6] != pf_tr_line[49:6])) begin
                 $fatal(1, "[L1D ASSERTION FAILED] Prefetch cand2 crossed 4 KiB page boundary!");
+            end
+            // Errata E2: AMO-locked way/line must NEVER be selected for eviction or evicted into WBB
+            if (SMP_COHERENCE_EN && amo_line_lock_q) begin
+                if (p0_alloc_miss && (p0_m2_set == amo_lock_addr_q[5:0]) && (p0_victim_way == amo_lock_way_q)) begin
+                    $fatal(1, "[L1D ASSERTION FAILED] E2 violation: P0 miss evicted AMO-locked way %0d in set %0d!",
+                           amo_lock_way_q, amo_lock_addr_q[5:0]);
+                end
+                if (m2_l1_alloc_new && (m2_l1_set == amo_lock_addr_q[5:0]) && (m2_l1_victim_way == amo_lock_way_q)) begin
+                    $fatal(1, "[L1D ASSERTION FAILED] E2 violation: L1 miss evicted AMO-locked way %0d in set %0d!",
+                           amo_lock_way_q, amo_lock_addr_q[5:0]);
+                end
+                if (wbb_alloc_fire && (wbb_alloc_line_addr == amo_lock_addr_q)) begin
+                    $fatal(1, "[L1D ASSERTION FAILED] E2 violation: AMO-locked line 0x%014x evicted into WBB!",
+                           {amo_lock_addr_q, 6'd0});
+                end
             end
         end
     end
