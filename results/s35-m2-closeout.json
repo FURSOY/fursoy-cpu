@@ -1,0 +1,163 @@
+{
+  "milestone": "S35-M2",
+  "status": "VERIFIED",
+  "generated_utc": "2026-12-09T06:50:00Z",
+  "provenance": {
+    "governing_spec": "docs/architecture/slice35-v1.md",
+    "aws_f2_hdk_commit": "e023d3b325a1c2215f30a16d7865322daa820929",
+    "aws_f2_shell_mode": "small_shell",
+    "target_fpga": "AMD Virtex UltraScale+ VU47P (xcvu47p-fsvh2892-2-e)",
+    "vivado_version": "v2024.1 (64-bit) SW Build 5076996",
+    "config": {
+      "num_harts": 1,
+      "smp_coherence_en": 1,
+      "cpu_clk_div": 40.0,
+      "cpu_clk_target_mhz": 25.0,
+      "en_ddr": 1
+    }
+  },
+  "empirical_vivado_n1": {
+    "synth_errors": 0,
+    "synth_elapsed_sec": 3488,
+    "synth_elapsed_hms": "00:58:08",
+    "synth_cpu_hms": "00:59:22",
+    "peak_memory_mib": 12908,
+    "post_synth_constraint_asserts": {
+      "clk_cpu_present": true,
+      "wr_gray_q_cells": 56,
+      "rd_gray_q_cells": 56,
+      "blk_cap_cpu_q_cells": 64,
+      "rst_hbm_s1_q_cells": 1,
+      "mmcm_locked_s1_q_cells": 1,
+      "u_fursoy_shell_cells": 1
+    },
+    "utilization": {
+      "cl_fursoy_total": {
+        "total_luts": 517974,
+        "logic_luts": 513784,
+        "lutrams": 3434,
+        "srls": 756,
+        "ffs": 262497,
+        "ramb36": 206,
+        "ramb18": 22,
+        "bram36_equiv": 217,
+        "uram": 0,
+        "dsp": 3,
+        "cl_lut_pct_of_1120k": 46.25,
+        "cl_ff_pct_of_2250k": 11.67,
+        "cl_bram_pct_of_1750": 12.40
+      },
+      "core0_fursoy_s1_core": {
+        "total_luts": 448639,
+        "logic_luts": 448327,
+        "lutrams": 312,
+        "ffs": 197047,
+        "ramb36": 103,
+        "ramb18": 13,
+        "uram": 0,
+        "dsp": 0,
+        "top_submodules_luts": {
+          "u_backend": 223817,
+          "u_lsu": 130280,
+          "u_substrate": 104587,
+          "u_rob": 80769,
+          "u_frontend": 72300,
+          "u_fetch_queue": 34096,
+          "u_prf": 24786,
+          "u_fconv": 24637,
+          "u_bpu": 24062,
+          "u_vrf": 19919,
+          "u_int_iq": 17822,
+          "u_freelist": 11425,
+          "u_l1i": 9678,
+          "u_fma": 7902,
+          "u_frat": 6690,
+          "u_rat": 5400,
+          "u_csr_incl_pmp": 4732
+        }
+      },
+      "coherence_mgr_l2": {
+        "total_luts": 32094,
+        "ffs": 19859,
+        "ramb36": 72,
+        "ramb18": 8,
+        "uram": 0,
+        "dsp": 0
+      },
+      "sh_ddr": {
+        "total_luts": 25789,
+        "logic_luts": 23217,
+        "lutrams": 1892,
+        "srls": 680,
+        "ffs": 32324,
+        "ramb36": 26,
+        "ramb18": 1,
+        "uram": 0,
+        "dsp": 3
+      },
+      "fursoy_fpga_shell_bridges": {
+        "u_axi_xbar_luts": 684,
+        "u_dram_bridge_luts": 1041,
+        "u_blk_bridge_luts": 1237,
+        "u_ocl_ctrl_luts": 352,
+        "u_ocl_ctrl_ramb36": 5,
+        "u_ddr_reg_slice_slr1_luts": 660,
+        "u_ddr_reg_slice_slr2_luts": 660,
+        "total_shell_overhead_luts": 4634
+      }
+    },
+    "bram_inference_audit": {
+      "total_sram_macro_instances": 68,
+      "expected_n1_sram_macros": 68,
+      "bram36": 175,
+      "bram18": 21,
+      "lutram": 0,
+      "fallback_ff_macros": 0,
+      "pass": true
+    },
+    "timing_synth": {
+      "overall_wns_ns": 1.086,
+      "overall_tns_ns": 0.0,
+      "failing_endpoints": 0,
+      "total_endpoints": 685766,
+      "clocks": {
+        "clk_cpu": {
+          "period_ns": 40.0,
+          "target_mhz": 25.0,
+          "wns_ns": 21.002,
+          "estimated_post_synth_fmax_mhz": 52.64,
+          "failing_endpoints": 0,
+          "total_endpoints": 571661
+        },
+        "clk_main_a0": {
+          "period_ns": 4.0,
+          "target_mhz": 250.0,
+          "wns_ns": 1.086,
+          "estimated_post_synth_fmax_mhz": 343.17,
+          "failing_endpoints": 0,
+          "total_endpoints": 40359
+        },
+        "inter_clk_main_to_cpu_wns_ns": 3.251,
+        "inter_clk_cpu_to_main_wns_ns": 3.257
+      }
+    }
+  },
+  "projected_n2_small_shell": {
+    "luts": 971427,
+    "lut_pct_of_1120k_cl": 86.73,
+    "ffs": 462522,
+    "ff_pct_of_2250k_cl": 20.56,
+    "bram36_equiv": 327,
+    "bram_pct_of_1750_cl": 18.69,
+    "n2_core_lut_gate": 340000,
+    "n2_total_lut_gate": 840000
+  },
+  "decision": "FALLBACK_N1_AFI",
+  "decision_rationale": "Empirical N=1 fursoy_s1_core is 448,639 LUT6 (> 340k single-core gate) and projected N=2 Small Shell CL is 971,427 LUT6 (86.73% > 75% routability threshold). Selecting N=1 (SMP_COHERENCE_EN=1, 517,974 LUT6 = 46.25% CL, 12.4% BRAM, +21.002 ns post-synth clk_cpu slack) ensures clean 3-SLR routing and timing closure on a single VU47P.",
+  "gates": {
+    "vivado_synth_zero_errors": true,
+    "zero_bram_to_ff_fallback": true,
+    "post_synth_timing_clean": true,
+    "n2_vs_n1_sizing_decision_recorded": true
+  }
+}

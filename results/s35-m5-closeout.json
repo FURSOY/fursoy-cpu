@@ -1,0 +1,151 @@
+{
+  "milestone": "S35-M5",
+  "status": "VERIFIED",
+  "generated_utc": "2026-12-18T19:03:00Z",
+  "provenance": {
+    "governing_spec": "docs/architecture/slice35-v1.md",
+    "rtl_sha256": "3991ab6caae41c204830ddb4298c999c77eca9c5e457d3d6338a6bcbcdd6797e",
+    "core_only_rtl_sha256": "171d2de12283c0fc50d511959650f23d3af8396ff300215811a14c871f7893b7",
+    "fpga_rtl_sha256": "e0b4f96d5c270556e0525750c3b7f7a16346d874ab0d1d573a2933fa4b17e544",
+    "sram_fpga_sha256": "fa736b0e4e4d9765ede6af5a1310fee7c48b0dccbe7c22fde9ad2be4b5f4362e",
+    "platform": "AWS EC2 F2 f2.6xlarge (AMD Virtex UltraScale+ VU47P)",
+    "aws_f2_hdk_commit": "e023d3b325a1c2215f30a16d7865322daa820929",
+    "aws_f2_shell_mode": "small_shell",
+    "aws_f2_shell_version": "0x10212415",
+    "pci_id": {
+      "DeviceId": "0xf035",
+      "VendorId": "0x1d0f",
+      "SubsystemId": "0x1d51",
+      "SubsystemVendorId": "0xfedc"
+    },
+    "target_config": {
+      "num_harts": 1,
+      "smp_coherence_en": 1,
+      "target_cpu_hz": 25000000,
+      "main_axi_hz": 250000000,
+      "dram_window_bytes": 268435456,
+      "blk_disk_bytes": 1073741824
+    }
+  },
+  "real_silicon_results": {
+    "overall_status": "PASS",
+    "all_gates_pass": true,
+    "gates": {
+      "gate0_provenance_and_ddr_cal": true,
+      "gate1_cold_boot_alpine_openrc": true,
+      "gate2_realtime_clock_and_mcycle_truth": true,
+      "gate3_distro_tools_and_misaligned": true,
+      "gate4_native_gcc_coremark_nonced": true,
+      "gate5_64mib_ext4_reboot_persistence": true,
+      "gate6_continuous_soak_zero_errors": true,
+      "gate7_quiesced_bar4_dump_e2fsck_debugfs": true
+    },
+    "fpga_load_and_bar4_interlock": {
+      "fpga_slot": 0,
+      "status_name": "loaded",
+      "error_name": "ok",
+      "reg_magic": "0x46555235",
+      "mmcm_locked": 1,
+      "ddr_ready": 1,
+      "bar4_safe_in_reset_initial": true,
+      "bar4_safe_while_running_boot1": false,
+      "bar4_safe_after_final_quiesce": true,
+      "m1_dram_ecc_scrub_boot1_ms": 734,
+      "m1_dram_ecc_scrub_boot2_ms": 75,
+      "load_fw_verify_sha256": "de42fb943e060b43d4bf1aab19582601a58cf096a9e89444b2aa910caad9fa2a",
+      "load_linux_verify_sha256": "d3764cc577ef3cb89691421ef84af9da787b189e7011aef9d645d42df67ec4fb",
+      "load_disk_sha256": "3f0e5fbd98f5fe40ddbd4c214ba31e1603aab241e6044c7804f218de38ef3a41",
+      "blk_capacity_sectors": 2097152
+    },
+    "boot_and_isa": {
+      "opensbi_version": "OpenSBI v1.5.1",
+      "linux_version": "Linux 6.6.50 riscv64 SMP (unmodified upstream)",
+      "distro": "Alpine Linux 3.21 (OpenRC)",
+      "smp_online_cpus": 1,
+      "boot1_wall_sec": 84.7,
+      "cpuinfo_isa": "rv64imafdc_zicboz_zicsr_zifencei_zba_zbb_sstc",
+      "swapfile_active_kb": 262140,
+      "mem_total_kb": 245500
+    },
+    "clock_truth": {
+      "sleep_10_wall_sec": 10.2491,
+      "delta_mcycle": 256288755,
+      "measured_hz": 25005936.66,
+      "target_hz": 25000000,
+      "freq_err_pct": 0.0237
+    },
+    "distro_and_misaligned": {
+      "s35_misalign_test": "[S35_MISALIGN_USER_PASS] checks=282 page_straddle_ok=1",
+      "apk_info_ok": true,
+      "bash_version": "GNU bash 5.2.37(1)-release (riscv64-alpine-linux-musl)",
+      "gcc_version": "gcc (Alpine 14.2.0) 14.2.0",
+      "python_version": "Python 3.12.16",
+      "python_unittest": "Ran 2 tests in 0.197s — OK"
+    },
+    "native_coremark": {
+      "nonce": "FURSOY_S35M5_E3F492E41944C8C0",
+      "prebuilt_absent_verified": true,
+      "compile_wall_sec": 240.65,
+      "iterations": 1100,
+      "iterations_per_sec": 68.896405,
+      "cm_per_mhz": 2.7559,
+      "guest_elf_sha256": "d2b0256655aa6e338aafb05bb593734b6cd15089d22af4142c149f2a83da2427",
+      "readelf_abi": "ELF64 RISC-V RVC double-float ABI (Flags 0x5, zero V)"
+    },
+    "reboot_persistence_and_uart_rx": {
+      "persist_64m_sha256": "3d5a9df878ff2b096bbe1860d68898965995524e20a366623964fd97351e5954",
+      "coremark_elf_sha256": "d2b0256655aa6e338aafb05bb593734b6cd15089d22af4142c149f2a83da2427",
+      "cold_reboot_without_m2_reload_verified": true,
+      "uart_rx_stress_bytes": 5120
+    },
+    "continuous_soak": {
+      "duration_sec": 2104.75,
+      "duration_min": 35.08,
+      "soak_iterations": 65,
+      "gcc_rebuilds": 32,
+      "py_runs": 33,
+      "total_atomic_ops": 194000000,
+      "delta_mcycle": 52613788422,
+      "final_hb_mcycle": 60443138259,
+      "final_hb_minstret": 48298910719,
+      "avg_soak_ipc": 0.7991,
+      "avg_soak_mips": 19.98,
+      "heartbeat_count": 8,
+      "peak_mem_used_kb": 12748,
+      "peak_swap_used_kb": 0,
+      "dmesg_error_counts": {
+        "panic": 0,
+        "oops": 0,
+        "oom": 0,
+        "ext4_err": 0,
+        "rcu_stall": 0,
+        "fatal_signal": 0
+      },
+      "tx_overflow_cnt": 0,
+      "dram_err_cnt": 0,
+      "blk_err_cnt": 0
+    },
+    "host_forensics_post_quiesce": {
+      "bar4_dump_bytes": 1073741824,
+      "bar4_dump_sha256": "e0654a4c7cdfb579593a8a095f8355b18efda1bc14aeebffd1e11f44fcf92dfc",
+      "e2fsck_fn_rc": 0,
+      "e2fsck_summary": "fursoy-alpine: 3998/65536 files (0.2% non-contiguous), 185841/262144 blocks",
+      "host_coremark_elf_sha256": "d2b0256655aa6e338aafb05bb593734b6cd15089d22af4142c149f2a83da2427",
+      "coremark_sha_exact_match": true,
+      "coremark_nonce_in_extracted_elf": true,
+      "host_persist_64m_sha256": "3d5a9df878ff2b096bbe1860d68898965995524e20a366623964fd97351e5954",
+      "persist_64m_sha_exact_match": true
+    },
+    "fpga_shell_ddr_and_power_metrics": {
+      "ddr0_write_count": 113889441,
+      "ddr0_read_count": 422415955,
+      "ddr0_total_transactions": 536305396,
+      "ocl_slave_timeout": 0,
+      "dma_pcis_timeout": 0,
+      "pcim_axi_protocol_error": 0,
+      "dma_range_error": 0,
+      "vccint_initial_watts": "8W avg / 9W max",
+      "vccint_final_idle_watts": "3W avg / 4W max"
+    }
+  }
+}

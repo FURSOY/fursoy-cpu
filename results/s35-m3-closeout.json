@@ -1,0 +1,257 @@
+{
+  "milestone": "S35-M3",
+  "status": "VERIFIED",
+  "generated_utc": "2026-12-18T17:41:00Z",
+  "provenance": {
+    "governing_spec": "docs/architecture/slice35-v1.md",
+    "rtl_sha256": "3991ab6caae41c204830ddb4298c999c77eca9c5e457d3d6338a6bcbcdd6797e",
+    "core_only_rtl_sha256": "171d2de12283c0fc50d511959650f23d3af8396ff300215811a14c871f7893b7",
+    "fpga_rtl_sha256": "e0b4f96d5c270556e0525750c3b7f7a16346d874ab0d1d573a2933fa4b17e544",
+    "sram_fpga_sha256": "fa736b0e4e4d9765ede6af5a1310fee7c48b0dccbe7c22fde9ad2be4b5f4362e",
+    "platform": "AWS EC2 F2 (AMD Virtex UltraScale+ VU47P, xcvu47p-fsvh2892-2-e)",
+    "aws_f2_hdk_commit": "e023d3b325a1c2215f30a16d7865322daa820929",
+    "aws_f2_hdk_release": "2.4.0",
+    "aws_f2_shell_mode": "small_shell",
+    "aws_f2_shell_version": "0x10212415",
+    "pci_id": {
+      "DeviceId": "0xf035",
+      "VendorId": "0x1d0f",
+      "SubsystemId": "0x1d51",
+      "SubsystemVendorId": "0xfedc"
+    },
+    "vivado_version": "v2024.1 (64-bit) SW Build 5076996",
+    "config": {
+      "num_harts": 1,
+      "smp_coherence_en": 1,
+      "cpu_clk_div": 40.0,
+      "cpu_clk_target_mhz": 25.0,
+      "en_ddr": 1,
+      "clock_recipes": {
+        "a": "A1",
+        "b": "B2",
+        "c": "C0",
+        "hbm": "H2"
+      },
+      "directives": {
+        "place": "SSI_SpreadLogic_high -no_bufg_opt",
+        "phys_opt_pre_route": "Explore",
+        "route": "AggressiveExplore -tns_cleanup"
+      }
+    }
+  },
+  "post_synth_results": {
+    "cl_fursoy_total_luts": 517324,
+    "cl_fursoy_total_ffs": 262307,
+    "cl_fursoy_ramb36": 206,
+    "cl_fursoy_ramb18": 22,
+    "core0_luts": 448117,
+    "coherence_mgr_luts": 31809,
+    "sram_macros_audited": 68,
+    "sram_bram36": 175,
+    "sram_bram18": 21,
+    "sram_fallback_ff_macros": 0,
+    "fursoy_cdc_safe": 2643,
+    "fursoy_cdc_critical": 0,
+    "fursoy_cdc_unsafe": 0,
+    "fursoy_cdc_unknown": 0
+  },
+  "post_route_results": {
+    "checkpoint_violated": false,
+    "all_user_timing_constraints_met": true,
+    "stage_elapsed_sec": {
+      "synth_cl_sec": 3884,
+      "link_sec": 259,
+      "opt_sec": 351,
+      "place_ssi_spread_logic_high_sec": 2794,
+      "phys_opt_pre_route_sec": 189,
+      "route_pass1_sec": 3757,
+      "post_route_audit_sec": 541,
+      "package_only_sec": 3
+    },
+    "timing_summary": {
+      "overall_wns_ns": 0.080,
+      "overall_tns_ns": 0.0,
+      "tns_failing_endpoints": 0,
+      "tns_total_endpoints": 687238,
+      "overall_whs_ns": 0.010,
+      "overall_ths_ns": 0.0,
+      "ths_failing_endpoints": 0,
+      "ths_total_endpoints": 686089,
+      "overall_wpws_ns": 0.0,
+      "tpws_failing_endpoints": 0,
+      "tpws_total_endpoints": 276241,
+      "clocks": {
+        "clk_cpu_25mhz": {
+          "period_ns": 40.0,
+          "wns_ns": 2.046,
+          "whs_ns": 0.010,
+          "wpws_ns": 19.458,
+          "failing_endpoints": 0,
+          "total_endpoints": 572101,
+          "implied_routed_fmax_mhz": 26.35
+        },
+        "clk_main_a0_250mhz": {
+          "period_ns": 4.0,
+          "wns_ns": 0.091,
+          "whs_ns": 0.010,
+          "wpws_ns": 1.458,
+          "failing_endpoints": 0,
+          "total_endpoints": 43880,
+          "implied_routed_fmax_mhz": 255.82
+        },
+        "mmcm_clkout0_sh_ddr": {
+          "period_ns": 3.752,
+          "wns_ns": 0.080,
+          "whs_ns": 0.010,
+          "wpws_ns": 0.563,
+          "failing_endpoints": 0,
+          "total_endpoints": 62525
+        },
+        "clk_hbm_ref_100mhz": {
+          "period_ns": 10.0,
+          "wns_ns": 8.779,
+          "whs_ns": 0.066,
+          "wpws_ns": 2.0,
+          "failing_endpoints": 0,
+          "total_endpoints": 31
+        }
+      },
+      "aws_backend_timing_verified_identical": true
+    },
+    "routing": {
+      "logical_nets": 965182,
+      "routable_nets": 640712,
+      "fully_routed_nets": 640712,
+      "unrouted_nets": 0,
+      "routing_errors": 0,
+      "partially_routed_nets": 0
+    },
+    "drc": {
+      "errors": 0,
+      "critical_warnings": 0,
+      "warnings": 1,
+      "advisories": 1,
+      "non_error_rules": [
+        "RTSTAT-10 (Warning, No routable loads)",
+        "HDPRA-57 (Advisory, Gap with Location Constraints)"
+      ]
+    },
+    "slr_utilization_post_route": {
+      "clb_luts": {
+        "slr0": 148800,
+        "slr1": 224815,
+        "slr2": 140297,
+        "slr0_pct": 33.84,
+        "slr1_pct": 52.04,
+        "slr2_pct": 32.48
+      },
+      "clb_registers": {
+        "slr0": 94559,
+        "slr1": 98985,
+        "slr2": 77967,
+        "slr0_pct": 10.75,
+        "slr1_pct": 11.46,
+        "slr2_pct": 9.02
+      },
+      "bram_tiles": {
+        "slr0": 109.5,
+        "slr1": 81.0,
+        "slr2": 26.5,
+        "slr0_ramb36": 103,
+        "slr0_ramb18": 13,
+        "slr1_ramb36": 77,
+        "slr1_ramb18": 8,
+        "slr2_ramb36": 26,
+        "slr2_ramb18": 1
+      }
+    },
+    "utilization_post_route": {
+      "top_total_luts": 513912,
+      "cl_fursoy": {
+        "total_luts": 510980,
+        "cl_lut_pct_of_1120k": 45.62,
+        "logic_luts": 506835,
+        "lutrams": 3432,
+        "srls": 713,
+        "ffs": 261230,
+        "ramb36": 206,
+        "ramb18": 22,
+        "bram36_equiv": 217.0,
+        "uram": 0,
+        "dsp_blocks": 3
+      },
+      "u_soc_fursoy_s2_soc": {
+        "total_luts": 480772,
+        "ffs": 219747,
+        "ramb36": 175,
+        "ramb18": 21,
+        "uram": 0,
+        "dsp_blocks": 0
+      },
+      "core0_fursoy_s1_core": {
+        "total_luts": 442094,
+        "ffs": 197021,
+        "ramb36": 103,
+        "ramb18": 13,
+        "uram": 0,
+        "dsp_blocks": 0
+      },
+      "coherence_mgr_l2": {
+        "total_luts": 31687,
+        "ffs": 19846,
+        "ramb36": 72,
+        "ramb18": 8,
+        "uram": 0,
+        "dsp_blocks": 0
+      },
+      "sh_ddr": {
+        "total_luts": 23651,
+        "ffs": 30876,
+        "ramb36": 26,
+        "ramb18": 1,
+        "dsp_blocks": 3
+      }
+    },
+    "physical_soc_bram_parity": {
+      "sram_macros_found": 68,
+      "sram_macros_expected": 68,
+      "soc_physical_bram36": 175,
+      "expected_soc_bram36": 175,
+      "soc_physical_bram18": 21,
+      "expected_soc_bram18": 21,
+      "post_synth_fallback_ff_macros": 0,
+      "post_route_bram_parity_ok": 1,
+      "parity_exact": true
+    },
+    "scoped_wrapper_cl_cdc": {
+      "command": "report_cdc -cells [get_cells -quiet WRAPPER/CL] -summary",
+      "parsed_rows": 13,
+      "fursoy_rows": 3,
+      "fursoy_safe": 2643,
+      "fursoy_critical": 0,
+      "fursoy_unsafe": 0,
+      "fursoy_unknown": 0,
+      "no_async_reg": 0,
+      "aws_sh_ddr_unsafe": 12,
+      "pass": true
+    }
+  },
+  "bitstream_generation": {
+    "state": "available",
+    "shell_version": "0x10212415",
+    "write_bitstream_elapsed": "00:25:39",
+    "write_bitstream_cpu": "00:50:01",
+    "bitgen_success_verified": true
+  },
+  "gates": {
+    "non_violated_post_route_dcp": true,
+    "setup_wns_non_negative_all_clocks": true,
+    "hold_whs_non_negative_all_clocks": true,
+    "pulse_width_wpws_non_negative_all_clocks": true,
+    "zero_unrouted_partial_error_nets": true,
+    "zero_drc_errors_and_critical_warnings": true,
+    "physical_soc_bram_parity_175_21_ok": true,
+    "scoped_wrapper_cl_fursoy_cdc_2643_safe": true,
+    "aws_backend_timing_identical_and_bitgen_success": true
+  }
+}

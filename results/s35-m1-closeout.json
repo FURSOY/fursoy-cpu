@@ -1,0 +1,286 @@
+{
+  "milestone": "S35-M1",
+  "title": "Pre-FPGA Shell, Pure-SV BRAM Wrappers, N=1 COH=1 DMA & Unmodified Linux 6.6.50 + Alpine 1 GiB ext4 N=2 AXI4-Shell Boot",
+  "status": "VERIFIED",
+  "generated_utc": "2026-12-08T18:59:41Z",
+  "governing_contract": "docs/architecture/slice35-v1.md",
+  "baseline_note": "Initial Slice-3.5 pre-FPGA shell, pure-SV BRAM wrapper, and N=1/N=2 AXI4-shell integration verification prior to final hardware hardening; preflight lint, BRAM parity, bridge suites, and N=1 coherent DMA were re-verified on the final silicon baseline (rtl_sha256=3991ab6c..., fpga_rtl_sha256=e0b4f96d...).",
+  "rtl_zero_diff_vs_slice3_freeze": true,
+  "rtl_sha256": "f4e1ff8f1d943c0870a0c5fd48b710e15afa2867e4dd0ba9d1e7ca441c8f826b",
+  "core_only_rtl_sha256": "df511b8effd13bb8613e7180d382360c33c657f364e8b12197f1e4120ed2224f",
+  "core_rtl_manifest_sha256": "e92cb0334644771c22851187895de6a5dc0f3ff2b8b8331ec7917eb1a0ad4bb6",
+  "fpga_rtl_sha256": "3557c2ff1c77e78c63d20a46f1d479985f9008b9fda0e6092bf9677eb692b9a3",
+  "fpga_rtl_files": [
+    "fpga/rtl/fursoy_fpga_async_fifo.sv",
+    "fpga/rtl/fursoy_fpga_axi_xbar_3to1.sv",
+    "fpga/rtl/fursoy_fpga_blk_axi_bridge.sv",
+    "fpga/rtl/fursoy_fpga_dram_axi_bridge.sv",
+    "fpga/rtl/fursoy_fpga_ocl_uart_ctrl.sv",
+    "fpga/rtl/fursoy_fpga_soc_shell.sv",
+    "fpga/rtl/fursoy_s3_sram_macros_fpga.sv"
+  ],
+  "exit_gates": {
+    "G1_zero_rtl_edits_i35_1": true,
+    "G2_s1_lint_and_dual_mode_shell_lint": true,
+    "G3_sram_13_macros_diff_equiv": true,
+    "G4_shell_bridges_unit_suite": true,
+    "G5_n1_coh1_virtio_dma_scoreboard": true,
+    "G6_unmodified_linux_6_6_50_and_alpine_1gib_ext4": true,
+    "G7_synthesis_mode_verilator_early_smoke": true,
+    "G8_n2_axi4_shell_alpine_boot_misalign_uart_ext4": true
+  },
+  "layer1_lint_and_sv2v": {
+    "s1_lint": {
+      "pass": true,
+      "rc": 0
+    },
+    "n1_shadow": {
+      "pass": true,
+      "rc": 0,
+      "seconds": 13.02
+    },
+    "n2_shadow": {
+      "pass": true,
+      "rc": 0,
+      "seconds": 21.21
+    },
+    "n1_synthesis": {
+      "pass": true,
+      "rc": 0,
+      "seconds": 11.48
+    },
+    "n2_synthesis": {
+      "pass": true,
+      "rc": 0,
+      "seconds": 19.8
+    },
+    "sv2v_dry_run": {
+      "pass": true,
+      "rc": 0,
+      "seconds": 7.95,
+      "output_bytes": 1487201
+    }
+  },
+  "layer2_units": {
+    "sram_diff_13_macros": {
+      "pass": true,
+      "macros": 13,
+      "checks_per_macro": 60120,
+      "total_macro_checks": 781560,
+      "rdw_collisions": 7444,
+      "mismatches": 0,
+      "seconds": 0.06
+    },
+    "shell_bridges": {
+      "pass": true,
+      "seconds": 0.01,
+      "summary_lines": [
+        "[UNIT PASS] fursoy_fpga_dram_axi_bridge (64 writes + 8-tag reads + 3 OOB checks + dram_idle)",
+        "[UNIT PASS] fursoy_fpga_blk_axi_bridge (RW + flush + blk_idle + 4 high-bit wrap OOB guards)",
+        "[UNIT PASS] fursoy_fpga_axi_xbar_3to1 (M0 cpu_rst gating + M1/M2 RR + B/R demux)",
+        "[UNIT PASS] fursoy_fpga_ocl_uart_ctrl (16 KiB TX + overflow + RX + multi-boot soft-rst + skewed AW/W)",
+        "[UNIT PASS] abrupt_soft_reset_drain (AXI4 payload stability + M1/M2 drain + M0 PCIS unlock + Boot #2 clean)",
+        "[S35-M1 SHELL BRIDGES] total_fails=0"
+      ]
+    }
+  },
+  "layer3_n1_coh1_dma": {
+    "milestone": "S35-M1",
+    "test": "n1_coh1_virtio_blk_dma_fpga_sram",
+    "status": "PASS",
+    "generated_utc": "2026-12-08T14:20:50Z",
+    "rtl_sha256": "f4e1ff8f1d943c0870a0c5fd48b710e15afa2867e4dd0ba9d1e7ca441c8f826b",
+    "sram_library": "fpga/rtl/fursoy_s3_sram_macros_fpga.sv",
+    "defines": [
+      "-DFURSOY_S3_SRAM_MACROS_SV",
+      "-DFURSOY_SYNTH_SRAM_BB"
+    ],
+    "num_harts": 1,
+    "smp_coherence_en": 1,
+    "cycles": 104099,
+    "runtime_seconds": 17.16,
+    "disk_t2_ok": true,
+    "blk_rd_beats": 160,
+    "blk_wr_beats": 144,
+    "blk_flushes": 1,
+    "virtio_irqs": 40,
+    "swmr_violations": 0,
+    "meta_violations": 0,
+    "inclusion_violations": 0,
+    "data_violations": 0
+  },
+  "software_stack": {
+    "milestone": "S35-M1",
+    "generated_utc": "2026-12-07T16:25:02Z",
+    "linux": {
+      "version": "6.6.50",
+      "patches_applied": 0,
+      "patch_0001_dropped": true,
+      "cpufeature_sha256": "c4aad4b8fc7d64737587c0c5eb8abc444ce8cbb56ca4427ccca55d57cdc19ae8",
+      "image_path": "build/s35_m1/software/linux-6.6.50-unmodified/arch/riscv/boot/Image",
+      "image_bytes": 13249488,
+      "image_sha256": "d3764cc577ef3cb89691421ef84af9da787b189e7011aef9d645d42df67ec4fb",
+      "vmlinux_rvc": {
+        "path": "build/s35_m1/software/linux-6.6.50-unmodified/vmlinux",
+        "sha256": "1662eb7e16d21e04318d263405db4e2f3bd7b7a37491c0f50666f18d4dd2299b",
+        "flags": "Flags:                             0x1, RVC, soft-float ABI",
+        "arch": "",
+        "rvc": true
+      },
+      "verified_kconfigs": [
+        "CONFIG_RISCV_ISA_C=y",
+        "CONFIG_FPU=y",
+        "CONFIG_RISCV_ISA_ZBB=y",
+        "CONFIG_RISCV_ISA_ZICBOZ=y",
+        "CONFIG_SMP=y",
+        "CONFIG_VIRTIO_MMIO=y",
+        "CONFIG_VIRTIO_BLK=y",
+        "CONFIG_EXT4_FS=y",
+        "CONFIG_MULTIUSER=y",
+        "CONFIG_INET=y",
+        "CONFIG_UNIX=y",
+        "CONFIG_EPOLL=y",
+        "CONFIG_SIGNALFD=y",
+        "CONFIG_TIMERFD=y",
+        "CONFIG_EVENTFD=y",
+        "CONFIG_INOTIFY_USER=y",
+        "CONFIG_FILE_LOCKING=y",
+        "CONFIG_SYSCTL=y",
+        "CONFIG_PROC_SYSCTL=y",
+        "CONFIG_SWAP=y",
+        "CONFIG_INITRAMFS_SOURCE=\"\""
+      ]
+    },
+    "opensbi": {
+      "tag": "v1.5.1",
+      "commit": "43cace6c3671e5172d0df0a8963e552bb04b7b20",
+      "unmodified_clean": true,
+      "targets": {
+        "n1_fpga": {
+          "num_harts": 1,
+          "timebase_hz": 25000000,
+          "bootargs": "console=ttyS0,115200 earlycon=sbi root=/dev/vda rw rootwait",
+          "dtb_path": "build/s35_m1/software/dts/fursoy_s35_n1_fpga.dtb",
+          "fw_bin_path": "build/s35_m1/software/opensbi_fw/fw_jump_n1_fpga.bin",
+          "fw_bytes": 272464,
+          "fw_sha256": "de42fb943e060b43d4bf1aab19582601a58cf096a9e89444b2aa910caad9fa2a"
+        },
+        "n2_fpga": {
+          "num_harts": 2,
+          "timebase_hz": 25000000,
+          "bootargs": "console=ttyS0,115200 earlycon=sbi root=/dev/vda rw rootwait",
+          "dtb_path": "build/s35_m1/software/dts/fursoy_s35_n2_fpga.dtb",
+          "fw_bin_path": "build/s35_m1/software/opensbi_fw/fw_jump_n2_fpga.bin",
+          "fw_bytes": 272464,
+          "fw_sha256": "068b94e9ea56e6c699c8a63e2d0c432c068fea944933254f5178882832fcc64c"
+        },
+        "n2_smoke": {
+          "num_harts": 2,
+          "timebase_hz": 25000000,
+          "bootargs": "console=ttyS0,115200 earlycon=sbi root=/dev/vda rw rootwait init=/sbin/s35_m1_smoke",
+          "dtb_path": "build/s35_m1/software/dts/fursoy_s35_n2_smoke.dtb",
+          "fw_bin_path": "build/s35_m1/software/opensbi_fw/fw_jump_n2_smoke.bin",
+          "fw_bytes": 272464,
+          "fw_sha256": "b74986072b3290ba11629f2dab800bdd70dcd63781ed4ebf60beabcf6914788f"
+        }
+      }
+    },
+    "alpine": {
+      "distro": "Alpine Linux v3.21 (3.21.10) riscv64",
+      "minirootfs_sha256": "80e59e010a7a3e14aa753319c44215ac57e94dc5c562f1b5aa921cc72047923a",
+      "resolved_apk_count": 72,
+      "target_pkgs": [
+        "alpine-base",
+        "openrc",
+        "build-base",
+        "python3",
+        "coreutils",
+        "bash",
+        "util-linux",
+        "e2fsprogs",
+        "file"
+      ],
+      "gcc_present": true,
+      "python3_present": true,
+      "openrc_present": true,
+      "swapfile_bytes": 268435456,
+      "image_path": "build/s35_m1/software/alpine_riscv64_1gib.ext4",
+      "image_bytes": 1073741824,
+      "image_sectors": 2097152,
+      "e2fsck_rc": 0,
+      "misalign_test_rvc": {
+        "path": "build/s35_m1/software/alpine_rootfs/usr/local/bin/s35_misalign_test",
+        "sha256": "81aa8595d74483d45581495ab1a6f62c3061069050241e4d69f76633aa545ccc",
+        "flags": "Flags:                             0x5, RVC, double-float ABI",
+        "arch": "Tag_RISCV_arch: \"rv64i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zifencei2p0_zmmul1p0\"",
+        "rvc": true
+      }
+    }
+  },
+  "layer4_n2_axi4_shell_boot": {
+    "milestone": "S35-M1",
+    "generated_utc": "2026-12-08T18:59:28Z",
+    "rtl_sha256": "f4e1ff8f1d943c0870a0c5fd48b710e15afa2867e4dd0ba9d1e7ca441c8f826b",
+    "fpga_rtl_sha256": "3557c2ff1c77e78c63d20a46f1d479985f9008b9fda0e6092bf9677eb692b9a3",
+    "synthesis_mode_smoke": {
+      "pass": true,
+      "early_smoke": true,
+      "cpu_cycles": 5336576,
+      "elapsed_seconds": 449.65,
+      "hart0_mcycle": 5336645,
+      "hart0_minstret": 8093120,
+      "m0_blocked_when_running": true,
+      "pcis_load_beats": 212306,
+      "pcis_dump_beats": 0,
+      "m1_dram_rd_beats": 8526,
+      "m1_dram_wr_beats": 3215,
+      "m2_blk_rd_beats": 0,
+      "m2_blk_wr_beats": 0,
+      "dram_idle": true,
+      "blk_idle": true,
+      "tx_overflow_cnt": 0,
+      "dram_err_cnt": 0,
+      "blk_err_cnt": 0,
+      "saw_opensbi": true,
+      "saw_linux": true,
+      "saw_all_pass": false,
+      "saw_halted": false,
+      "console_log_sha256": "8483add14596cb4e644277303e72ec71c7bb6cd1cebe00327ed73de07e2bd9f6"
+    },
+    "full_n2_alpine_shell_boot": {
+      "pass": true,
+      "early_smoke": false,
+      "cpu_cycles": 129544960,
+      "elapsed_seconds": 15958.7,
+      "hart0_mcycle": 129545029,
+      "hart0_minstret": 79386111,
+      "m0_blocked_when_running": true,
+      "pcis_load_beats": 212306,
+      "pcis_dump_beats": 3776,
+      "m1_dram_rd_beats": 1378442,
+      "m1_dram_wr_beats": 542527,
+      "m2_blk_rd_beats": 89968,
+      "m2_blk_wr_beats": 4288,
+      "dram_idle": true,
+      "blk_idle": true,
+      "tx_overflow_cnt": 0,
+      "dram_err_cnt": 0,
+      "blk_err_cnt": 0,
+      "saw_opensbi": true,
+      "saw_linux": true,
+      "saw_all_pass": true,
+      "saw_halted": true,
+      "required_markers_passed": 15,
+      "required_markers_total": 15,
+      "forbidden_errors_count": 0,
+      "console_log_sha256": "617d650605a57c323d362ec78fe9f5858b149d74d4adf7cdcf19a8780763fd2a",
+      "host_ext4_audit": {
+        "e2fsck_rc": 0,
+        "debugfs_rc": 0,
+        "extracted_bytes": 8192,
+        "fnv1a64": "0x1f2a5e0b71519925",
+        "exact_match": true
+      }
+    }
+  }
+}
