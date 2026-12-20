@@ -1,7 +1,7 @@
 # Fursoy CPU — Slice-4 Architecture Specification (`v4.0`)
 
-**Status:** `DRAFT v1.0 — PENDING REVIEWER AI FREEZE AFTER S4-M0`  
-**Anchor Baseline:** `fursoy-cpu` @ `414f3bb` (`v3.5-fpga`, Slice-3.5 closed; VU47P `N=1 @ 25 MHz`, `u_core = 442,094` post-route LUTs, `3,549 kGE` 45nm logic, CoreMark `4.8065` non-RVC / `4.5671` RVC / `2.7559` Alpine Linux `-O2` `CM/MHz`)  
+**Status:** `v1.0-FROZEN`  
+**Anchor Baseline:** `fursoy-cpu` @ `414f3bb` (`v3.5-fpga`, Slice-3.5 closed; VU47P `N=1 @ 25 MHz`, `u_core = 442,094` post-route LUTs, `3,549 kGE` 45nm logic, CoreMark `4.6495` non-RVC / `4.4336` RVC / `2.7559` Alpine Linux `-O2` `CM/MHz`; pre-PMP `S3B-M1` `4.8065` non-RVC)  
 **Phase Theme:** Single-Core Performance, Core LUT/Fmax Optimization & Scalar RVA22/23 Hardening (2-Wide Core, `N=1..4` Local Sim, `N=1/2` AWS F2 VU47P)
 
 ---
@@ -61,17 +61,17 @@ The following items are **strictly excluded** from Slice-4 to protect area, timi
 ### 3.2 `S4-M1` — Core LUT Reduction & `clk_cpu` Fmax Architecture (`$0.00`)
 - **Required Architectural Changes:**
   1. **`RVV_EN = 0` Full Pruning (§4.2 Guard B):** Parameterize `fursoy_s1_core` with `parameter bit RVV_EN = 1'b0` (`RVV_EN = 1` retained only for dedicated vector prototype unit regression). Strip `u_vrf`, `u_vrat`, `u_viq`, `u_vec_mul`, `u_vec_div`, vector CSRs, vector ROB fields, and `vmem` paths in `u_lsu`.
-  2. **`u_rob` Cold-Payload Offload (§4.1 Guard A):** Move retire-only cold payload (`pc[63:0]`, `inst[31:0]`, `exc_val[63:0]`) out of the 128-entry FF array into an even/odd 2-bank synchronous BRAM/LUTRAM side-table with head-prefetch/bypass and `rob_dist`-ordered oldest-exception tracking.
+  2. **`u_rob` Cold-Payload Offload (§4.1 Guard A):** Move retire-only alloc-written cold payload (`pc[63:0]`, `inst[31:0]`) out of the 128-entry FF array into an even/odd 2-bank synchronous BRAM/LUTRAM side-table with head-prefetch/bypass, while tracking `exc_val[63:0]` strictly in the `rob_dist`-ordered oldest-exception tracker (§4.1).
   3. **`u_fetch_queue` Refactor:** Replace inline 214b `pre_branch_ghr` + `csr_chkpt` with a 5-bit BPU checkpoint ID, alias `fault_addr` onto `pred_target` when `exception_valid == 1`, and remove the combinational `+ actual_pops` bypass into `avail_slots`/`do_push` (severing `clk_cpu` Path #2).
   4. **`u_fconv` & `u_freelist` Cleanup:** Shrink `u_fconv` dual writeback FIFOs (`16 -> 4` entries) and simplify shifters/incrementers; simplify `u_freelist` 160-bit reconstruction scanner and 4-way mux tree.
   5. **Mandatory `u_prf` FPGA LVT + 4-Bank LUTRAM/RAMB18 Refactor:** Replace the 160×64b 7R4W FF mux fabric on FPGA with a Live Value Table (LVT) + 4-bank Distributed LUTRAM / RAMB18 storage architecture (`FPGA_SYNTH` target; bit-identical 7R4W semantics verified by randomized differential TB).
-  6. **FPGA `CARRY8` Path in `fursoy_s1_ks_adder`:** Under `FPGA_SYNTH`, synthesize native `+` (`CARRY8`) across all 42 `fursoy_s1_ks_adder` instances while preserving the Kogge-Stone tree for Nangate45 OpenSTA.
+  6. **FPGA `CARRY8` Path in `fursoy_s1_ks_adder`:** Under `FPGA_SYNTH`, synthesize native `+` (`CARRY8`) across all `45` instantiated `fursoy_s1_ks_adder` instances (`37` live scalar + `8` dead RVV; `17` live scalar 64-bit `(* keep = "true" *)` adders yielding `~5–6k` real VU47P LUT savings under `CARRY8`) while preserving the Kogge-Stone tree for Nangate45 OpenSTA.
   7. **`clk_cpu` Path #1 Cut:** Register `snoop_match_q` in `u_lsu_queues` and `retire_replay_q` before `core_flush_valid` (decoupling `u_coherence_mgr -> u_lsu_queues -> u_rob -> core_flush_valid -> u_l1d/u_agu0/u_slf_cam`).
   8. **Scope Boundary:** Full `u_lsu` architectural refactor is **explicitly out-of-scope** for Slice-4.
 - **Hard Exit Gates:**
   - **Core LUTs:** Calibrated `u_core` exit **`<= 275k` LUTs** (post-`M2+M3` hard ceiling **`<= 295k` LUTs**, stretch **`<= 285k` LUTs**).
   - **45nm OpenSTA:** All `45/45` SoC/core blocks **`>= 500 MHz`**, `0` W1216/W441, `0` unexpected BBs.
-  - **Zero IPC Regression:** Non-RVC CoreMark **`>= 4.80 CM/MHz`**, `352/352` RISCOF, `20`-seed RVC Sail fuzzer (`0` mismatches), `10k`-iter RVWMO litmus (`N=2, 4`, `0` forbidden), and 50k-cycle ROB golden model (§4.1).
+  - **Zero IPC Regression:** Non-RVC CoreMark **`>= 4.64 CM/MHz`** (calibrated against true `414f3bb` `4.6495 CM/MHz` baseline per §5), `352/352` RISCOF, `20`-seed RVC Sail fuzzer (`0` mismatches), `10k`-iter RVWMO litmus (`N=2, 4`, `0` forbidden), and 50k-cycle ROB golden model (§4.1).
   - **Sim-Speed:** Paired CoreMark wall time `<= 1.00x` of `S4-M0` baseline.
 
 ### 3.3 `S4-M2` — Single-Core IPC Uplift & RVC Penalty Elimination (`$0.00`)
@@ -94,8 +94,8 @@ The following items are **strictly excluded** from Slice-4 to protect area, timi
 | **`Zcb`** (`c.lbu/lh/lhu/sb/sh/zext/sext/not/mul`) | `fursoy_s1_rvc_expand` + `fursoy_s1_decode` | **Yes (`12` tests in `C/src`)** | Exhaustive `65,536/65,536` 16b table + Sail `0.16` fuzzer |
 | **`Zihintpause`** (`pause`) | `fursoy_s1_decode` + pipeline yield hint | **No** (absent in local `hints/src`) | Custom self-checking directed test + Sail `0.16` cosim |
 | **`Zicbom`** (`cbo.clean/flush/inval`) | `fursoy_s1_decode` + `u_csr` (`CBIE`/`CBCFE`) + `u_lsu`/`u_l1d`/`u_coherence_mgr` (§4.3 Guard C) | **No** (`CMO/src` has `cbo.zero` only) | Custom self-checking + 2-hart SMP & VirtIO-blk DMA `S2SwmrScoreboard` + Sail `0.16` `menvcfg`/`senvcfg`/PMP/Sv39 trap cosim |
-| **`Zicbop`** (`prefetch.i/r/w`) | `fursoy_s1_decode` (legal non-trapping HINT, optional L1D hint hook) | **No** | Custom self-checking directed test (no faults/side effects on invalid/MMIO/unmapped VA) + Sail `0.16` cosim |
-| **`Svpbmt`** (PTE bits `[62:61]` `PMA/NC/IO`, `menvcfg.PBMTE`) | `u_csr` + `u_ptw` + `u_dtlb` + `u_lsu`/`u_l1d` (uncached/IO bypass, reserved `2'b11` page fault) | **No** | Custom self-checking Sv39 PTE/reserved/NC/IO tests + Sail `0.16` cosim + Linux 6.6+ boot |
+| **`Zicbop`** (`prefetch.i/r/w`) | `fursoy_s1_decode` (legal non-trapping HINT, optional L1D hint hook) | **Partial** (`pmpzicbo_prefetch.S` only) | Custom self-checking directed test (no faults/side effects on invalid/MMIO/unmapped VA) + Sail `0.16` cosim (mandatory) |
+| **`Svpbmt`** (PTE bits `[62:61]` `PMA/NC/IO`, `menvcfg.PBMTE`) | `u_csr` + `u_ptw` + `u_dtlb` + `u_lsu`/`u_l1d` (uncached/IO bypass, reserved `2'b11` page fault) | **Partial** (`vm_reserved_svpbmt_S_mode.S` only) | Custom self-checking Sv39 PTE/reserved/NC/IO tests + Sail `0.16` cosim + Linux 6.6+ boot (mandatory) |
 | **`Svinval`** (`sinval.vma`, `sfence.w.inval`, `sfence.inval.ir`) | `fursoy_s1_decode` + `u_csr`/`u_serialization` + `u_itlb`/`u_dtlb` | **No** | Custom self-checking TLB invalidation + SMP IPI stress + Sail `0.16` cosim + Linux 6.6+ boot |
 
 - **Data-Gated 9th Extension — `Zicclsm` (Hardware Misaligned Load/Store):**
@@ -110,7 +110,7 @@ The following items are **strictly excluded** from Slice-4 to protect area, timi
 - **Required Changes:**
   - Lock FPGA **`DRAM_SIZE = 2 GiB`** (`0x8000_0000 .. 0xFFFF_FFFF`, mapping directly to `sh_ddr 0x0000_0000 .. 0x7FFF_FFFF` — completely inside 32-bit PA `[31:0]`).
   - Parameterize `is_dram_pa(pa, DRAM_SIZE)` in `rtl/core/fursoy_s1_pkg.sv` / core modules, keeping local Verilator sim default at **`256 MiB`** (`0%` local sim overhead).
-  - Widen `rel_line_delta` in `fpga/rtl/fursoy_fpga_dram_bridge.sv` to `$clog2(CPU_DRAM_SIZE) - 6` (`25` bits for `2 GiB`).
+  - Widen `rel_line_delta` in `fpga/rtl/fursoy_fpga_dram_axi_bridge.sv` to `$clog2(CPU_DRAM_SIZE) - 6` (`25` bits for `2 GiB`).
   - Leave **`FURSOY_BAR4_BLK_BASE = 0x1_0000_0000`** (`+4 GiB`) **100% untouched**; update `FURSOY_BAR4_DRAM_SIZE`, `fursoy_f2_ctl.c` bounds/scrub, and FPGA DTB `memory@80000000` (`reg = <0x0 0x80000000 0x0 0x80000000>`).
 - **Hard Exit Gates:**
   - Directed `256 MiB` & `2 GiB` PMA/PMP/DMA boundary unit tests + mock-PCI BAR4 guard tests PASS.
@@ -128,7 +128,7 @@ The following items are **strictly excluded** from Slice-4 to protect area, timi
 ## 4. Mandatory Top-3 Architectural Risk Guards
 
 ### 4.1 Guard A — `u_rob` Cold-Payload Offload Correctness (`S4-M1`)
-- **Banked Storage & Latency Elimination:** Store `pc[63:0]`, `inst[31:0]`, and `exc_val[63:0]` in an **even/odd 2-bank synchronous BRAM/LUTRAM** (`entry_idx[0]` selects bank) so dual-issue allocation (`tail_q`, `tail_q+1`) and dual-wide retirement (`head_q`, `head_q+1`) NEVER suffer single-bank port conflicts.
+- **Banked Storage & Latency Elimination:** Store alloc-written `pc[63:0]` and `inst[31:0]` in an **even/odd 2-bank synchronous BRAM/LUTRAM** (`entry_idx[0]` selects bank) so dual-issue allocation (`tail_q`, `tail_q+1`) and dual-wide retirement (`head_q`, `head_q+1`) NEVER suffer single-bank port conflicts (`exc_val[63:0]` lives strictly in the `rob_dist`-ordered `oldest_exc_*_q` tracker below, never in the 2-bank RAM).
 - **Head-Prefetch & Same-Cycle Bypass:** Maintain a registered 2-entry head-prefetch buffer (`head_cold_q[0..1]`) fed synchronously 1 cycle ahead of retirement, with full same-cycle alloc/completion forwarding bypass when `ROB` occupancy `<= 2` or on flush/recovery refill, guaranteeing **0 added retirement latency**.
 - **`rob_dist`-Ordered Multi-Port Oldest-Exception Tracking:** Because 5 completion ports (`comp_valid_i[4:0]`) can report exceptions simultaneously in any order, track a dedicated `oldest_exc_valid_q` / `oldest_exc_rob_idx_q` / `oldest_exc_val_q` register updated via explicit `rob_dist(idx, head_q)` age comparison across all concurrent faulting ports (and cleared on recovery/flush when younger than `recover_rob_idx_i`), avoiding a 5W cold-payload RAM while preserving exact architectural `mtval`/`stval` for the oldest faulting instruction.
 - **Mandatory Verification:** Standalone **50,000-cycle randomized C++ ROB golden model** exercising simultaneous 2-alloc + 5-comp (with multi-port exception collisions) + 2-retire + branch recovery + flush + wrap-around (`0` mismatches required before integrating into `fursoy_s1_core`).
@@ -157,9 +157,9 @@ Populated from [`results/s4-m0-closeout.json`](../../results/s4-m0-closeout.json
   - Untouched `414f3bb` CoreMark S1 (`-O3 -funroll-loops`, identical `36,516 B` `.text`) measures **`4.6495 CM/MHz`** (`2,150,752` cyc, `IPC = 1.4052`, non-RVC) vs **`4.4336 CM/MHz`** (`2,255,508` cyc, `IPC = 1.3400`, RVC = `95.36%`, `-4.64%`), and **`4.4370 CM/MHz`** (`12,320 B` `.text`, `-O2` RVC).
   - The `-3.27%` (`+70,235` cyc) delta vs pre-PMP `S3B-M1` (`4.8065 CM/MHz`) is directly attributed to `S3B-M2a`'s 1-cycle registered Data PMP check (`lq_pmp_done_q` / `pmp_cur_q`: `C_mem_stall +56,460`, `C_be_sched +38,772`, `lq_full +57,236`). Accordingly, `S4-M1` zero-IPC-regression anchors honestly at **`>= 4.64 CM/MHz`** on `414f3bb` (while `S4-M2` recovers the PMP penalty + upgrades IPC to **`>= 4.95 CM/MHz`** floor / **`>= 5.10 CM/MHz`** stretch).
   - Embench-IoT `19/19` geomean IPC: **`1.5251`** non-RVC vs **`1.3925`** RVC (**`91.31%`**, `-8.69%`), with **`22.52%`** aggregate cycles in `rvc_f3_hold` (`8.68M` cyc) and **`3.73%`** in `rvc_split_solo` (`1.44M` cyc) vs `0 / 0` on non-RVC.
-  - Matched-`.text` + `64B`-aligned `malloc()` SMP CoreMark (`-DMULTITHREAD=4 -DFURSOY_NUM_CONTEXTS=1..4`, bit-identical algorithm addresses): `N=1 = 2,119,146` cyc (`4.7189 CM/MHz`) → `N=4 = 2,119,755` cyc (`18.8701 CM/MHz`, **`3.9988× <= 4.00×`**).
-  - Calibrated Yosys LUT6 proxy: **`22/22` modules `all_ok=True`**, covering **`90.66%`** of `u_core` (`15` direct modules `agg_ratio = 0.5362`, `4` `u_lsu` submodules `lsu_ratio = 0.9233`; `fursoy_s1_ks_adder = 523` LUT6/instance across `42` instances).
+  - Matched-`.text` + `64B`-aligned `malloc()` SMP CoreMark (`-DMULTITHREAD=4 -DFURSOY_NUM_CONTEXTS=1..4`, bit-identical algorithm addresses): `N=1 = 2,119,146` cyc (`4.7189 CM/MHz`) → `N=4 = 2,119,755` cyc (`18.8701 CM/MHz`, **`3.9988× <= 4.00×`**). *(Note: `N=2` `2.0136×` in `results/s4-m0-closeout.json` used legacy `-DMULTITHREAD=2`; `tools/run_s4_m0_profile.py` is now unified to `-DMULTITHREAD=4` across `N=1, 2, 4`.)*
+  - Calibrated Yosys LUT6 proxy: **`22/22` modules `all_ok=True`**, covering **`90.66%`** of `u_core` (`15` direct modules `agg_ratio = 0.5362`, `4` `u_lsu` submodules `lsu_ratio = 0.9233`; `fursoy_s1_ks_adder` has `45` instantiated instances [`37` live scalar + `8` dead RVV; `17` live scalar 64-bit `(* keep = "true" *)` adders yielding `~5–6k` real VU47P LUT savings under `CARRY8`], where `523` LUT6/inst in Yosys is a raw uncalibrated proxy).
   - Paired Verilator sim-speed baseline (`coremark_s1_non_rvc_o3` on `Vs4_m0_hpm_s1`): **`678.0 s`** (`1.05×` target `<= 711.9 s`; `1.07×` hard fail `> 725.5 s`; `Vs4_m0_bench_s2_n1` matched-`.text` baseline = **`546.5 s`**).
-- **`Zicclsm` Decision (`>= 0.2%` Linux misaligned-trap cycles): `DEFER TO SLICE-5`** — `0` misaligned load traps + `0` misaligned store traps (`0` handler cycles = **`0.0000%`**) across the `4.5M`-cycle OpenSBI `v1.5.1` + Linux `6.6.50` RV64GC boot window (`1,102,267`-cycle S-mode window) and `0` across all CoreMark/Embench-19 runs.
-- **`32 KiB` L1I Decision (`> 10%` Linux CPI lost to L1I misses): `DEFER TO SLICE-5`** — Linux `6.6.50` S-mode window shows only **`0.75%`** L1I IMSHR-active cycles (`1.60%` `C_fe_starve`, `0.24%` L1I miss rate); the dominant frontend bottleneck is RVC `rvc_f3_hold` (`15.6%` Linux S-mode, `22.5%` Embench-19, `15.4%` CoreMark).
+- **`Zicclsm` Decision (`>= 0.2%` Linux misaligned-trap cycles): `DEFER TO SLICE-5`** — `0` misaligned load traps + `0` misaligned store traps (`0` handler cycles = **`0.0000%`**) across the `4.5M`-cycle OpenSBI `v1.5.1` + early Linux `6.6.50` RV64GC kernel boot window (`1,102,267`-cycle S-mode window, `U=0`; not Alpine userspace — subject to optional re-evaluation on `S4-M5` userspace HPM data for Slice-5) and `0` across all CoreMark/Embench-19 runs.
+- **`32 KiB` L1I Decision (`> 10%` Linux CPI lost to L1I misses): `DEFER TO SLICE-5`** — OpenSBI + early Linux `6.6.50` kernel boot S-mode window (`1,102,267` cyc, `U=0`; not Alpine userspace — subject to optional re-evaluation on `S4-M5` userspace HPM data for Slice-5) shows only **`0.75%`** L1I IMSHR-active cycles (`1.60%` `C_fe_starve`, `0.24%` L1I miss rate); the dominant frontend bottleneck is RVC `rvc_f3_hold` (`15.6%` Linux S-mode, `22.5%` Embench-19, `15.4%` CoreMark).
 - **Calibrated `S4-M2` Targets:** Primary **`RVC >= 99.0%`** of non-RVC (CoreMark & Embench-19 geomean); CoreMark non-RVC floor **`>= 4.95 CM/MHz`** (stretch **`>= 5.10 CM/MHz`**); Embench-19 non-RVC geomean floor **`>= 1.60`** (stretch **`>= 1.64`**).
