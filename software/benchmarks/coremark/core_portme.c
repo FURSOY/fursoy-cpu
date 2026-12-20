@@ -19,7 +19,10 @@ volatile ee_s32 seed3_volatile = 0x8;
 volatile ee_s32 seed4_volatile = ITERATIONS;
 volatile ee_s32 seed5_volatile = 0;
 
-ee_u32 default_num_contexts = MULTITHREAD;
+#ifndef FURSOY_NUM_CONTEXTS
+#define FURSOY_NUM_CONTEXTS MULTITHREAD
+#endif
+ee_u32 default_num_contexts = FURSOY_NUM_CONTEXTS;
 
 static CORETIMETYPE start_time_val, stop_time_val;
 static uint64_t start_instret_val, stop_instret_val;

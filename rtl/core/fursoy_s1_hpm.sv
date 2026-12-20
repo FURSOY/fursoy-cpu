@@ -146,6 +146,15 @@ module fursoy_s1_hpm
     input  logic              ev_bpu_early_jal_i,          // 0x49: Stage F3 early JAL redirect
     input  logic              ev_stall_serialize_i,        // 0x4A: Rename stall due to system serialization
 
+    // Slice-4 S4-M0 Extended Observability Events (0x4B .. 0x51, read-only)
+    input  logic              ev_rvc_f3_hold_i,            // 0x4B: RVC F3 parcel-stepper hold (stalls L1I)
+    input  logic              ev_rvc_split_solo_i,         // 0x4C: RVC cross-64B-line split_hold_q solo issue
+    input  logic              ev_rvc_f3_phantom_i,         // 0x4D: RVC/F3 phantom-BPU redirect bubble
+    input  logic              ev_l1i_miss_cyc_i,           // 0x4E: Cycles with active L1I IMSHR miss
+    input  logic              ev_trap_misalign_ld_i,       // 0x4F: Misaligned load trap taken (cause=4)
+    input  logic              ev_trap_misalign_st_i,       // 0x50: Misaligned store/AMO trap taken (cause=6)
+    input  logic              ev_trap_sync_total_i,        // 0x51: Total synchronous traps taken
+
     // -------------------------------------------------------------------------
     // Deterministic Single-Owner CPI Classification Predicates (Section 9.1)
     // -------------------------------------------------------------------------
@@ -205,27 +214,37 @@ module fursoy_s1_hpm
     logic ev_bpu_dir_mispred_q;
     logic ev_bpu_tgt_mispred_q;
     logic ev_ras_ret_mispred_q;
+    // Slice-4 S4-M0: Register synchronous trap pulses by 1 cycle (zero timing load on ROB/CSR)
+    logic ev_trap_misalign_ld_q;
+    logic ev_trap_misalign_st_q;
+    logic ev_trap_sync_total_q;
 
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
-            ev_bpu_dir_mispred_q <= 1'b0;
-            ev_bpu_tgt_mispred_q <= 1'b0;
-            ev_ras_ret_mispred_q <= 1'b0;
+            ev_bpu_dir_mispred_q  <= 1'b0;
+            ev_bpu_tgt_mispred_q  <= 1'b0;
+            ev_ras_ret_mispred_q  <= 1'b0;
+            ev_trap_misalign_ld_q <= 1'b0;
+            ev_trap_misalign_st_q <= 1'b0;
+            ev_trap_sync_total_q  <= 1'b0;
         end else begin
-            ev_bpu_dir_mispred_q <= mispred_retiring && (pending_mispred_type_q == BR_TYPE_COND);
-            ev_bpu_tgt_mispred_q <= mispred_retiring && ((pending_mispred_type_q == BR_TYPE_JALR) ||
-                                                         (pending_mispred_type_q == BR_TYPE_IND) ||
-                                                         (pending_mispred_type_q == BR_TYPE_CALL));
-            ev_ras_ret_mispred_q <= mispred_retiring && ((pending_mispred_type_q == BR_TYPE_RET) ||
-                                                         (pending_mispred_type_q == BR_TYPE_CORO));
+            ev_bpu_dir_mispred_q  <= mispred_retiring && (pending_mispred_type_q == BR_TYPE_COND);
+            ev_bpu_tgt_mispred_q  <= mispred_retiring && ((pending_mispred_type_q == BR_TYPE_JALR) ||
+                                                          (pending_mispred_type_q == BR_TYPE_IND) ||
+                                                          (pending_mispred_type_q == BR_TYPE_CALL));
+            ev_ras_ret_mispred_q  <= mispred_retiring && ((pending_mispred_type_q == BR_TYPE_RET) ||
+                                                          (pending_mispred_type_q == BR_TYPE_CORO));
+            ev_trap_misalign_ld_q <= ev_trap_misalign_ld_i;
+            ev_trap_misalign_st_q <= ev_trap_misalign_st_i;
+            ev_trap_sync_total_q  <= ev_trap_sync_total_i;
         end
     end
 
     // =========================================================================
-    // 2. Hardware Performance Event Value Multiplexer (0x01 .. 0x4A)
+    // 2. Hardware Performance Event Value Multiplexer (0x01 .. 0x51)
     //    All event increments fit within 3 bits (0..7), minimizing adder width.
     // =========================================================================
-    logic [2:0] event_val [75]; // 0x00 .. 0x4A
+    logic [2:0] event_val [82]; // 0x00 .. 0x51
 
     always_comb begin
         event_val[7'h00] = 3'd0;
@@ -303,6 +322,13 @@ module fursoy_s1_hpm
         event_val[7'h48] = {2'd0, ev_stall_freelist_i};
         event_val[7'h49] = {2'd0, ev_bpu_early_jal_i};
         event_val[7'h4A] = {2'd0, ev_stall_serialize_i};
+        event_val[7'h4B] = {2'd0, ev_rvc_f3_hold_i};
+        event_val[7'h4C] = {2'd0, ev_rvc_split_solo_i};
+        event_val[7'h4D] = {2'd0, ev_rvc_f3_phantom_i};
+        event_val[7'h4E] = {2'd0, ev_l1i_miss_cyc_i};
+        event_val[7'h4F] = {2'd0, ev_trap_misalign_ld_q};
+        event_val[7'h50] = {2'd0, ev_trap_misalign_st_q};
+        event_val[7'h51] = {2'd0, ev_trap_sync_total_q};
     end
 
     // Raw pulse output for observability
@@ -395,7 +421,7 @@ module fursoy_s1_hpm
         for (genvar c = 3; c <= 31; c++) begin : g_hpm_counters
             wire        sel_we = csr_we_i && (csr_waddr_i == (12'h320 + 12'(c)));
             wire        cnt_we = csr_we_i && (csr_waddr_i == (12'hB00 + 12'(c)));
-            wire        ev_en  = !mcountinhibit_q[c] && (mhpmevent_q[c][55:7] == 49'd0) && (mhpmevent_q[c][6:0] <= 7'h4A);
+            wire        ev_en  = !mcountinhibit_q[c] && (mhpmevent_q[c][55:7] == 49'd0) && (mhpmevent_q[c][6:0] <= 7'h51);
             wire [2:0]  ev_inc = ev_en ? event_val[mhpmevent_q[c][6:0]] : 3'd0;
 
             // Parallel 4x16-bit carry-select increment (only low 16b sees ev_inc)

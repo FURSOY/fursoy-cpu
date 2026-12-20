@@ -243,6 +243,10 @@ module fursoy_s1_frontend
     output logic              event_ras_call_push_o,
     output logic              event_ras_ret_pop_o,
     output logic              event_early_jal_o,
+    // Slice-4 S4-M0 RVC Frontend Observability Events (read-only, zero functional effect)
+    output logic              event_rvc_f3_hold_o,
+    output logic              event_rvc_split_solo_o,
+    output logic              event_rvc_f3_phantom_o,
 
     // Milestone 9 Phase A: Architectural Fetch PC Export
     output logic [63:0]       fe_pc_o,
@@ -1658,7 +1662,23 @@ module fursoy_s1_frontend
     assign event_bpu_cond_pred_o    = bpu_event_cond_pred;
     assign event_ras_call_push_o    = bpu_event_ras_call;
     assign event_ras_ret_pop_o      = bpu_event_ras_ret;
+    // Slice-4 S4-M0 Registered RVC F3 Hold / Split-Solo Telemetry (zero timing load on F3)
+    logic event_rvc_f3_hold_q;
+    logic event_rvc_split_solo_q;
+    always_ff @(posedge clk_i) begin
+        if (rst_i) begin
+            event_rvc_f3_hold_q    <= 1'b0;
+            event_rvc_split_solo_q <= 1'b0;
+        end else begin
+            event_rvc_f3_hold_q    <= f3_valid_eff && !f3_exception_valid && f3_hold_block && !stall_downstream;
+            event_rvc_split_solo_q <= f3_valid_eff && !f3_exception_valid && split_hold_q.valid && !stall_downstream;
+        end
+    end
+
     assign event_early_jal_o        = early_jal_redirect;
+    assign event_rvc_f3_hold_o      = event_rvc_f3_hold_q;
+    assign event_rvc_split_solo_o   = event_rvc_split_solo_q;
+    assign event_rvc_f3_phantom_o   = f3_phantom_redirect;
 
     /* verilator lint_on PINCONNECTEMPTY */
 

@@ -226,14 +226,14 @@ char *strstr(const char *haystack, const char *needle) {
 }
 
 /* ============================================================================
- * Allocator (16-byte aligned static DRAM bump allocator)
+ * Allocator (64-byte cache-line aligned static DRAM bump allocator — S4-M0)
  * ============================================================================ */
 
 void *malloc(size_t size) {
-    if (size == 0) size = 16;
-    size = (size + 15u) & ~(size_t)15u;
+    if (size == 0) size = 64;
+    size = (size + 63u) & ~(size_t)63u;
     spin_lock(&g_alloc_lock);
-    if (g_heap_ptr == 0) g_heap_ptr = ((uintptr_t)__heap_start + 15u) & ~(uintptr_t)15u;
+    if (g_heap_ptr == 0) g_heap_ptr = ((uintptr_t)__heap_start + 63u) & ~(uintptr_t)63u;
     uintptr_t p = g_heap_ptr;
     if (p + size > (uintptr_t)__heap_end) {
         spin_unlock(&g_alloc_lock);

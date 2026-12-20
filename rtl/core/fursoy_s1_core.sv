@@ -3304,6 +3304,9 @@ module fursoy_s1_core
         .event_ras_call_push_o   (fe_event_ras_call_push),
         .event_ras_ret_pop_o     (fe_event_ras_ret_pop),
         .event_early_jal_o       (fe_event_early_jal),
+        .event_rvc_f3_hold_o     (fe_event_rvc_f3_hold),
+        .event_rvc_split_solo_o  (fe_event_rvc_split_solo),
+        .event_rvc_f3_phantom_o  (fe_event_rvc_f3_phantom),
         .fe_pc_o                 (fe_pc),
         .fence_i_at_head_o       (fe_fence_i_at_head),
         .fence_i_flush_o         (fe_fence_i_flush),
@@ -3360,6 +3363,9 @@ module fursoy_s1_core
     logic              fe_event_ras_call_push;
     logic              fe_event_ras_ret_pop;
     logic              fe_event_early_jal;
+    logic              fe_event_rvc_f3_hold;
+    logic              fe_event_rvc_split_solo;
+    logic              fe_event_rvc_f3_phantom;
 
     // =========================================================================
     // 4. Milestone 5 Hardware Performance Monitoring (HPM) Subsystem
@@ -3520,6 +3526,13 @@ module fursoy_s1_core
         .ev_stall_freelist_i     (ev_stall_freelist),
         .ev_bpu_early_jal_i      (fe_event_early_jal),
         .ev_stall_serialize_i    (ev_stall_serialize),
+        .ev_rvc_f3_hold_i        (fe_event_rvc_f3_hold),
+        .ev_rvc_split_solo_i     (fe_event_rvc_split_solo),
+        .ev_rvc_f3_phantom_i     (fe_event_rvc_f3_phantom),
+        .ev_l1i_miss_cyc_i       (fe_event_l1i_imshr_occ != 2'd0),
+        .ev_trap_misalign_ld_i   (retire_exception_o && (retire_exc_cause_o == 5'd4)),
+        .ev_trap_misalign_st_i   (retire_exception_o && (retire_exc_cause_o == 5'd6)),
+        .ev_trap_sync_total_i    (retire_exception_o),
 
         .cpi_serialize_i         (cpi_serialize),
         .cpi_br_recover_i        (cpi_br_recover),
