@@ -38,7 +38,8 @@ module fursoy_s1_lsu_queues
     import fursoy_s1_pkg::*;
 #(
     /* verilator lint_off UNUSEDPARAM */
-    parameter bit SMP_COHERENCE_EN = 1'b0
+    parameter bit SMP_COHERENCE_EN = 1'b0,
+    parameter bit RVV_EN           = 1'b0
     /* verilator lint_on UNUSEDPARAM */
 ) (
     input  logic              clk_i,
@@ -726,6 +727,11 @@ module fursoy_s1_lsu_queues
     logic        m3_viol_valid_q;
     rob_idx_t    m3_viol_rob_idx_q;
     rob_epoch_t  m3_viol_rob_epoch_q;
+    // S4-M1a clk_cpu Path #1 cut: snoop CAM violation is merged into registered
+    // m3_viol_valid_q (pure flop lsu_violation_valid_o, zero rob_head_i fanout!).
+    // Stale-load retirement on the snoop cycle itself is prevented by gating
+    // lsu_retire0/1_allow_o with pure flop-driven snoop_chk_valid (no 50b PA CAM).
+    logic        snoop_replay_ev_q;
 
     // Architectural RV64A Indivisible Read-Modify-Write AMO Engine (S3A-M2b [P0-1]: explicit AMO_WAIT_HIT)
     // Uses 1-cycle registered AMO_COMPUTE beat so AMO ALU starts from registered amo_old_val_q
@@ -871,7 +877,10 @@ module fursoy_s1_lsu_queues
     logic [LQ_DEPTH-1:0] head0_lq_oh;
     logic                head0_lq_found, head1_lq_found;
     lq_idx_t             head0_lq_idx;
-    logic                hd0_wb_done, hd0_completed, hd0_violated, hd0_snoop_hit;
+    logic                hd0_wb_done, hd0_completed, hd0_violated;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic                hd0_snoop_hit; // S4-M1a Path #1: retired-load snoop gate moved to flop snoop_chk_valid
+    /* verilator lint_on UNUSEDSIGNAL */
     logic                hd0_is_mmio, hd0_pa_valid, hd0_any_fault, hd0_is_fp;
     logic [SQ_DEPTH-1:0] hd0_unres_mask, hd0_older_mask;
     logic [55:0]         hd0_pa;
@@ -880,7 +889,10 @@ module fursoy_s1_lsu_queues
     preg_t               hd0_pnew;
     fpreg_t              hd0_prd_fp;
     rob_epoch_t          hd0_rob_epoch;
-    logic                hd1_wb_done, hd1_completed, hd1_violated, hd1_snoop_hit;
+    logic                hd1_wb_done, hd1_completed, hd1_violated;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic                hd1_snoop_hit; // S4-M1a Path #1: retired-load snoop gate moved to flop snoop_chk_valid
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [SQ_DEPTH-1:0] hd1_unres_mask;
 
     logic [LQ_DEPTH-1:0] comp_l0_oh, comp_l1_oh;
@@ -1023,15 +1035,12 @@ module fursoy_s1_lsu_queues
         .l1_size_o                   (l1_size)
     );
 
-    assign event_snoop_replay_o = snoop_match_found;
+    assign event_snoop_replay_o      = snoop_replay_ev_q;
 
-    wire snoop_viol_older_than_m3 = !m3_viol_valid_q ||
-        (snoop_match_found && (rob_dist(snoop_viol_rob_idx, rob_head_i) < rob_dist(m3_viol_rob_idx_q, rob_head_i)));
-    wire snoop_viol_wins = snoop_match_found && snoop_viol_older_than_m3;
-
-    assign lsu_violation_valid_o     = snoop_viol_wins ? 1'b1 : m3_viol_valid_q;
-    assign lsu_violation_rob_idx_o   = snoop_viol_wins ? snoop_viol_rob_idx   : m3_viol_rob_idx_q;
-    assign lsu_violation_rob_epoch_o = snoop_viol_wins ? snoop_viol_rob_epoch : m3_viol_rob_epoch_q;
+    // Pure registered outputs: 0 combinational levels on lsu_violation_*_o!
+    assign lsu_violation_valid_o     = m3_viol_valid_q;
+    assign lsu_violation_rob_idx_o   = m3_viol_rob_idx_q;
+    assign lsu_violation_rob_epoch_o = m3_viol_rob_epoch_q;
 
     // =========================================================================
     // 3. LQ Free Count, Parallel LQ Allocator & Payload Read Outputs
@@ -1159,7 +1168,7 @@ module fursoy_s1_lsu_queues
     wire pmp_cur_live_sq   = pmp_cur_q.valid && !flush_valid_i && !pmp_cur_rec_kill &&
                              !pmp_cur_q.is_vmem && pmp_cur_q.is_store &&
                              sq_valid_q[pmp_cur_q.q_idx];
-    wire pmp_cur_live_vmem = pmp_cur_q.valid && pmp_cur_q.is_vmem && vmem_pmp_req_valid_i;
+    wire pmp_cur_live_vmem = RVV_EN && pmp_cur_q.valid && pmp_cur_q.is_vmem && vmem_pmp_req_valid_i;
     wire pmp_cur_live      = pmp_cur_live_lq || pmp_cur_live_sq || pmp_cur_live_vmem;
     wire pmp_cur_hold      = pmp_cur_live && !pmp_cur_done;
 
@@ -1511,7 +1520,7 @@ module fursoy_s1_lsu_queues
             if (m3_viol_valid_q && (m3_viol_rob_idx_q == rob_head_i)) begin
                 lsu_retire0_allow_o = 1'b0;
             end
-            if (hd0_violated || hd0_snoop_hit) begin
+            if (hd0_violated || (SMP_COHERENCE_EN && snoop_chk_valid)) begin
                 lsu_retire0_allow_o = 1'b0;
             end
         end
@@ -1537,7 +1546,7 @@ module fursoy_s1_lsu_queues
             if (m3_viol_valid_q && (m3_viol_rob_idx_q == rob_head_next_i)) begin
                 lsu_retire1_allow_o = 1'b0;
             end
-            if (hd1_violated || hd1_snoop_hit) begin
+            if (hd1_violated || (SMP_COHERENCE_EN && snoop_chk_valid)) begin
                 lsu_retire1_allow_o = 1'b0;
             end
         end
@@ -1561,13 +1570,15 @@ module fursoy_s1_lsu_queues
     wire [LQ_DEPTH-1:0] l1d1_rsp_oh = dec16(l1d_load1_rsp_lq_idx_i);
 
     wire [LQ_DEPTH-1:0] lq_byp_ok_vec = lq_valid_q & ~lq_completed_q & ~lq_wb_done_q & ~lq_violated_q &
-                                        ~lq_is_lr_q & ~lq_is_mmio_q & ~lq_recover_squash &
+                                        ~lq_is_lr_q & ~lq_is_mmio_q &
                                         ~lq_align_fault_q & ~lq_page_fault_q & ~lq_access_fault_q &
                                         ~snoop_lq_match & ~snoop_inflight_match &
-                                        ~((m2_agu_active || m2_trt_active) ? cam_match : 16'd0);
+                                        ~((m2_valid_q || m2_trt_valid_q) ? cam_match : 16'd0);
 
-    wire byp0_elig = load0_rsp_normal_hit && !flush_valid_i && (|(l1d0_rsp_oh & lq_byp_ok_vec));
-    wire byp1_elig = load1_rsp_normal_hit && !flush_valid_i && (|(l1d1_rsp_oh & lq_byp_ok_vec)) &&
+    // S4-M1a: suppress 0-cycle M2 L1D WB bypass on branch recovery cycle (surviving hits still
+    // latch into lq_data_q and complete 1 cycle later), severing rob_head_i -> p3_fp_wb_data_o!
+    wire byp0_elig = load0_rsp_normal_hit && !flush_valid_i && !recover_valid_i && (|(l1d0_rsp_oh & lq_byp_ok_vec));
+    wire byp1_elig = load1_rsp_normal_hit && !flush_valid_i && !recover_valid_i && (|(l1d1_rsp_oh & lq_byp_ok_vec)) &&
                      !(byp0_elig && (l1d_load1_rsp_lq_idx_i == l1d_load0_rsp_lq_idx_i));
 
     rob_idx_t   byp0_rob_idx, byp1_rob_idx;
@@ -2364,14 +2375,22 @@ module fursoy_s1_lsu_queues
         ((agu0_st_need && !agu0_st_direct) ? dec16(agu_sq_idx_i)         : 16'd0) |
         (trt_sq_need_pmp                   ? dec16(trt_delivery_q_idx_i) : 16'd0);
 
-    // Background picker for deferred LQ / pending SQ / VMEM entries when !pmp_cur_hold
+    // Background picker for deferred LQ / pending SQ / VMEM entries (only consumed when !pmp_cur_hold).
+    // When !pmp_cur_hold, any live pmp_cur_q entry is guaranteed done, so masking by pmp_cur_q.q_idx
+    // (pure flop) is boolean-identical to ~lq_pmp_done_set_oh / ~sq_pmp_done_set_oh while removing
+    // the entire u_pmp_chk cone from lsb_onehot16 -> pmp_cur_q.pa!
+    wire [LQ_DEPTH-1:0] pmp_cur_lq_mask  = !pmp_check_en_i ? 16'hFFFF :
+                                           (pmp_cur_live_lq ? dec16(pmp_cur_q.q_idx) : 16'd0);
+    wire [SQ_DEPTH-1:0] pmp_cur_sq_mask  = !pmp_check_en_i ? 16'hFFFF :
+                                           (pmp_cur_live_sq ? dec16(pmp_cur_q.q_idx) : 16'd0);
+
     wire [LQ_DEPTH-1:0] lq_pend_cand_vec = lq_valid_q & lq_pmp_defer_q & ~lq_pmp_done_q &
-                                           ~lq_pmp_done_set_oh & ~lq_kill_oh & ~lq_recover_squash;
+                                           ~pmp_cur_lq_mask & ~lq_kill_oh & ~lq_recover_squash;
     wire [LQ_DEPTH-1:0] lq_pend_pick_oh  = lsb_onehot16(lq_pend_cand_vec);
     wire                lq_pend_has      = |lq_pend_cand_vec;
     wire [3:0]          lq_pend_idx      = oh16_to_idx(lq_pend_pick_oh);
 
-    wire [SQ_DEPTH-1:0] sq_pend_cand_vec = sq_valid_q & sq_pmp_pend_q & ~sq_pmp_done_set_oh & ~sq_dealloc_comb;
+    wire [SQ_DEPTH-1:0] sq_pend_cand_vec = sq_valid_q & sq_pmp_pend_q & ~pmp_cur_sq_mask & ~sq_dealloc_comb;
     wire [SQ_DEPTH-1:0] sq_pend_pick_oh  = lsb_onehot16(sq_pend_cand_vec);
     wire                sq_pend_has      = |sq_pend_cand_vec;
     wire [3:0]          sq_pend_idx      = oh16_to_idx(sq_pend_pick_oh);
@@ -2607,9 +2626,10 @@ module fursoy_s1_lsu_queues
             m2_trt_mask_q       <= '0;
             m2_trt_rob_idx_q    <= '0;
             m2_trt_rob_epoch_q  <= '0;
-            m3_viol_valid_q     <= 1'b0;
-            m3_viol_rob_idx_q   <= '0;
-            m3_viol_rob_epoch_q <= '0;
+            m3_viol_valid_q        <= 1'b0;
+            m3_viol_rob_idx_q      <= '0;
+            m3_viol_rob_epoch_q    <= '0;
+            snoop_replay_ev_q      <= 1'b0;
             amo_state_q         <= AMO_IDLE;
             amo_old_val_q       <= 64'd0;
             amo_rs2_val_q       <= 64'd0;
@@ -2679,7 +2699,7 @@ module fursoy_s1_lsu_queues
             l1d_l1_m2_kill_q <= !flush_valid_i && l1d1_issue_fire && (|(cand1_oh & lq_pmp_deny_set_oh));
 
             vmem_pmp_rsp_valid_q <= 1'b0;
-            if (pmp_cur_live_vmem && pmp_cur_done) begin
+            if (RVV_EN && pmp_cur_live_vmem && pmp_cur_done) begin
                 vmem_pmp_rsp_valid_q <= 1'b1;
                 vmem_pmp_allow_q     <= pmp_chk_allow;
             end
@@ -2765,7 +2785,7 @@ module fursoy_s1_lsu_queues
                     pmp_cur_q.size        <= sq_pend_sz;
                     pmp_cur_q.rob_idx     <= '0;
                     pmp_cur_q.rob_epoch   <= '0;
-                end else if (vmem_pmp_req_valid_i && !vmem_pmp_rsp_valid_q && !(pmp_cur_live_vmem && pmp_cur_done)) begin
+                end else if (RVV_EN && vmem_pmp_req_valid_i && !vmem_pmp_rsp_valid_q && !(pmp_cur_live_vmem && pmp_cur_done)) begin
                     pmp_cur_q.valid       <= 1'b1;
                     pmp_cur_q.is_store    <= vmem_pmp_req_is_store_i;
                     pmp_cur_q.is_amo      <= 1'b0;
@@ -2993,27 +3013,52 @@ module fursoy_s1_lsu_queues
             // identical to per-slot pre-CAM gating (since surviving loads are strictly
             // older than squashed loads in lq_age_col_q) and removes rob_head_i from u_lsu_disambig.
             if (flush_valid_i) begin
-                m2_valid_q      <= 1'b0;
-                m2_trt_valid_q  <= 1'b0;
-                m3_viol_valid_q <= 1'b0;
+                m2_valid_q        <= 1'b0;
+                m2_trt_valid_q    <= 1'b0;
+                m3_viol_valid_q   <= 1'b0;
+                snoop_replay_ev_q <= 1'b0;
             end else begin
-                logic m2_viol_eff;
-                m2_viol_eff = (m2_agu_active || m2_trt_active) && viol_found &&
-                              !(recover_valid_i && (rob_dist(viol_rob_idx, rob_head_i) > recover_dist_head));
-                if (m2_viol_eff || snoop_inflight_viol_found) begin
-                    if (snoop_inflight_viol_found &&
-                        (!m2_viol_eff ||
-                         (rob_dist(snoop_inflight_rob_idx, rob_head_i) < rob_dist(viol_rob_idx, rob_head_i)))) begin
-                        m3_viol_valid_q     <= 1'b1;
-                        m3_viol_rob_idx_q   <= snoop_inflight_rob_idx;
-                        m3_viol_rob_epoch_q <= snoop_inflight_rob_epoch;
-                    end else begin
-                        m3_viol_valid_q     <= 1'b1;
-                        m3_viol_rob_idx_q   <= viol_rob_idx;
-                        m3_viol_rob_epoch_q <= viol_rob_epoch;
-                    end
-                end else begin
-                    m3_viol_valid_q <= 1'b0;
+                logic       m2_viol_eff;
+                logic       snoop_match_eff;
+                logic       snoop_inflight_eff;
+                rob_idx_t   d_m2, d_sinf, d_smatch;
+                logic       best_v;
+                rob_idx_t   best_idx, best_d;
+                rob_epoch_t best_ep;
+
+                d_m2     = rob_dist(viol_rob_idx, rob_head_i);
+                d_sinf   = rob_dist(snoop_inflight_rob_idx, rob_head_i);
+                d_smatch = rob_dist(snoop_viol_rob_idx, rob_head_i);
+
+                m2_viol_eff        = (m2_agu_active || m2_trt_active) && viol_found &&
+                                     !(recover_valid_i && (d_m2 > recover_dist_head));
+                snoop_inflight_eff = SMP_COHERENCE_EN && snoop_inflight_viol_found &&
+                                     !(recover_valid_i && (d_sinf > recover_dist_head));
+                snoop_match_eff    = SMP_COHERENCE_EN && snoop_match_found &&
+                                     !(recover_valid_i && (d_smatch > recover_dist_head));
+                snoop_replay_ev_q  <= snoop_match_eff;
+
+                best_v   = m2_viol_eff;
+                best_idx = viol_rob_idx;
+                best_ep  = viol_rob_epoch;
+                best_d   = d_m2;
+                if (snoop_inflight_eff && (!best_v || (d_sinf < best_d))) begin
+                    best_v   = 1'b1;
+                    best_idx = snoop_inflight_rob_idx;
+                    best_ep  = snoop_inflight_rob_epoch;
+                    best_d   = d_sinf;
+                end
+                if (snoop_match_eff && (!best_v || (d_smatch < best_d))) begin
+                    best_v   = 1'b1;
+                    best_idx = snoop_viol_rob_idx;
+                    best_ep  = snoop_viol_rob_epoch;
+                    best_d   = d_smatch;
+                end
+
+                m3_viol_valid_q <= best_v;
+                if (best_v) begin
+                    m3_viol_rob_idx_q   <= best_idx;
+                    m3_viol_rob_epoch_q <= best_ep;
                 end
 
                 if (agu_store_resolve) begin

@@ -24,7 +24,8 @@
 module fursoy_s1_backend
     import fursoy_s1_pkg::*;
 #(
-    parameter bit SMP_COHERENCE_EN = 1'b0
+    parameter bit SMP_COHERENCE_EN = 1'b0,
+    parameter bit RVV_EN           = 1'b0
 ) (
     input  logic              clk_i,
     input  logic              rst_i,
@@ -1345,7 +1346,8 @@ module fursoy_s1_backend
     wire [MEM_IQ_DEPTH-1:0] memiq_diag_ready;
 
     fursoy_s1_lsu #(
-        .SMP_COHERENCE_EN        (SMP_COHERENCE_EN)
+        .SMP_COHERENCE_EN        (SMP_COHERENCE_EN),
+        .RVV_EN                  (RVV_EN)
     ) u_lsu (
         .clk_i                   (clk_i),
         .rst_i                   (rst_i),

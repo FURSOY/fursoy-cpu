@@ -20,6 +20,18 @@ module fursoy_s1_ks_adder #(
     output logic [WIDTH-1:0] sum_o
 );
 
+`ifdef FPGA_SYNTH
+    // Slice-4 S4-M1a: Native behavioral addition maps directly to UltraScale+
+    // CARRY8 chains on FPGA (~0.8 ns / 64b vs ~9.2 ns / 12 LUT levels).
+    // 45nm ASIC/OpenSTA Kogge-Stone path below remains 100% untouched.
+    generate
+        if (WIDTH == 1) begin : gen_fpga_add1
+            assign sum_o = a_i ^ b_i ^ cin_i;
+        end else begin : gen_fpga_addn
+            assign sum_o = a_i + b_i + {{(WIDTH-1){1'b0}}, cin_i};
+        end
+    endgenerate
+`else
     localparam int unsigned NUM_CARRY = (WIDTH > 1) ? (WIDTH - 1) : 1;
 
     wire [WIDTH-1:0]     p0     = a_i ^ b_i;
@@ -124,6 +136,7 @@ module fursoy_s1_ks_adder #(
             assign sum_o = p0 ^ {stage_g[STAGES], cin_i};
         end
     endgenerate
+`endif // FPGA_SYNTH
 
 endmodule
 

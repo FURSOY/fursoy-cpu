@@ -28,7 +28,8 @@
 module fursoy_s1_lsu
     import fursoy_s1_pkg::*;
 #(
-    parameter bit SMP_COHERENCE_EN = 1'b0
+    parameter bit SMP_COHERENCE_EN = 1'b0,
+    parameter bit RVV_EN           = 1'b0
 ) (
     input  logic              clk_i,
     input  logic              rst_i,
@@ -427,7 +428,9 @@ module fursoy_s1_lsu
     logic        vmem_pmp_allow;
     logic        l1d_load0_m2_kill;
     logic        l1d_load1_m2_kill;
-    wire       vmem_active = (vmem_state_q != VMEM_IDLE);
+    wire       vmem_active = RVV_EN && (vmem_state_q != VMEM_IDLE);
+    wire       vmem_dtlb_chk = RVV_EN && (vmem_state_q == VMEM_DTLB_CHK);
+    wire       vmem_pmp_chk  = RVV_EN && (vmem_state_q == VMEM_PMP_CHK);
     wire [7:0] vmem_base_mask = (vec_mem_req_size_i == MEM_SIZE_BYTE) ? 8'h01 :
                                 (vec_mem_req_size_i == MEM_SIZE_HALF) ? 8'h03 :
                                 (vec_mem_req_size_i == MEM_SIZE_WORD) ? 8'h0F : 8'hFF;
@@ -721,10 +724,10 @@ module fursoy_s1_lsu
         .satp_i                     (satp_i),
         .mstatus_i                  (mstatus_i),
 
-        .p0_req_valid_i             ((vmem_state_q == VMEM_DTLB_CHK) ? 1'b1 : memiq_issue0_valid),
-        .p0_req_va_i                ((vmem_state_q == VMEM_DTLB_CHK) ? vec_mem_req_va_i : agu0_ea),
-        .p0_req_is_store_i          ((vmem_state_q == VMEM_DTLB_CHK) ? vec_mem_req_is_store_i : ((memiq_issue0_uop.uop_class == UOP_STORE) || (memiq_issue0_uop.uop_class == UOP_AMO) || (memiq_issue0_uop.uop_class == UOP_FENCE))),
-        .p0_req_is_amo_i            ((vmem_state_q == VMEM_DTLB_CHK) ? 1'b0 : (memiq_issue0_uop.uop_class == UOP_AMO)),
+        .p0_req_valid_i             (vmem_dtlb_chk ? 1'b1 : memiq_issue0_valid),
+        .p0_req_va_i                (vmem_dtlb_chk ? vec_mem_req_va_i : agu0_ea),
+        .p0_req_is_store_i          (vmem_dtlb_chk ? vec_mem_req_is_store_i : ((memiq_issue0_uop.uop_class == UOP_STORE) || (memiq_issue0_uop.uop_class == UOP_AMO) || (memiq_issue0_uop.uop_class == UOP_FENCE))),
+        .p0_req_is_amo_i            (vmem_dtlb_chk ? 1'b0 : (memiq_issue0_uop.uop_class == UOP_AMO)),
         .p0_rsp_hit_o               (dtlb0_hit),
         .p0_rsp_pa_o                (dtlb0_pa),
         .p0_rsp_page_fault_o        (dtlb0_page_fault),
@@ -961,7 +964,8 @@ module fursoy_s1_lsu
     // 5. Load Queue (LQ) & Store Queue (SQ)
     // =========================================================================
     fursoy_s1_lsu_queues #(
-        .SMP_COHERENCE_EN           (SMP_COHERENCE_EN)
+        .SMP_COHERENCE_EN           (SMP_COHERENCE_EN),
+        .RVV_EN                     (RVV_EN)
     ) u_lsu_queues (
         .clk_i                      (clk_i),
         .rst_i                      (rst_i),
@@ -1228,7 +1232,7 @@ module fursoy_s1_lsu
         .pmp_bus_i                  (pmp_bus_i),
         .l1d_load0_m2_kill_o        (l1d_load0_m2_kill),
         .l1d_load1_m2_kill_o        (l1d_load1_m2_kill),
-        .vmem_pmp_req_valid_i       (vmem_state_q == VMEM_PMP_CHK),
+        .vmem_pmp_req_valid_i       (vmem_pmp_chk),
         .vmem_pmp_req_is_store_i    (vec_mem_req_is_store_i),
         .vmem_pmp_req_size_i        (vec_mem_req_size_i),
         .vmem_pmp_req_pa_i          (vmem_pa_q),
@@ -1261,125 +1265,141 @@ module fursoy_s1_lsu
     // =========================================================================
     // 6. Non-Speculative Single-Element Vector Memory Adapter (ROB Head)
     // =========================================================================
-    wire vmem_misaligned = (vec_mem_req_size_i == MEM_SIZE_HALF   && vec_mem_req_va_i[0]) ||
-                           (vec_mem_req_size_i == MEM_SIZE_WORD   && (vec_mem_req_va_i[1:0] != 2'b00)) ||
-                           (vec_mem_req_size_i == MEM_SIZE_DOUBLE && (vec_mem_req_va_i[2:0] != 3'b000));
+    generate
+        if (RVV_EN) begin : gen_vmem
+            wire vmem_misaligned = (vec_mem_req_size_i == MEM_SIZE_HALF   && vec_mem_req_va_i[0]) ||
+                                   (vec_mem_req_size_i == MEM_SIZE_WORD   && (vec_mem_req_va_i[1:0] != 2'b00)) ||
+                                   (vec_mem_req_size_i == MEM_SIZE_DOUBLE && (vec_mem_req_va_i[2:0] != 3'b000));
 
-    always_ff @(posedge clk_i) begin
-        if (rst_i || flush_valid_i || recover_valid_i) begin
-            vmem_state_q            <= VMEM_IDLE;
-            vmem_trt_alloc_q        <= 1'b0;
-            vmem_pa_q               <= 56'd0;
-            vec_mem_rsp_valid_o     <= 1'b0;
-            vec_mem_rsp_rdata_o     <= 64'd0;
-            vec_mem_rsp_exception_o <= 1'b0;
-            vec_mem_rsp_cause_o     <= 5'd0;
-        end else begin
-            vec_mem_rsp_valid_o     <= 1'b0;
-            vec_mem_rsp_exception_o <= 1'b0;
+            always_ff @(posedge clk_i) begin
+                if (rst_i || flush_valid_i || recover_valid_i) begin
+                    vmem_state_q            <= VMEM_IDLE;
+                    vmem_trt_alloc_q        <= 1'b0;
+                    vmem_pa_q               <= 56'd0;
+                    vec_mem_rsp_valid_o     <= 1'b0;
+                    vec_mem_rsp_rdata_o     <= 64'd0;
+                    vec_mem_rsp_exception_o <= 1'b0;
+                    vec_mem_rsp_cause_o     <= 5'd0;
+                end else begin
+                    vec_mem_rsp_valid_o     <= 1'b0;
+                    vec_mem_rsp_exception_o <= 1'b0;
 
-            case (vmem_state_q)
-                VMEM_IDLE: begin
-                    if (vec_mem_req_valid_i && !vec_mem_rsp_valid_o &&
-                        sq_empty_o && l1d_quiescent && (lq_count_o == 5'd0) &&
-                        !lsu_queues_port2_busy && !lsu_queues_port3_busy) begin
-                        vmem_state_q <= VMEM_DTLB_CHK;
-                    end
-                end
-
-                VMEM_DTLB_CHK: begin
-                    if (vmem_misaligned) begin
-                        vec_mem_rsp_valid_o     <= 1'b1;
-                        vec_mem_rsp_exception_o <= 1'b1;
-                        vec_mem_rsp_cause_o     <= vec_mem_req_is_store_i ? 5'd6 : 5'd4;
-                        vmem_state_q            <= VMEM_IDLE;
-                    end else if (dtlb0_hit) begin
-                        if (dtlb0_page_fault || dtlb0_access_fault || !is_dram_pa(dtlb0_pa)) begin
-                            vec_mem_rsp_valid_o     <= 1'b1;
-                            vec_mem_rsp_exception_o <= 1'b1;
-                            vec_mem_rsp_cause_o     <= dtlb0_page_fault ? (vec_mem_req_is_store_i ? 5'd15 : 5'd13)
-                                                                        : (vec_mem_req_is_store_i ? 5'd7  : 5'd5);
-                            vmem_state_q            <= VMEM_IDLE;
-                        end else begin
-                            vmem_pa_q    <= dtlb0_pa;
-                            vmem_state_q <= VMEM_PMP_CHK;
+                    case (vmem_state_q)
+                        VMEM_IDLE: begin
+                            if (vec_mem_req_valid_i && !vec_mem_rsp_valid_o &&
+                                sq_empty_o && l1d_quiescent && (lq_count_o == 5'd0) &&
+                                !lsu_queues_port2_busy && !lsu_queues_port3_busy) begin
+                                vmem_state_q <= VMEM_DTLB_CHK;
+                            end
                         end
-                    end else begin
-                        vmem_trt_alloc_q <= 1'b1;
-                        vmem_state_q     <= VMEM_WAIT_TRT;
-                    end
-                end
 
-                VMEM_WAIT_TRT: begin
-                    if (vmem_trt_alloc_q) begin
-                        if (trt_alloc_ready) begin
-                            vmem_trt_alloc_q <= 1'b0;
+                        VMEM_DTLB_CHK: begin
+                            if (vmem_misaligned) begin
+                                vec_mem_rsp_valid_o     <= 1'b1;
+                                vec_mem_rsp_exception_o <= 1'b1;
+                                vec_mem_rsp_cause_o     <= vec_mem_req_is_store_i ? 5'd6 : 5'd4;
+                                vmem_state_q            <= VMEM_IDLE;
+                            end else if (dtlb0_hit) begin
+                                if (dtlb0_page_fault || dtlb0_access_fault || !is_dram_pa(dtlb0_pa)) begin
+                                    vec_mem_rsp_valid_o     <= 1'b1;
+                                    vec_mem_rsp_exception_o <= 1'b1;
+                                    vec_mem_rsp_cause_o     <= dtlb0_page_fault ? (vec_mem_req_is_store_i ? 5'd15 : 5'd13)
+                                                                                : (vec_mem_req_is_store_i ? 5'd7  : 5'd5);
+                                    vmem_state_q            <= VMEM_IDLE;
+                                end else begin
+                                    vmem_pa_q    <= dtlb0_pa;
+                                    vmem_state_q <= VMEM_PMP_CHK;
+                                end
+                            end else begin
+                                vmem_trt_alloc_q <= 1'b1;
+                                vmem_state_q     <= VMEM_WAIT_TRT;
+                            end
                         end
-                    end else if (trt_delivery_valid) begin
-                        logic [55:0] resolved_pa;
-                        resolved_pa = {trt_delivery_pa[55:12], vec_mem_req_va_i[11:0]};
-                        if (trt_delivery_page_fault || trt_delivery_access_fault || !is_dram_pa(resolved_pa)) begin
-                            vec_mem_rsp_valid_o     <= 1'b1;
-                            vec_mem_rsp_exception_o <= 1'b1;
-                            vec_mem_rsp_cause_o     <= trt_delivery_page_fault ? (vec_mem_req_is_store_i ? 5'd15 : 5'd13)
-                                                                               : (vec_mem_req_is_store_i ? 5'd7  : 5'd5);
-                            vmem_state_q            <= VMEM_IDLE;
-                        end else begin
-                            vmem_pa_q    <= resolved_pa;
-                            vmem_state_q <= VMEM_PMP_CHK;
+
+                        VMEM_WAIT_TRT: begin
+                            if (vmem_trt_alloc_q) begin
+                                if (trt_alloc_ready) begin
+                                    vmem_trt_alloc_q <= 1'b0;
+                                end
+                            end else if (trt_delivery_valid) begin
+                                logic [55:0] resolved_pa;
+                                resolved_pa = {trt_delivery_pa[55:12], vec_mem_req_va_i[11:0]};
+                                if (trt_delivery_page_fault || trt_delivery_access_fault || !is_dram_pa(resolved_pa)) begin
+                                    vec_mem_rsp_valid_o     <= 1'b1;
+                                    vec_mem_rsp_exception_o <= 1'b1;
+                                    vec_mem_rsp_cause_o     <= trt_delivery_page_fault ? (vec_mem_req_is_store_i ? 5'd15 : 5'd13)
+                                                                                       : (vec_mem_req_is_store_i ? 5'd7  : 5'd5);
+                                    vmem_state_q            <= VMEM_IDLE;
+                                end else begin
+                                    vmem_pa_q    <= resolved_pa;
+                                    vmem_state_q <= VMEM_PMP_CHK;
+                                end
+                            end
                         end
-                    end
-                end
 
-                VMEM_PMP_CHK: begin
-                    if (vmem_pmp_rsp_valid) begin
-                        if (!vmem_pmp_allow) begin
-                            vec_mem_rsp_valid_o     <= 1'b1;
-                            vec_mem_rsp_exception_o <= 1'b1;
-                            vec_mem_rsp_cause_o     <= vec_mem_req_is_store_i ? 5'd7 : 5'd5;
-                            vmem_state_q            <= VMEM_IDLE;
-                        end else begin
-                            vmem_state_q <= vec_mem_req_is_store_i ? VMEM_L1D_ST_WAIT : VMEM_L1D_LD_REQ;
+                        VMEM_PMP_CHK: begin
+                            if (vmem_pmp_rsp_valid) begin
+                                if (!vmem_pmp_allow) begin
+                                    vec_mem_rsp_valid_o     <= 1'b1;
+                                    vec_mem_rsp_exception_o <= 1'b1;
+                                    vec_mem_rsp_cause_o     <= vec_mem_req_is_store_i ? 5'd7 : 5'd5;
+                                    vmem_state_q            <= VMEM_IDLE;
+                                end else begin
+                                    vmem_state_q <= vec_mem_req_is_store_i ? VMEM_L1D_ST_WAIT : VMEM_L1D_LD_REQ;
+                                end
+                            end
                         end
-                    end
-                end
 
-                VMEM_L1D_LD_REQ: begin
-                    if (l1d_load0_req_ready) begin
-                        vmem_state_q <= VMEM_L1D_LD_WAIT;
-                    end
-                end
-
-                VMEM_L1D_LD_WAIT: begin
-                    if (l1d_load0_rsp_valid) begin
-                        if (l1d_load0_rsp_retry || l1d_load0_rsp_snoop_killed) begin
-                            vmem_state_q <= VMEM_L1D_LD_REQ;
-                        end else if (l1d_load0_rsp_hit) begin
-                            vec_mem_rsp_valid_o <= 1'b1;
-                            vec_mem_rsp_rdata_o <= l1d_load0_rsp_data;
-                            vmem_state_q        <= VMEM_IDLE;
+                        VMEM_L1D_LD_REQ: begin
+                            if (l1d_load0_req_ready) begin
+                                vmem_state_q <= VMEM_L1D_LD_WAIT;
+                            end
                         end
-                    end else if (refill_comp_valid &&
-                        (refill_comp_rob_idx == vec_mem_req_rob_idx_i) &&
-                        (refill_comp_rob_epoch == vec_mem_req_rob_epoch_i)) begin
-                        vec_mem_rsp_valid_o <= 1'b1;
-                        vec_mem_rsp_rdata_o <= refill_comp_data;
-                        vmem_state_q        <= VMEM_IDLE;
-                    end
-                end
 
-                VMEM_L1D_ST_WAIT: begin
-                    if (l1d_store_drain_done) begin
-                        vec_mem_rsp_valid_o <= 1'b1;
-                        vec_mem_rsp_rdata_o <= 64'd0;
-                        vmem_state_q        <= VMEM_IDLE;
-                    end
-                end
+                        VMEM_L1D_LD_WAIT: begin
+                            if (l1d_load0_rsp_valid) begin
+                                if (l1d_load0_rsp_retry || l1d_load0_rsp_snoop_killed) begin
+                                    vmem_state_q <= VMEM_L1D_LD_REQ;
+                                end else if (l1d_load0_rsp_hit) begin
+                                    vec_mem_rsp_valid_o <= 1'b1;
+                                    vec_mem_rsp_rdata_o <= l1d_load0_rsp_data;
+                                    vmem_state_q        <= VMEM_IDLE;
+                                end
+                            end else if (refill_comp_valid &&
+                                (refill_comp_rob_idx == vec_mem_req_rob_idx_i) &&
+                                (refill_comp_rob_epoch == vec_mem_req_rob_epoch_i)) begin
+                                vec_mem_rsp_valid_o <= 1'b1;
+                                vec_mem_rsp_rdata_o <= refill_comp_data;
+                                vmem_state_q        <= VMEM_IDLE;
+                            end
+                        end
 
-                default: vmem_state_q <= VMEM_IDLE;
-            endcase
+                        VMEM_L1D_ST_WAIT: begin
+                            if (l1d_store_drain_done) begin
+                                vec_mem_rsp_valid_o <= 1'b1;
+                                vec_mem_rsp_rdata_o <= 64'd0;
+                                vmem_state_q        <= VMEM_IDLE;
+                            end
+                        end
+
+                        default: vmem_state_q <= VMEM_IDLE;
+                    endcase
+                end
+            end
+        end else begin : gen_no_vmem
+            assign vmem_state_q            = VMEM_IDLE;
+            assign vmem_trt_alloc_q        = 1'b0;
+            assign vmem_pa_q               = 56'd0;
+            assign vec_mem_rsp_valid_o     = 1'b0;
+            assign vec_mem_rsp_rdata_o     = 64'd0;
+            assign vec_mem_rsp_exception_o = 1'b0;
+            assign vec_mem_rsp_cause_o     = 5'd0;
+
+            /* verilator lint_off UNUSEDSIGNAL */
+            wire _unused_no_vmem = &{1'b0, vec_mem_req_valid_i, vmem_pmp_rsp_valid, vmem_pmp_allow};
+            /* verilator lint_on UNUSEDSIGNAL */
         end
-    end
+    endgenerate
 
 endmodule
 

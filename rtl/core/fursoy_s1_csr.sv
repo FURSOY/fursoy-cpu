@@ -36,7 +36,8 @@ module fursoy_s1_csr
     import fursoy_s1_pkg::*;
 #(
     parameter logic [63:0] RESET_MTVEC = 64'h0000_0000_8000_0000,
-    parameter logic [63:0] RESET_STVEC = 64'h0000_0000_8000_0000
+    parameter logic [63:0] RESET_STVEC = 64'h0000_0000_8000_0000,
+    parameter bit          RVV_EN      = 1'b0
 ) (
     input  logic              clk_i,
     input  logic              rst_i,
@@ -245,9 +246,9 @@ module fursoy_s1_csr
     // combinational cone reads mstatus_q directly)
     wire [1:0]  eff_priv    = (priv_mode_i != 2'b11) ? priv_mode_i : priv_mode_q;
     wire [1:0]  eff_fs      = mstatus_q[14:13];
-    wire [1:0]  eff_vs      = mstatus_q[10:9];
-    wire        eff_sd      = (eff_fs == 2'b11) || (eff_vs == 2'b11);
-    wire [63:0] eff_mstatus = {eff_sd, mstatus_q[62:0]};
+    wire [1:0]  eff_vs      = RVV_EN ? mstatus_q[10:9] : 2'b00;
+    wire        eff_sd      = (eff_fs == 2'b11) || (RVV_EN && (eff_vs == 2'b11));
+    wire [63:0] eff_mstatus = {eff_sd, mstatus_q[62:11], eff_vs, mstatus_q[8:0]};
 
     // Connect architectural outputs
     assign priv_mode_o    = eff_priv;
@@ -259,12 +260,12 @@ module fursoy_s1_csr
     assign mstatus_vs_o = eff_vs;
     assign frm_o        = frm_q;
     assign fflags_o     = fflags_q;
-    assign vtype_o      = vtype_q;
-    assign vl_o         = vl_q;
-    assign vstart_o     = vstart_q;
-    assign vcsr_o       = {61'd0, vxrm_q, vxsat_q};
-    assign vxrm_o       = vxrm_q;
-    assign vxsat_o      = vxsat_q;
+    assign vtype_o      = RVV_EN ? vtype_q : 64'h8000_0000_0000_0000;
+    assign vl_o         = RVV_EN ? vl_q : 64'd0;
+    assign vstart_o     = RVV_EN ? vstart_q : 64'd0;
+    assign vcsr_o       = RVV_EN ? {61'd0, vxrm_q, vxsat_q} : 64'd0;
+    assign vxrm_o       = RVV_EN ? vxrm_q : 2'd0;
+    assign vxsat_o      = RVV_EN ? vxsat_q : 1'b0;
 
     assign csr_mepc_o   = mepc_q;
     assign csr_mcause_o = mcause_q;
@@ -424,22 +425,46 @@ module fursoy_s1_csr
             12'h002: old_csr_val = {61'd0, frm_q};
             12'h003: old_csr_val = {56'd0, frm_q, fflags_q};
 
-            // Milestone 8 Phase D Vector CSRs
-            12'h008: old_csr_val = vstart_q;
-            12'h009: old_csr_val = {63'd0, vxsat_q};
-            12'h00a: old_csr_val = {62'd0, vxrm_q};
-            12'h00f: old_csr_val = {61'd0, vxrm_q, vxsat_q};
+            // Milestone 8 Phase D Vector CSRs (gated off -> mcause=2 when RVV_EN=0)
+            12'h008: begin
+                if (RVV_EN) old_csr_val = vstart_q;
+                else        csr_implemented = 1'b0;
+            end
+            12'h009: begin
+                if (RVV_EN) old_csr_val = {63'd0, vxsat_q};
+                else        csr_implemented = 1'b0;
+            end
+            12'h00a: begin
+                if (RVV_EN) old_csr_val = {62'd0, vxrm_q};
+                else        csr_implemented = 1'b0;
+            end
+            12'h00f: begin
+                if (RVV_EN) old_csr_val = {61'd0, vxrm_q, vxsat_q};
+                else        csr_implemented = 1'b0;
+            end
             12'hc20: begin
-                old_csr_val   = vl_q;
-                csr_read_only = 1'b1;
+                if (RVV_EN) begin
+                    old_csr_val   = vl_q;
+                    csr_read_only = 1'b1;
+                end else begin
+                    csr_implemented = 1'b0;
+                end
             end
             12'hc21: begin
-                old_csr_val   = vtype_q;
-                csr_read_only = 1'b1;
+                if (RVV_EN) begin
+                    old_csr_val   = vtype_q;
+                    csr_read_only = 1'b1;
+                end else begin
+                    csr_implemented = 1'b0;
+                end
             end
             12'hc22: begin
-                old_csr_val   = 64'd32; // VLENB = VLEN/8 = 32
-                csr_read_only = 1'b1;
+                if (RVV_EN) begin
+                    old_csr_val   = 64'd32; // VLENB = VLEN/8 = 32
+                    csr_read_only = 1'b1;
+                end else begin
+                    csr_implemented = 1'b0;
+                end
             end
 
             // M-mode CSRs
@@ -558,7 +583,7 @@ module fursoy_s1_csr
                                (p0_sys_csr_addr_i == 12'h00a) || (p0_sys_csr_addr_i == 12'h00f) ||
                                ((p0_sys_csr_addr_i[11:2] == 10'h308) && (p0_sys_csr_addr_i[1:0] != 2'b11));
     wire       csr_fs_bad    = csr_fp_addr && (eff_fs == 2'b00);
-    wire       csr_vs_bad    = csr_vec_addr && (eff_vs == 2'b00);
+    wire       csr_vs_bad    = csr_vec_addr && (!RVV_EN || (eff_vs == 2'b00));
 
     wire       csr_access_illegal = csr_priv_bad || !csr_implemented || (csr_read_only && csr_write_intent) ||
                                     csr_tvm_bad || csr_sstc_bad || csr_cnt_bad || csr_fs_bad || csr_vs_bad;
@@ -581,7 +606,7 @@ module fursoy_s1_csr
                 end
 
                 VEC_VSETVLI, VEC_VSETVL, VEC_VSETIVLI: begin
-                    sys_illegal = (eff_vs == 2'b00);
+                    sys_illegal = !RVV_EN || (eff_vs == 2'b00);
                 end
 
                 default: sys_illegal = 1'b1;
@@ -742,21 +767,27 @@ module fursoy_s1_csr
     /* verilator lint_on UNUSEDSIGNAL */
 
     always_comb begin
-        eval_vset_cfg(
-            vec_cfg_vtype_i,
-            vec_cfg_avl_i,
-            vec_cfg_rs1_is_zero_i,
-            vec_cfg_rd_is_zero_i,
-            vec_cfg_new_vtype_o,
-            vec_cfg_new_vl_o,
-            vec_cfg_illegal_o
-        );
+        if (RVV_EN) begin
+            eval_vset_cfg(
+                vec_cfg_vtype_i,
+                vec_cfg_avl_i,
+                vec_cfg_rs1_is_zero_i,
+                vec_cfg_rd_is_zero_i,
+                vec_cfg_new_vtype_o,
+                vec_cfg_new_vl_o,
+                vec_cfg_illegal_o
+            );
+        end else begin
+            vec_cfg_new_vtype_o = 64'h8000_0000_0000_0000;
+            vec_cfg_new_vl_o    = 64'd0;
+            vec_cfg_illegal_o   = 1'b1;
+        end
     end
 
     // Fetched vsetvli/vsetvl/vsetivli configuration calculation (Port 0 system path)
-    wire        p0_is_vset = (p0_sys_subop_i == VEC_VSETVLI) ||
-                             (p0_sys_subop_i == VEC_VSETVL)  ||
-                             (p0_sys_subop_i == VEC_VSETIVLI);
+    wire        p0_is_vset = RVV_EN && ((p0_sys_subop_i == VEC_VSETVLI) ||
+                                        (p0_sys_subop_i == VEC_VSETVL)  ||
+                                        (p0_sys_subop_i == VEC_VSETIVLI));
     logic [63:0] p0_vcfg_new_vtype;
     logic [63:0] p0_vcfg_new_vl;
     /* verilator lint_off UNUSEDSIGNAL */
@@ -769,20 +800,26 @@ module fursoy_s1_csr
         logic        p0_vcfg_rs1_zero;
         logic        p0_vcfg_rd_zero;
 
-        p0_vcfg_vtype_in = (p0_sys_subop_i == VEC_VSETVL) ? p0_sys_rs2_val_i : {53'd0, p0_sys_csr_addr_i[10:0]};
-        p0_vcfg_avl_in   = (p0_sys_subop_i == VEC_VSETIVLI) ? {59'd0, p0_sys_rs1_field_i} : p0_sys_rs1_val_i;
-        p0_vcfg_rs1_zero = (p0_sys_subop_i != VEC_VSETIVLI) && (p0_sys_rs1_field_i == 5'd0);
-        p0_vcfg_rd_zero  = p0_sys_csr_addr_i[11];
+        if (RVV_EN) begin
+            p0_vcfg_vtype_in = (p0_sys_subop_i == VEC_VSETVL) ? p0_sys_rs2_val_i : {53'd0, p0_sys_csr_addr_i[10:0]};
+            p0_vcfg_avl_in   = (p0_sys_subop_i == VEC_VSETIVLI) ? {59'd0, p0_sys_rs1_field_i} : p0_sys_rs1_val_i;
+            p0_vcfg_rs1_zero = (p0_sys_subop_i != VEC_VSETIVLI) && (p0_sys_rs1_field_i == 5'd0);
+            p0_vcfg_rd_zero  = p0_sys_csr_addr_i[11];
 
-        eval_vset_cfg(
-            p0_vcfg_vtype_in,
-            p0_vcfg_avl_in,
-            p0_vcfg_rs1_zero,
-            p0_vcfg_rd_zero,
-            p0_vcfg_new_vtype,
-            p0_vcfg_new_vl,
-            p0_vcfg_vill
-        );
+            eval_vset_cfg(
+                p0_vcfg_vtype_in,
+                p0_vcfg_avl_in,
+                p0_vcfg_rs1_zero,
+                p0_vcfg_rd_zero,
+                p0_vcfg_new_vtype,
+                p0_vcfg_new_vl,
+                p0_vcfg_vill
+            );
+        end else begin
+            p0_vcfg_new_vtype = 64'h8000_0000_0000_0000;
+            p0_vcfg_new_vl    = 64'd0;
+            p0_vcfg_vill      = 1'b1;
+        end
     end
 
     assign p0_sys_rdata_o = p0_is_vset ? p0_vcfg_new_vl : old_csr_val;
@@ -794,7 +831,9 @@ module fursoy_s1_csr
         if (rst_i) begin
             priv_mode_q      <= priv_mode_i;
             mstatus_i_prev_q <= mstatus_i;
-            mstatus_q        <= (mstatus_i != 64'd0) ? mstatus_i[62:0] : 63'h0000_000a_0000_1800;
+            mstatus_q        <= (mstatus_i != 64'd0)
+                              ? (RVV_EN ? mstatus_i[62:0] : (mstatus_i[62:0] & ~63'h0000_0000_0000_0600))
+                              : 63'h0000_000a_0000_1800;
             medeleg_q    <= '0;
             mideleg_q    <= '0;
             mie_q        <= '0;
@@ -852,7 +891,7 @@ module fursoy_s1_csr
             // combinational override mux on the CSR critical cone.
             mstatus_i_prev_q <= mstatus_i;
             if ((mstatus_i != 64'd0) && (mstatus_i != mstatus_i_prev_q)) begin
-                mstatus_q <= mstatus_i[62:0];
+                mstatus_q <= RVV_EN ? mstatus_i[62:0] : (mstatus_i[62:0] & ~63'h0000_0000_0000_0600);
             end
 
             // Default pulses
@@ -924,31 +963,31 @@ module fursoy_s1_csr
                 end
             end
 
-            // Milestone 8 Phase D: In-order Vector instruction retirement
-            // Transitions mstatus.VS to Dirty (2'b11) when writing VRF and clears vstart on completion
-            if ((retire_valid_i[0] && retire_vec_dest_valid_i[0] && !retire_exception_i) ||
-                (retire_valid_i[1] && retire_vec_dest_valid_i[1] && !retire_exception_i)) begin
-                mstatus_q[10:9] <= 2'b11; // VS Dirty
-            end
-            if ((retire_valid_i[0] && retire_is_vec_i[0] && !retire_exception_i) ||
-                (retire_valid_i[1] && retire_is_vec_i[1] && !retire_exception_i)) begin
-                vstart_q <= 64'd0;
-            end
-
-            // Milestone 8 Phase D: Vector Configuration Update (vsetvli, vsetvl, vsetivli)
-            if (vec_cfg_valid_i) begin
-                if (eff_vs != 2'b00) begin
-                    vtype_q         <= vec_cfg_new_vtype_o;
-                    vl_q            <= vec_cfg_new_vl_o;
+            // Milestone 8 Phase D: In-order Vector instruction retirement (gated off when RVV_EN=0)
+            if (RVV_EN) begin
+                if ((retire_valid_i[0] && retire_vec_dest_valid_i[0] && !retire_exception_i) ||
+                    (retire_valid_i[1] && retire_vec_dest_valid_i[1] && !retire_exception_i)) begin
                     mstatus_q[10:9] <= 2'b11; // VS Dirty
                 end
-            end
+                if ((retire_valid_i[0] && retire_is_vec_i[0] && !retire_exception_i) ||
+                    (retire_valid_i[1] && retire_is_vec_i[1] && !retire_exception_i)) begin
+                    vstart_q <= 64'd0;
+                end
 
-            // Milestone 8 Phase D: Fault-Only-First Load Handling
-            // Non-zero element fault suppresses trap and truncates vl (PROP_M8_35)
-            if (fof_fault_valid_i) begin
-                if (fof_fault_elem_i > 64'd0 && fof_fault_elem_i < vl_q) begin
-                    vl_q <= fof_fault_elem_i;
+                // Milestone 8 Phase D: Vector Configuration Update (vsetvli, vsetvl, vsetivli)
+                if (vec_cfg_valid_i) begin
+                    if (eff_vs != 2'b00) begin
+                        vtype_q         <= vec_cfg_new_vtype_o;
+                        vl_q            <= vec_cfg_new_vl_o;
+                        mstatus_q[10:9] <= 2'b11; // VS Dirty
+                    end
+                end
+
+                // Milestone 8 Phase D: Fault-Only-First Load Handling
+                if (fof_fault_valid_i) begin
+                    if (fof_fault_elem_i > 64'd0 && fof_fault_elem_i < vl_q) begin
+                        vl_q <= fof_fault_elem_i;
+                    end
                 end
             end
 
@@ -1157,34 +1196,34 @@ module fursoy_s1_csr
                                     sys_flush_valid_o     <= 1'b1;
                                 end
 
-                                // Milestone 8 Phase D Vector CSRs
-                                12'h008: begin // vstart
+                                // Milestone 8 Phase D Vector CSRs (no-op when RVV_EN=0; already trapped)
+                                12'h008: if (RVV_EN) begin // vstart
                                     vstart_q        <= {56'd0, pending_sys_q.write_val[7:0]};
                                     mstatus_q[10:9] <= 2'b11; // VS Dirty
                                     sys_redirect_valid_o  <= 1'b1;
                                     sys_redirect_target_o <= pending_sys_q.pc_p4;
                                     sys_flush_valid_o     <= 1'b1;
                                 end
-                                12'h009: begin // vxsat
+                                12'h009: if (RVV_EN) begin // vxsat
                                     vxsat_q <= pending_sys_q.write_val[0];
                                     mstatus_q[10:9] <= 2'b11; // VS Dirty
                                 end
-                                12'h00A: begin // vxrm
+                                12'h00A: if (RVV_EN) begin // vxrm
                                     vxrm_q <= pending_sys_q.write_val[1:0];
                                     mstatus_q[10:9] <= 2'b11; // VS Dirty
                                 end
-                                12'h00F: begin // vcsr
+                                12'h00F: if (RVV_EN) begin // vcsr
                                     vxsat_q <= pending_sys_q.write_val[0];
                                     vxrm_q  <= pending_sys_q.write_val[2:1];
                                     mstatus_q[10:9] <= 2'b11; // VS Dirty
                                 end
 
-                                12'h300: begin // mstatus
+                                12'h300: begin // mstatus (VS[10:9] hardwired WARL RO-0 when RVV_EN=0)
                                     mstatus_q <= 63'h0000_000a_0000_0000 |
                                                  (pending_sys_q.write_val[62:0] &
                                                   (pending_sys_q.write_val[12:11] == 2'b10
-                                                      ? 63'h0000_0000_007e_67aa
-                                                      : 63'h0000_0000_007e_7faa));
+                                                      ? (RVV_EN ? 63'h0000_0000_007e_67aa : 63'h0000_0000_007e_61aa)
+                                                      : (RVV_EN ? 63'h0000_0000_007e_7faa : 63'h0000_0000_007e_79aa)));
                                     sys_redirect_valid_o  <= 1'b1;
                                     sys_redirect_target_o <= pending_sys_q.pc_p4;
                                     sys_flush_valid_o     <= 1'b1;
@@ -1218,7 +1257,7 @@ module fursoy_s1_csr
                                     mstatus_q[1]     <= pending_sys_q.write_val[1];     // SIE
                                     mstatus_q[5]     <= pending_sys_q.write_val[5];     // SPIE
                                     mstatus_q[8]     <= pending_sys_q.write_val[8];     // SPP
-                                    mstatus_q[10:9]  <= pending_sys_q.write_val[10:9];  // VS
+                                    mstatus_q[10:9]  <= RVV_EN ? pending_sys_q.write_val[10:9] : 2'b00; // VS RO-0 when RVV_EN=0
                                     mstatus_q[14:13] <= pending_sys_q.write_val[14:13]; // FS
                                     mstatus_q[18]    <= pending_sys_q.write_val[18];    // SUM
                                     mstatus_q[19]    <= pending_sys_q.write_val[19];    // MXR
@@ -1287,7 +1326,7 @@ module fursoy_s1_csr
                         end
                     end
 
-                    VEC_VSETVLI, VEC_VSETVL, VEC_VSETIVLI: begin
+                    VEC_VSETVLI, VEC_VSETVL, VEC_VSETIVLI: if (RVV_EN) begin
                         vtype_q         <= pending_sys_q.write_val;
                         vl_q            <= pending_sys_q.rs2_val;
                         vstart_q        <= 64'd0;
@@ -1305,7 +1344,7 @@ module fursoy_s1_csr
             if (test_csr_we_i) begin
                 unique case (test_csr_addr_i)
                     12'h000: priv_mode_q <= test_csr_wdata_i[1:0];
-                    12'h300: mstatus_q   <= test_csr_wdata_i[62:0];
+                    12'h300: mstatus_q   <= RVV_EN ? test_csr_wdata_i[62:0] : (test_csr_wdata_i[62:0] & ~63'h0000_0000_0000_0600);
                     12'h302: medeleg_q   <= test_csr_wdata_i & 64'hb3ff;
                     12'h303: mideleg_q   <= test_csr_wdata_i & 64'h222;
                     12'h304: mie_q       <= test_csr_wdata_i & 64'haaa;

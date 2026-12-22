@@ -26,7 +26,7 @@ REPORT = ROOT / "results/s1-sail-cosim.json"
 
 SAIL_BIN = ROOT / "tools/sail/bin/bin/sail_riscv_sim"
 SAIL_CFG = ROOT / "tools/sail/fursoy_s1_sail_config.json"
-PMP_SAIL_CFG = ROOT / "tools/sail/fursoy_s3b_m2_sail_config.json"
+PMP_SAIL_CFG = ROOT / "tools/sail/fursoy_s4_sail_config.json"
 TB_CPP = ROOT / "verification/s1_sail_cosim_tb.cpp"
 
 LINKER_SCRIPT = r"""
@@ -974,6 +974,96 @@ v_data_idx:
 v_data_out:
     .zero 128
 """,
+    "09_rvv_en0_guard_b": COMMON_HTIF_MACROS + r"""
+.section .text.init
+.globl _start
+_start:
+    la   t0, rvv0_trap_handler
+    csrw mtvec, t0
+
+    # 1. Verify misa.V (bit 21) is 0
+    csrr s0, misa
+    li   t0, (1 << 21)
+    and  t1, s0, t0
+    bnez t1, rvv0_fail
+
+    # 2. Verify mstatus.VS[10:9] is WARL RO-0 and does not set mstatus.SD (bit 63)
+    li   t0, (3 << 9)          # VS = 2'b11 (Dirty attempt; csrw also normalizes reset MPP)
+    csrw mstatus, t0
+    csrr s1, mstatus
+    and  t1, s1, t0
+    bnez t1, rvv0_fail
+    bltz s1, rvv0_fail         # SD (bit 63) must remain 0 (FS=00, VS=00)
+
+    li   t0, (1 << 9)          # VS = 2'b01 via sstatus
+    csrs sstatus, t0
+    csrr s2, sstatus
+    li   t0, (3 << 9)
+    and  t1, s2, t0
+    bnez t1, rvv0_fail
+
+    # Counter of expected illegal-instruction traps in s11
+    li   s11, 0
+    la   s10, rvv0_scratch
+
+    # 3. OP-V instructions must all trap mcause=2 (with exact mtval)
+    vsetivli t0, 4, e32, m1, ta, ma     # trap 1
+    li   a0, 4
+    vsetvli  t0, a0, e32, m1, ta, ma    # trap 2
+    li   a1, 0x10
+    vsetvl   t0, a0, a1                 # trap 3
+    vadd.vv  v1, v2, v3                 # trap 4
+    vadd.vi  v1, v2, 5                  # trap 5
+
+    # 4. Vector load/store opcodes must all trap mcause=2
+    vle8.v   v1, (s10)                  # trap 6
+    vle32.v  v1, (s10)                  # trap 7
+    vle64.v  v1, (s10)                  # trap 8
+    vse8.v   v1, (s10)                  # trap 9
+    vse32.v  v1, (s10)                  # trap 10
+    vse64.v  v1, (s10)                  # trap 11
+
+    # 5. All vector CSRs 0x008..0x00F and 0xC20..0xC22 must trap mcause=2
+    csrr t0, 0x008                      # vstart   (trap 12)
+    csrw 0x008, zero                    # vstart w (trap 13)
+    csrr t0, 0x009                      # vxsat    (trap 14)
+    csrr t0, 0x00a                      # vxrm     (trap 15)
+    csrr t0, 0x00b                      # reserved (trap 16)
+    csrr t0, 0x00c                      # reserved (trap 17)
+    csrr t0, 0x00d                      # reserved (trap 18)
+    csrr t0, 0x00e                      # reserved (trap 19)
+    csrr t0, 0x00f                      # vcsr     (trap 20)
+    csrw 0x00f, zero                    # vcsr w   (trap 21)
+    csrr t0, 0xc20                      # vl       (trap 22)
+    csrr t0, 0xc21                      # vtype    (trap 23)
+    csrr t0, 0xc22                      # vlenb    (trap 24)
+
+    li   t0, 24
+    bne  s11, t0, rvv0_fail
+    HTIF_EXIT 0
+
+rvv0_fail:
+    HTIF_EXIT 1
+
+.align 4
+rvv0_trap_handler:
+    csrr t0, mcause
+    li   t1, 2
+    bne  t0, t1, rvv0_fail
+    csrr t2, mepc
+    lwu  t3, 0(t2)
+    csrr t4, mtval
+    bne  t3, t4, rvv0_fail
+    addi s11, s11, 1
+    addi t2, t2, 4
+    csrw mepc, t2
+    mret
+
+.section .data
+.align 6
+rvv0_scratch:
+    .zero 64
+""",
 }
 
 SAIL_STEP_RE = re.compile(r"^\[(\d+)\]\s+\[(?:H?)([MSU])\]:\s+0x([0-9A-Fa-f]+)\s+\(0x([0-9A-Fa-f]+)\)\s+(.*)$")
@@ -1105,9 +1195,9 @@ def parse_sail_trace(log_text: str) -> list[dict]:
     return steps
 
 
-def build_verilator_tb() -> Path:
+def build_verilator_tb(rvv_en: bool = False) -> Path:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    obj_dir = BUILD_DIR / "obj_dir"
+    obj_dir = BUILD_DIR / ("obj_dir_rvv1" if rvv_en else "obj_dir")
     exe = obj_dir / "Vfursoy_s1_core"
     cmd = [
         "verilator",
@@ -1128,15 +1218,17 @@ def build_verilator_tb() -> Path:
         "-Irtl/core",
         "--top-module",
         "fursoy_s1_core",
+        f"-GRVV_EN={'1' if rvv_en else '0'}",
         "--Mdir",
         str(obj_dir),
         *map(str, CORE_RTL),
         str(TB_CPP),
     ]
-    print("[SAIL-COSIM] Compiling Vfursoy_s1_core differential harness with Verilator (-O3 -j4)...")
+    tag = "RVV_EN=1" if rvv_en else "RVV_EN=0"
+    print(f"[SAIL-COSIM] Compiling Vfursoy_s1_core ({tag}) differential harness with Verilator (-O3 -j4)...")
     res = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     if res.returncode != 0:
-        raise RuntimeError(f"Verilator build failed:\n{res.stdout}\n{res.stderr}")
+        raise RuntimeError(f"Verilator build ({tag}) failed:\n{res.stdout}\n{res.stderr}")
     return exe
 
 
@@ -1361,12 +1453,15 @@ def main() -> int:
     ld_path = BUILD_DIR / "link.ld"
     ld_path.write_text(LINKER_SCRIPT, encoding="utf-8")
 
-    tb_exe = build_verilator_tb()
+    tb_exe_rvv0 = build_verilator_tb(rvv_en=False)
+    tb_exe_rvv1 = build_verilator_tb(rvv_en=True)
     results = []
     all_passed = True
 
     for name, src in WORKLOADS.items():
-        print(f"\n[SAIL-COSIM] Running differential suite '{name}'...")
+        is_rvv_en1 = name in ("03_rvv_vector", "08_rvv_lmul_vstart_traps")
+        tb_exe = tb_exe_rvv1 if is_rvv_en1 else tb_exe_rvv0
+        print(f"\n[SAIL-COSIM] Running differential suite '{name}' ({'RVV_EN=1' if is_rvv_en1 else 'RVV_EN=0'})...")
         asm_path = BUILD_DIR / f"{name}.S"
         elf_path = BUILD_DIR / f"{name}.elf"
         asm_path.write_text(src, encoding="utf-8")
@@ -1395,7 +1490,7 @@ def main() -> int:
         segs = parse_elf_segments(elf_path, BUILD_DIR, name)
 
         # 1. Run Sail Golden Reference
-        sail_cfg = SAIL_CFG if "rvv" in name else PMP_SAIL_CFG
+        sail_cfg = SAIL_CFG if is_rvv_en1 else PMP_SAIL_CFG
         sail_log_path = BUILD_DIR / f"{name}.sail.log"
         sail_cmd = [
             str(SAIL_BIN),

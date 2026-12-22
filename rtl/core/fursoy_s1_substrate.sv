@@ -975,7 +975,7 @@ module fursoy_s1_substrate
                     if (f < fl_count) begin
                         logic [6:0] fl_peek_idx;
                         fl_peek_idx = u_freelist.head_q + f[6:0];
-                        if (u_freelist.mem_q[fl_peek_idx] == comm_p) begin
+                        if (u_freelist.fl_peek(fl_peek_idx) == comm_p) begin
                             $fatal(1, "[SUBSTRATE ASSERTION FAILED] Committed ARAT register p%0d (x%0d) found in Free List!",
                                    comm_p, r);
                         end
@@ -992,7 +992,7 @@ module fursoy_s1_substrate
                         if (f < fl_count) begin
                             logic [6:0] fl_peek_idx;
                             fl_peek_idx = u_freelist.head_q + f[6:0];
-                            if (u_freelist.mem_q[fl_peek_idx] == rob_pnew) begin
+                            if (u_freelist.fl_peek(fl_peek_idx) == rob_pnew) begin
                                 $fatal(1, "[SUBSTRATE ASSERTION FAILED] Live ROB entry %0d Pnew p%0d found in Free List!",
                                        i, rob_pnew);
                             end
@@ -1025,7 +1025,7 @@ module fursoy_s1_substrate
                             if (f < fl_count) begin
                                 logic [6:0] fl_peek_idx;
                                 fl_peek_idx = u_freelist.head_q + f[6:0];
-                                if (u_freelist.mem_q[fl_peek_idx] == chk_p) begin
+                                if (u_freelist.fl_peek(fl_peek_idx) == chk_p) begin
                                     $fatal(1, "[SUBSTRATE ASSERTION FAILED] Live Checkpoint %0d map x%0d -> p%0d found in Free List!",
                                            k, r, chk_p);
                                 end
@@ -1043,7 +1043,7 @@ module fursoy_s1_substrate
                     if (f < fl_count) begin
                         logic [6:0] fl_peek_idx;
                         fl_peek_idx = u_freelist.head_q + f[6:0];
-                        if (u_freelist.mem_q[fl_peek_idx] == srat_p) begin
+                        if (u_freelist.fl_peek(fl_peek_idx) == srat_p) begin
                             $fatal(1, "[SUBSTRATE ASSERTION FAILED] Active SRAT map x%0d -> p%0d found in Free List!",
                                    r, srat_p);
                         end

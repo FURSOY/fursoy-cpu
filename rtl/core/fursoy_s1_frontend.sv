@@ -31,7 +31,8 @@ module fursoy_s1_frontend
     import fursoy_s1_pkg::*;
 #(
     parameter logic [63:0] RESET_PC = 64'h0000_0000_8000_0000,
-    parameter bit SMP_COHERENCE_EN = 1'b0
+    parameter bit SMP_COHERENCE_EN = 1'b0,
+    parameter bit RVV_EN           = 1'b0
 ) (
     input  logic              clk_i,
     input  logic              rst_i,
@@ -371,6 +372,8 @@ module fursoy_s1_frontend
     wire        fq_full;
     wire [4:0]  fq_count;
     wire [4:0]  fq_free_count;
+    wire [3:0]  fq_head;
+    wire [3:0]  fq_tail;
 
     wire        fq_pop0_valid;
     fetch_queue_entry_t fq_pop0_entry;
@@ -823,9 +826,8 @@ module fursoy_s1_frontend
     // =========================================================================
     wire pop0_req = rename_ack_i[0] && fq_pop0_valid;
     wire pop1_req = rename_ack_i[1] && fq_pop1_valid;
-    wire [1:0] fq_actual_pops = (pop0_req && pop1_req) ? 2'd2 :
-                                (pop0_req)             ? 2'd1 : 2'd0;
-    wire [4:0] fq_avail_slots = fq_free_count + {3'd0, fq_actual_pops};
+    // S4-M1a clk_cpu Path #2 cut: registered-only free_count (no combinational + fq_actual_pops bypass!)
+    wire [4:0] fq_avail_slots = fq_free_count;
 
     wire [1:0] num_pushes = {1'b0, fq_entry0.valid} + {1'b0, fq_entry1.valid};
     wire stall_downstream = (num_pushes == 2'd2) ? (fq_avail_slots < 5'd2) :
@@ -1049,6 +1051,16 @@ module fursoy_s1_frontend
     // Extracted instruction 0 & 1 combinational results
     fetch_queue_entry_t fq_entry0;
     fetch_queue_entry_t fq_entry1;
+    // S4-M1a: 214b {pre_branch_ghr, csr_chkpt} stored in 2-bank distributed-RAM side-table
+    // indexed by fq_entry*.bpu_chkpt_id[3:0] (1-to-1 with FQ circular slot).
+    typedef struct packed {
+        ghr_t             pre_ghr;
+        tage_csr_bundle_t csr_chkpt;
+    } fq_hist_entry_t;
+    fq_hist_entry_t fq_push0_hist;
+    fq_hist_entry_t fq_push1_hist;
+    wire [3:0] fq_tail_p1 = fq_tail + 4'd1;
+    wire [3:0] fq_head_p1 = fq_head + 4'd1;
     logic        f3_arm_split_hold;
     logic        f3_set_skip_hw0;
     logic [1:0]  f3_next_step_hw;
@@ -1090,6 +1102,8 @@ module fursoy_s1_frontend
 
         fq_entry0          = '0;
         fq_entry1          = '0;
+        fq_push0_hist      = '0;
+        fq_push1_hist      = '0;
         f3_hold_block      = 1'b0;
         f3_next_step_hw    = 2'd0;
         f3_arm_split_hold  = 1'b0;
@@ -1139,8 +1153,9 @@ module fursoy_s1_frontend
                 fq_entry0.inst            = split_hold_q.valid ? {16'd0, split_hold_q.low16} : 32'd0;
                 fq_entry0.is_rvc          = 1'b0;
                 fq_entry0.exception_valid = 1'b1;
-                fq_entry0.exception_cause = f3_exception_cause;
-                fq_entry0.fault_addr      = f3_fault_addr;
+                fq_entry0.exception_cause      = f3_exception_cause;
+                fq_entry0.target_or_fault_addr = f3_fault_addr;
+                fq_entry0.bpu_chkpt_id         = {1'b0, fq_tail};
             end else if (split_hold_q.valid) begin
                 // Case 2: Complete 32-bit cross-64B-line instruction (emitted solo; hold block for hw=1..3 next cycle)
                 i0_valid      = 1'b1;
@@ -1177,19 +1192,20 @@ module fursoy_s1_frontend
                     f3_next_step_hw = 2'd1;
                 end
 
-                fq_entry0.valid          = 1'b1;
-                fq_entry0.pc             = i0_pc;
-                fq_entry0.inst           = i0_inst;
-                fq_entry0.is_rvc         = 1'b0;
-                fq_entry0.pred_taken     = 1'b0;
-                fq_entry0.pred_target    = 64'd0;
-                fq_entry0.is_branch      = i0_is_br;
-                fq_entry0.is_jal         = i0_is_jal;
-                fq_entry0.is_jalr        = i0_is_jalr;
-                fq_entry0.br_type        = i0_br_type;
-                fq_entry0.pre_branch_ghr = i0_pre_ghr;
-                fq_entry0.ras_chkpt      = i0_ras_chkpt;
-                fq_entry0.csr_chkpt      = i0_csr_chkpt;
+                fq_entry0.valid                = 1'b1;
+                fq_entry0.pc                   = i0_pc;
+                fq_entry0.inst                 = i0_inst;
+                fq_entry0.is_rvc               = 1'b0;
+                fq_entry0.pred_taken           = 1'b0;
+                fq_entry0.target_or_fault_addr = 64'd0;
+                fq_entry0.is_branch            = i0_is_br;
+                fq_entry0.is_jal               = i0_is_jal;
+                fq_entry0.is_jalr              = i0_is_jalr;
+                fq_entry0.br_type              = i0_br_type;
+                fq_entry0.ras_chkpt            = i0_ras_chkpt;
+                fq_entry0.bpu_chkpt_id         = {1'b0, fq_tail};
+                fq_push0_hist.pre_ghr          = i0_pre_ghr;
+                fq_push0_hist.csr_chkpt        = i0_csr_chkpt;
             end else begin
                 // Case 3: Normal 2-wide halfword extraction from pre-decoded hw_*[0..3]
                 // Tier-2 Per-Instruction / 4B-Straddle IFetch PMP check (slice3-v1.md §4.2):
@@ -1216,8 +1232,9 @@ module fursoy_s1_frontend
                     fq_entry0.inst            = 32'd0;
                     fq_entry0.is_rvc          = 1'b0;
                     fq_entry0.exception_valid = 1'b1;
-                    fq_entry0.exception_cause = 5'd1;
-                    fq_entry0.fault_addr      = i0_fault_addr;
+                    fq_entry0.exception_cause      = 5'd1;
+                    fq_entry0.target_or_fault_addr = i0_fault_addr;
+                    fq_entry0.bpu_chkpt_id         = {1'b0, fq_tail};
                 end else if (p0_cross) begin
                     f3_arm_split_hold = 1'b1;
                 end else begin
@@ -1261,8 +1278,9 @@ module fursoy_s1_frontend
                                 fq_entry1.inst            = 32'd0;
                                 fq_entry1.is_rvc          = 1'b0;
                                 fq_entry1.exception_valid = 1'b1;
-                                fq_entry1.exception_cause = 5'd1;
-                                fq_entry1.fault_addr      = i1_fault_addr;
+                                fq_entry1.exception_cause      = 5'd1;
+                                fq_entry1.target_or_fault_addr = i1_fault_addr;
+                                fq_entry1.bpu_chkpt_id         = {1'b0, fq_tail_p1};
                             end else if (p1_cross) begin
                                 f3_arm_split_hold = 1'b1;
                             end else begin
@@ -1322,35 +1340,37 @@ module fursoy_s1_frontend
                 end
 
                 if (!i0_pmp_fault) begin
-                    fq_entry0.valid          = i0_valid;
-                    fq_entry0.pc             = i0_pc;
-                    fq_entry0.inst           = i0_inst;
-                    fq_entry0.is_rvc         = i0_is_rvc;
-                    fq_entry0.pred_taken     = i0_pred_taken;
-                    fq_entry0.pred_target    = i0_pred_target;
-                    fq_entry0.is_branch      = i0_is_br;
-                    fq_entry0.is_jal         = i0_is_jal;
-                    fq_entry0.is_jalr        = i0_is_jalr;
-                    fq_entry0.br_type        = i0_br_type;
-                    fq_entry0.pre_branch_ghr = i0_pre_ghr;
-                    fq_entry0.ras_chkpt      = i0_ras_chkpt;
-                    fq_entry0.csr_chkpt      = i0_csr_chkpt;
+                    fq_entry0.valid                = i0_valid;
+                    fq_entry0.pc                   = i0_pc;
+                    fq_entry0.inst                 = i0_inst;
+                    fq_entry0.is_rvc               = i0_is_rvc;
+                    fq_entry0.pred_taken           = i0_pred_taken;
+                    fq_entry0.target_or_fault_addr = i0_pred_target;
+                    fq_entry0.is_branch            = i0_is_br;
+                    fq_entry0.is_jal               = i0_is_jal;
+                    fq_entry0.is_jalr              = i0_is_jalr;
+                    fq_entry0.br_type              = i0_br_type;
+                    fq_entry0.ras_chkpt            = i0_ras_chkpt;
+                    fq_entry0.bpu_chkpt_id         = {1'b0, fq_tail};
+                    fq_push0_hist.pre_ghr          = i0_pre_ghr;
+                    fq_push0_hist.csr_chkpt        = i0_csr_chkpt;
                 end
 
                 if (!i1_pmp_fault) begin
-                    fq_entry1.valid          = i1_valid;
-                    fq_entry1.pc             = i1_pc;
-                    fq_entry1.inst           = i1_inst;
-                    fq_entry1.is_rvc         = i1_is_rvc;
-                    fq_entry1.pred_taken     = i1_pred_taken;
-                    fq_entry1.pred_target    = i1_pred_target;
-                    fq_entry1.is_branch      = i1_is_br;
-                    fq_entry1.is_jal         = i1_is_jal;
-                    fq_entry1.is_jalr        = i1_is_jalr;
-                    fq_entry1.br_type        = i1_br_type;
-                    fq_entry1.pre_branch_ghr = i1_pre_ghr;
-                    fq_entry1.ras_chkpt      = i1_ras_chkpt;
-                    fq_entry1.csr_chkpt      = i1_csr_chkpt;
+                    fq_entry1.valid                = i1_valid;
+                    fq_entry1.pc                   = i1_pc;
+                    fq_entry1.inst                 = i1_inst;
+                    fq_entry1.is_rvc               = i1_is_rvc;
+                    fq_entry1.pred_taken           = i1_pred_taken;
+                    fq_entry1.target_or_fault_addr = i1_pred_target;
+                    fq_entry1.is_branch            = i1_is_br;
+                    fq_entry1.is_jal               = i1_is_jal;
+                    fq_entry1.is_jalr              = i1_is_jalr;
+                    fq_entry1.br_type              = i1_br_type;
+                    fq_entry1.ras_chkpt            = i1_ras_chkpt;
+                    fq_entry1.bpu_chkpt_id         = {1'b0, fq_entry0.valid ? fq_tail_p1 : fq_tail};
+                    fq_push1_hist.pre_ghr          = i1_pre_ghr;
+                    fq_push1_hist.csr_chkpt        = i1_csr_chkpt;
                 end
             end
         end
@@ -1469,14 +1489,17 @@ module fursoy_s1_frontend
     // 5. Stage F4: Decoupled Fetch Queue FIFO (16 Entries)
     // =========================================================================
 
+    wire fq_push0_fire = fq_entry0.valid && !stall_downstream && !backend_flush;
+    wire fq_push1_fire = fq_entry1.valid && !stall_downstream && !backend_flush;
+
     fursoy_s1_fetch_queue u_fetch_queue (
         .clk_i                    (clk_i),
         .rst_i                    (rst_i || !frontend_en_i),
         .flush_i                  (backend_flush),
 
-        .push0_valid_i            (fq_entry0.valid && !stall_downstream && !backend_flush),
+        .push0_valid_i            (fq_push0_fire),
         .push0_entry_i            (fq_entry0),
-        .push1_valid_i            (fq_entry1.valid && !stall_downstream && !backend_flush),
+        .push1_valid_i            (fq_push1_fire),
         .push1_entry_i            (fq_entry1),
         .push_ack_o               (push_ack),
 
@@ -1490,15 +1513,70 @@ module fursoy_s1_frontend
         .empty_o                  (fq_empty),
         .full_o                   (fq_full),
         .count_o                  (fq_count),
-        .free_count_o             (fq_free_count)
+        .free_count_o             (fq_free_count),
+        .head_o                   (fq_head),
+        .tail_o                   (fq_tail)
     );
+
+    // S4-M1a: 2-bank (even/odd) 8x214b 1R1W no-reset distributed RAM for BPU history checkpoints
+    // (1-to-1 with FQ slots, addressed directly by fq_tail/fq_head -> zero extra mux/CAM latency)
+    (* ram_style = "distributed" *) fq_hist_entry_t fq_hist_even_q [8];
+    (* ram_style = "distributed" *) fq_hist_entry_t fq_hist_odd_q  [8];
+
+    wire       hist_even_we    = !rst_i && frontend_en_i && !backend_flush &&
+                                 ((!fq_tail[0] && (fq_push0_fire || fq_push1_fire)) ||
+                                  ( fq_tail[0] && fq_push0_fire && fq_push1_fire));
+    wire [2:0] hist_even_waddr = fq_tail[0] ? fq_tail_p1[3:1] : fq_tail[3:1];
+    fq_hist_entry_t hist_even_wdata;
+    assign hist_even_wdata     = (!fq_tail[0] && fq_push0_fire) ? fq_push0_hist : fq_push1_hist;
+
+    wire       hist_odd_we     = !rst_i && frontend_en_i && !backend_flush &&
+                                 (( fq_tail[0] && (fq_push0_fire || fq_push1_fire)) ||
+                                  (!fq_tail[0] && fq_push0_fire && fq_push1_fire));
+    wire [2:0] hist_odd_waddr  = fq_tail[3:1];
+    fq_hist_entry_t hist_odd_wdata;
+    assign hist_odd_wdata      = ( fq_tail[0] && fq_push0_fire) ? fq_push0_hist : fq_push1_hist;
+
+    always_ff @(posedge clk_i) begin
+        if (hist_even_we) fq_hist_even_q[hist_even_waddr] <= hist_even_wdata;
+    end
+    always_ff @(posedge clk_i) begin
+        if (hist_odd_we)  fq_hist_odd_q[hist_odd_waddr]   <= hist_odd_wdata;
+    end
+
+    wire [2:0] hist_even_raddr = fq_head[0] ? fq_head_p1[3:1] : fq_head[3:1];
+    wire [2:0] hist_odd_raddr  = fq_head[3:1];
+    fq_hist_entry_t hist_even_rdata, hist_odd_rdata, fq_pop0_hist, fq_pop1_hist;
+    assign hist_even_rdata = fq_hist_even_q[hist_even_raddr];
+    assign hist_odd_rdata  = fq_hist_odd_q[hist_odd_raddr];
+    assign fq_pop0_hist    = fq_head[0] ? hist_odd_rdata  : hist_even_rdata;
+    assign fq_pop1_hist    = fq_head[0] ? hist_even_rdata : hist_odd_rdata;
+
+`ifndef SYNTHESIS
+    always_ff @(posedge clk_i) begin
+        if (!rst_i && frontend_en_i && !backend_flush) begin
+            if (fq_pop0_valid) begin
+                assert (fq_pop0_entry.bpu_chkpt_id[3:0] == fq_head)
+                    else $fatal(1, "[FQ HIST ASSERT] pop0 bpu_chkpt_id=%0d != fq_head=%0d",
+                                fq_pop0_entry.bpu_chkpt_id[3:0], fq_head);
+            end
+            if (fq_pop1_valid) begin
+                assert (fq_pop1_entry.bpu_chkpt_id[3:0] == fq_head_p1)
+                    else $fatal(1, "[FQ HIST ASSERT] pop1 bpu_chkpt_id=%0d != fq_head+1=%0d",
+                                fq_pop1_entry.bpu_chkpt_id[3:0], fq_head_p1);
+            end
+        end
+    end
+`endif
 
     // =========================================================================
     // 6. Stage D0: Decode & Exception Bypass
     // =========================================================================
     uop_decoded_t dec_uop0, dec_uop1;
 
-    fursoy_s1_decode u_decode (
+    fursoy_s1_decode #(
+        .RVV_EN                   (RVV_EN)
+    ) u_decode (
         .priv_mode_i              (priv_mode_i),
         .mstatus_fs_i             (mstatus_i[14:13]),
         .mstatus_vs_i             (mstatus_i[10:9]),
@@ -1530,6 +1608,8 @@ module fursoy_s1_frontend
     always_comb begin
         uop0_o = dec_uop0;
         uop1_o = dec_uop1;
+        uop0_o.pre_ghr = fq_pop0_entry.exception_valid ? '0 : fq_pop0_hist.pre_ghr;
+        uop1_o.pre_ghr = fq_pop1_entry.exception_valid ? '0 : fq_pop1_hist.pre_ghr;
         if (replay_safe_active_q) begin
             if (uop0_is_target_load) begin
                 uop0_o.replay_safe = 1'b1;
@@ -1558,13 +1638,13 @@ module fursoy_s1_frontend
         end
     end
 
-    assign uop0_pre_ghr_o   = fq_pop0_entry.pre_branch_ghr;
+    assign uop0_pre_ghr_o   = fq_pop0_hist.pre_ghr;
     assign uop0_ras_chkpt_o = fq_pop0_entry.ras_chkpt;
-    assign uop0_csr_chkpt_o = fq_pop0_entry.csr_chkpt;
+    assign uop0_csr_chkpt_o = fq_pop0_hist.csr_chkpt;
 
-    assign uop1_pre_ghr_o   = fq_pop1_entry.pre_branch_ghr;
+    assign uop1_pre_ghr_o   = fq_pop1_hist.pre_ghr;
     assign uop1_ras_chkpt_o = fq_pop1_entry.ras_chkpt;
-    assign uop1_csr_chkpt_o = fq_pop1_entry.csr_chkpt;
+    assign uop1_csr_chkpt_o = fq_pop1_hist.csr_chkpt;
 
     // =========================================================================
     // 7. M4 System Serialization Controller (FENCE.I)

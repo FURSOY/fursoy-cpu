@@ -1226,7 +1226,9 @@ package fursoy_s1_pkg;
     localparam int unsigned RAS_CHKPT_IDX_W   = $clog2(RAS_CHKPT_ENTRIES);
     typedef logic [RAS_CHKPT_IDX_W-1:0] ras_chkpt_id_t;
 
-    // Fetch Queue Entry Structure (Section 5)
+    // Fetch Queue Entry Structure (Section 5; S4-M1a compacted:
+    // - fault_addr and pred_target aliased into target_or_fault_addr (mutually exclusive on exception_valid)
+    // - 214b inline pre_branch_ghr + csr_chkpt replaced by 5b bpu_chkpt_id referencing frontend 2-bank dist-RAM)
     typedef struct packed {
         logic             valid;
         logic [63:0]      pc;
@@ -1234,16 +1236,14 @@ package fursoy_s1_pkg;
         logic             is_rvc;
         logic             exception_valid;
         logic [4:0]       exception_cause;
-        logic [63:0]      fault_addr;
+        logic [63:0]      target_or_fault_addr;
         logic             pred_taken;
-        logic [63:0]      pred_target;
         logic             is_branch;
         logic             is_jal;
         logic             is_jalr;
         branch_type_t     br_type;
-        ghr_t             pre_branch_ghr;
         ras_chkpt_id_t    ras_chkpt;
-        tage_csr_bundle_t csr_chkpt;
+        logic [4:0]       bpu_chkpt_id;
     } fetch_queue_entry_t;
 
     // -------------------------------------------------------------------------

@@ -27,6 +27,7 @@ module fursoy_s2_soc
 #(
     parameter int unsigned NUM_HARTS        = 2,
     parameter bit          SMP_COHERENCE_EN = 1'b1,
+    parameter bit          RVV_EN           = 1'b0,
     parameter logic [63:0] DRAM_BASE_ADDR   = 64'h0000_0000_8000_0000,
     parameter logic [63:0] DRAM_SIZE        = 64'h0000_0000_1000_0000, // 256 MB
     parameter logic [63:0] CLINT_BASE_ADDR  = 64'h0000_0000_0200_0000,
@@ -779,7 +780,8 @@ module fursoy_s2_soc
             .AREG_NUM         (AREG_COUNT),
             .ROB_NUM          (ROB_DEPTH),
             .CHKPT_NUM        (NUM_CHECKPOINTS),
-            .SMP_COHERENCE_EN (SMP_COHERENCE_EN)
+            .SMP_COHERENCE_EN (SMP_COHERENCE_EN),
+            .RVV_EN           (RVV_EN)
         ) u_core (
             .clk_i            (clk_i),
             .rst_i            (rst_i),

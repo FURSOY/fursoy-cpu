@@ -41,7 +41,8 @@ module fursoy_s1_core
     parameter int unsigned AREG_NUM    = AREG_COUNT,      // 32
     parameter int unsigned ROB_NUM          = ROB_DEPTH,       // 48
     parameter int unsigned CHKPT_NUM        = NUM_CHECKPOINTS, // 8
-    parameter bit          SMP_COHERENCE_EN = 1'b0
+    parameter bit          SMP_COHERENCE_EN = 1'b0,
+    parameter bit          RVV_EN           = 1'b0
 ) (
     input  logic                   clk_i,
     input  logic                   rst_i,
@@ -680,6 +681,12 @@ module fursoy_s1_core
     // Milestone 5 Phase B1: Speculative Disambiguation Interconnect Signals
     logic        retire_replay;
     logic [63:0] retire_replay_pc;
+    // S4-M1a clk_cpu Path #1 cut: register retire_replay before core_flush_valid.
+    // On cycle T when retire_replay asserts, u_rob already forces retire_grant=2'b00
+    // and u_csr receives (retire_replay || retire_replay_q) to block IRQs;
+    // on cycle T+1, pure-flop retire_replay_q triggers core_flush_valid + frontend replay.
+    logic        retire_replay_q;
+    logic [63:0] retire_replay_pc_q;
     logic        lsu_violation_valid;
     rob_idx_t    lsu_violation_rob_idx;
     rob_epoch_t  lsu_violation_rob_epoch;
@@ -687,7 +694,17 @@ module fursoy_s1_core
     logic        lsu_retire1_allow;
     logic        be_event_load_speculative;
 
-    wire        core_flush_valid = flush_valid_i || csr_flush_valid || retire_replay || (frontend_en_i && fe_fence_i_flush);
+    wire        core_flush_valid = flush_valid_i || csr_flush_valid || retire_replay_q || (frontend_en_i && fe_fence_i_flush);
+
+    always_ff @(posedge clk_i) begin
+        if (rst_i || core_flush_valid) begin
+            retire_replay_q    <= 1'b0;
+            retire_replay_pc_q <= 64'd0;
+        end else if (retire_replay) begin
+            retire_replay_q    <= 1'b1;
+            retire_replay_pc_q <= retire_replay_pc;
+        end
+    end
 
     // DTLB Test Injection Muxing
     logic [2:0] core_diag_grants_since_itlb;
@@ -789,9 +806,9 @@ module fursoy_s1_core
     wire fareg_t sub_uop0_fs3          = frontend_en_i ? fe_uop0.fs3           : uop0_fs3_i;
     wire [2:0]  sub_uop0_frm           = frontend_en_i ? fe_uop0.frm           : uop0_frm_i;
 
-    wire        sub_uop0_is_vec         = frontend_en_i ? fe_uop0.is_vec         : uop0_is_vec_i;
-    wire        sub_uop0_vec_dest_valid = frontend_en_i ? fe_uop0.vec_dest_valid : uop0_vec_dest_valid_i;
-    wire vreg_t sub_uop0_prd_vec        = frontend_en_i ? {1'b0, fe_uop0.vec_vd} : uop0_prd_vec_i;
+    wire        sub_uop0_is_vec         = RVV_EN ? (frontend_en_i ? fe_uop0.is_vec         : uop0_is_vec_i)         : 1'b0;
+    wire        sub_uop0_vec_dest_valid = RVV_EN ? (frontend_en_i ? fe_uop0.vec_dest_valid : uop0_vec_dest_valid_i) : 1'b0;
+    wire vreg_t sub_uop0_prd_vec        = RVV_EN ? (frontend_en_i ? {1'b0, fe_uop0.vec_vd} : uop0_prd_vec_i)        : '0;
     wire [31:0] sub_uop0_inst           = frontend_en_i ? fe_uop0.inst           : 32'd0;
 
     wire        sub_uop1_valid     = frontend_en_i ? fe_uop1_valid     : uop1_valid_i;
@@ -804,9 +821,9 @@ module fursoy_s1_core
     wire        sub_uop1_fp_dest_valid = frontend_en_i ? fe_uop1.fp_dest_valid : uop1_fp_dest_valid_i;
     wire fareg_t sub_uop1_fs3          = frontend_en_i ? fe_uop1.fs3           : uop1_fs3_i;
     wire [2:0]  sub_uop1_frm           = frontend_en_i ? fe_uop1.frm           : uop1_frm_i;
-    wire        sub_uop1_is_vec         = frontend_en_i ? fe_uop1.is_vec         : uop1_is_vec_i;
-    wire        sub_uop1_vec_dest_valid = frontend_en_i ? fe_uop1.vec_dest_valid : uop1_vec_dest_valid_i;
-    wire vreg_t sub_uop1_prd_vec        = frontend_en_i ? {1'b0, fe_uop1.vec_vd} : uop1_prd_vec_i;
+    wire        sub_uop1_is_vec         = RVV_EN ? (frontend_en_i ? fe_uop1.is_vec         : uop1_is_vec_i)         : 1'b0;
+    wire        sub_uop1_vec_dest_valid = RVV_EN ? (frontend_en_i ? fe_uop1.vec_dest_valid : uop1_vec_dest_valid_i) : 1'b0;
+    wire vreg_t sub_uop1_prd_vec        = RVV_EN ? (frontend_en_i ? {1'b0, fe_uop1.vec_vd} : uop1_prd_vec_i)        : '0;
     wire [31:0] sub_uop1_inst           = frontend_en_i ? fe_uop1.inst           : 32'd0;
 
     // Vector Queue & Execution Interconnect Signals
@@ -835,14 +852,7 @@ module fursoy_s1_core
     logic [63:0] vec_comp_val;
     logic        vec_fof_fault_valid;
     logic [63:0] vec_fof_fault_elem;
-    vreg_t       vec_vrf_raddr0, vec_vrf_raddr1, vec_vrf_raddr2, vec_vrf_raddr3;
-    logic [3:0]  vec_vrf_ren0, vec_vrf_ren1, vec_vrf_ren2, vec_vrf_ren3;
-    logic [255:0] vec_vrf_rdata0, vec_vrf_rdata1, vec_vrf_rdata2, vec_vrf_rdata3;
-    logic        vec_vrf_w0_valid;
-    vreg_t       vec_vrf_w0_paddr;
-    logic [3:0]  vec_vrf_w0_bank_mask;
-    logic [31:0] vec_vrf_w0_byte_mask;
-    logic [255:0] vec_vrf_w0_data;
+    logic        vec_mem_traffic_ev;
     logic [1:0]  sub_recover_rob_valid;
     rob_idx_t    sub_recover_rob_idx [1:0];
 
@@ -1153,7 +1163,8 @@ module fursoy_s1_core
     // 2. Milestone 2 & 3 Execution Backend
     // =========================================================================
     fursoy_s1_backend #(
-        .SMP_COHERENCE_EN        (SMP_COHERENCE_EN)
+        .SMP_COHERENCE_EN        (SMP_COHERENCE_EN),
+        .RVV_EN                  (RVV_EN)
     ) u_backend (
         .clk_i                   (clk_i),
         .rst_i                   (rst_i),
@@ -1556,7 +1567,8 @@ module fursoy_s1_core
     // =========================================================================
     fursoy_s1_csr #(
         .RESET_MTVEC             (64'h0000_0000_8000_0000),
-        .RESET_STVEC             (64'h0000_0000_8000_0000)
+        .RESET_STVEC             (64'h0000_0000_8000_0000),
+        .RVV_EN                  (RVV_EN)
     ) u_csr (
         .clk_i                   (clk_i),
         .rst_i                   (rst_i),
@@ -1682,7 +1694,7 @@ module fursoy_s1_core
         .frontend_en_i           (frontend_en_i),
         .recovering_i            (int_recovering),
         .reconstructing_i        (int_reconstructing),
-        .retire_replay_i         (retire_replay),
+        .retire_replay_i         (retire_replay || retire_replay_q),
         .atomic_irq_inhibit_i    (lsu_atomic_irq_inhibit),
 
         // Milestone 9 Phase A: Candidate Interrupt Status & WFI Sleep Output
@@ -1703,8 +1715,20 @@ module fursoy_s1_core
 
     // =========================================================================
     // 4. Vector Subsystem: VRAT + VRF (64x256b, 4R+1W) + VIQ8 + OoO Engine
+    //    S4-M1a Guard B: compiled out completely when RVV_EN == 1'b0 (0 cells).
     // =========================================================================
-    vreg_t vrat_arat_vec [32];
+    generate
+        if (RVV_EN) begin : gen_rvv
+            vreg_t       vec_vrf_raddr0, vec_vrf_raddr1, vec_vrf_raddr2, vec_vrf_raddr3;
+            logic [3:0]  vec_vrf_ren0, vec_vrf_ren1, vec_vrf_ren2, vec_vrf_ren3;
+            logic [255:0] vec_vrf_rdata0, vec_vrf_rdata1, vec_vrf_rdata2, vec_vrf_rdata3;
+            logic        vec_vrf_w0_valid;
+            vreg_t       vec_vrf_w0_paddr;
+            logic [3:0]  vec_vrf_w0_bank_mask;
+            logic [31:0] vec_vrf_w0_byte_mask;
+            logic [255:0] vec_vrf_w0_data;
+
+            vreg_t vrat_arat_vec [32];
     /* verilator lint_off UNUSEDSIGNAL */
     logic [5:0] vrat_free_count;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -2933,6 +2957,45 @@ module fursoy_s1_core
         end
     end
 
+            assign vec_mem_traffic_ev = (vec_state_q == VEC_MEM_STEP) && vec_elem_mask_en && vec_mem_rsp_valid;
+        end else begin : gen_no_rvv
+            assign bank_collision_o      = 4'd0;
+            assign viq_full_o            = 1'b0;
+            assign viq_count_o           = 4'd0;
+            assign probe_vrf_pdata_o     = 256'd0;
+            assign vec_dispatch_ready    = 2'b11;
+            assign vec_active            = 1'b0;
+            assign vec_rs1_paddr         = '0;
+            assign vec_rs2_paddr         = '0;
+            assign vec_mem_req_valid     = 1'b0;
+            assign vec_mem_req_is_store  = 1'b0;
+            assign vec_mem_req_size      = MEM_SIZE_BYTE;
+            assign vec_mem_req_va        = 64'd0;
+            assign vec_mem_req_wdata     = 64'd0;
+            assign vec_mem_req_rob_idx   = '0;
+            assign vec_mem_req_rob_epoch = '0;
+            assign vec_comp_valid        = 1'b0;
+            assign vec_comp_rob_idx      = '0;
+            assign vec_comp_epoch        = '0;
+            assign vec_comp_exception    = 1'b0;
+            assign vec_comp_cause        = 5'd0;
+            assign vec_comp_val          = 64'd0;
+            assign vec_fof_fault_valid   = 1'b0;
+            assign vec_fof_fault_elem    = 64'd0;
+            assign vec_mem_traffic_ev    = 1'b0;
+
+            /* verilator lint_off UNUSEDSIGNAL */
+            wire _unused_no_rvv = &{1'b0,
+                test_vrf_w_valid_i, test_vrf_w_paddr_i, test_vrf_w_byte_mask_i,
+                test_vrf_w_data_i, probe_vrf_paddr_i,
+                vec_rs1_data, vec_rs2_data,
+                vec_mem_rsp_valid, vec_mem_rsp_rdata, vec_mem_rsp_exception, vec_mem_rsp_cause,
+                sub_recover_rob_valid, sub_recover_rob_idx[0], sub_recover_rob_idx[1]
+            };
+            /* verilator lint_on UNUSEDSIGNAL */
+        end
+    endgenerate
+
     logic              be_ctrl_comp_valid;
     logic [63:0]       be_ctrl_comp_pc;
     logic              be_ctrl_comp_actual_taken;
@@ -3117,7 +3180,8 @@ module fursoy_s1_core
     // =========================================================================
     fursoy_s1_frontend #(
         .RESET_PC                (64'h0000_0000_8000_0000),
-        .SMP_COHERENCE_EN        (SMP_COHERENCE_EN)
+        .SMP_COHERENCE_EN        (SMP_COHERENCE_EN),
+        .RVV_EN                  (RVV_EN)
     ) u_frontend (
         .clk_i                   (clk_i),
         .rst_i                   (rst_i),
@@ -3148,8 +3212,8 @@ module fursoy_s1_core
         .recover_actual_taken_i  (int_recover_actual_taken),
         .recover_target_i        (int_recover_target),
         .flush_valid_i           (core_flush_valid),
-        .mem_replay_valid_i      (retire_replay),
-        .mem_replay_pc_i         (retire_replay_pc),
+        .mem_replay_valid_i      (retire_replay_q),
+        .mem_replay_pc_i         (retire_replay_pc_q),
 
         // SFENCE.VMA
         .sfence_vma_valid_i      (eff_sfence_valid),
@@ -3409,7 +3473,7 @@ module fursoy_s1_core
 
     // CPI Single-Owner Deterministic Accounting Predicates (Section 9.1)
     wire cpi_serialize   = ev_serialize_cycles;
-    wire cpi_br_recover  = int_recovering || retire_replay;
+    wire cpi_br_recover  = int_recovering || retire_replay || retire_replay_q;
     wire cpi_productive  = (retire_valid_o != 2'b00);
     wire cpi_mem_stall   = be_rob_head_is_mem_stall;
     wire cpi_be_rename   = !fe_fetch_queue_empty_o && ((int_rename_ack == 2'b00) || rename_fp_stall || rename_vec_stall);
@@ -3419,7 +3483,7 @@ module fursoy_s1_core
     // Milestone 8 FP & Vector Event Declarations
     wire ev_fp_rename_stall     = rename_fp_stall;
     wire ev_vec_uop_commit      = (retire_valid_o[0] && retire_is_vec_o[0]) || (retire_valid_o[1] && retire_is_vec_o[1]);
-    wire ev_vec_mem_traffic     = (vec_state_q == VEC_MEM_STEP) && vec_elem_mask_en && vec_mem_rsp_valid;
+    wire ev_vec_mem_traffic     = vec_mem_traffic_ev;
     wire ev_vec_viq_full        = viq_full_o;
     wire ev_vec_fof_trunc       = (vec_fof_fault_valid && (vec_fof_fault_elem > 64'd0)) || (test_fof_fault_valid_i && (test_fof_fault_elem_i > 64'd0));
 
@@ -3486,7 +3550,7 @@ module fursoy_s1_core
         .ev_load_speculative_i   (be_event_load_speculative),
         .ev_load_fwd_exact_i     (be_event_load_fwd_exact),
         .ev_load_fwd_partial_i   (be_event_load_fwd_partial),
-        .ev_load_raw_violat_i    (retire_replay),
+        .ev_load_raw_violat_i    (retire_replay_q),
         .ev_l1d_hits_i           (be_event_l1d_hits),
         .ev_l1d_misses_i         (be_event_l1d_misses),
         .ev_l1d_mshr_occ_i       (be_event_l1d_mshr_occ),

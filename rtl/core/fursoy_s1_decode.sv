@@ -20,7 +20,9 @@
 /* verilator lint_off UNUSEDSIGNAL */
 module fursoy_s1_decode
     import fursoy_s1_pkg::*;
-(
+#(
+    parameter bit RVV_EN = 1'b0
+) (
     input  logic [1:0]        priv_mode_i,
     input  logic [1:0]        mstatus_fs_i,
     input  logic [1:0]        mstatus_vs_i,
@@ -100,7 +102,7 @@ module fursoy_s1_decode
             uop.rs1         = 5'd0;
             uop.rs2         = 5'd0;
             uop.use_imm     = 1'b1;
-            uop.imm         = entry.fault_addr; // S3B-M1: preserve exact cross-page PC+2 fault_addr
+            uop.imm         = entry.target_or_fault_addr; // S3B-M1/S4-M1a: aliased fault_addr when exception_valid=1
             uop.is_branch   = 1'b0;
             uop.is_jal      = 1'b0;
             uop.is_jalr     = 1'b0;
@@ -137,9 +139,9 @@ module fursoy_s1_decode
         uop.rs1         = rs1;
         uop.rs2         = rs2;
         uop.br_type     = entry.br_type;
-        uop.pre_ghr     = entry.pre_branch_ghr;
+        uop.pre_ghr     = '0; // S4-M1a: populated in fursoy_s1_frontend from 2-bank history table
         uop.pred_taken  = entry.pred_taken;
-        uop.pred_target = entry.pred_target;
+        uop.pred_target = entry.target_or_fault_addr;
 
         case (opcode)
             // LUI
@@ -505,7 +507,7 @@ module fursoy_s1_decode
                         uop.sub_op         = (funct3 == 3'b010) ? MEM_FLW : MEM_FLD;
                     end
                 end else if (funct3 == 3'b000 || funct3 == 3'b101 || funct3 == 3'b110 || funct3 == 3'b111) begin
-                    if (mstatus_vs == 2'b00 || inst[31:29] != 3'b000 || inst[28] != 1'b0) begin
+                    if (!RVV_EN || mstatus_vs == 2'b00 || inst[31:29] != 3'b000 || inst[28] != 1'b0) begin
                         uop.exception = 1'b1;
                         uop.exc_cause = 5'd2;
                     end else begin
@@ -565,7 +567,7 @@ module fursoy_s1_decode
                         uop.sub_op         = (funct3 == 3'b010) ? MEM_FSW : MEM_FSD;
                     end
                 end else if (funct3 == 3'b000 || funct3 == 3'b101 || funct3 == 3'b110 || funct3 == 3'b111) begin
-                    if (mstatus_vs == 2'b00 || inst[31:29] != 3'b000 || inst[28] != 1'b0) begin
+                    if (!RVV_EN || mstatus_vs == 2'b00 || inst[31:29] != 3'b000 || inst[28] != 1'b0) begin
                         uop.exception = 1'b1;
                         uop.exc_cause = 5'd2;
                     end else begin
@@ -772,7 +774,7 @@ module fursoy_s1_decode
 
             // RISC-V Vector Configuration & Integer Vector Arithmetic (OP-V)
             7'b1010111: begin
-                if (mstatus_vs == 2'b00) begin
+                if (!RVV_EN || mstatus_vs == 2'b00) begin
                     uop.exception = 1'b1;
                     uop.exc_cause = 5'd2;
                 end else if (funct3 == 3'b111) begin
@@ -1055,7 +1057,7 @@ module fursoy_s1_decode
             end
         endcase
 
-        if (!uop.exception && (uop.uop_class == UOP_VEC)) begin
+        if (RVV_EN && !uop.exception && (uop.uop_class == UOP_VEC)) begin
             vtype_bundle_t vt;
             vt = vtype_bundle_t'({vtype[63], vtype[7:6], vsew_t'(vtype[5:3]), vlmul_t'(vtype[2:0])});
             calc_vec_emul_info(

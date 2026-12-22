@@ -272,7 +272,7 @@ module fursoy_s1_fconv
                                 f2f_round_bit  = 1'b0;
                                 f2f_sticky_bit = 1'b1;
                             end else begin
-                                f2f_tmp        = {f2f_mant_sp[23:0], f2f_guard, f2f_round_bit, 29'd0} >> f2f_shift;
+                                f2f_tmp        = {f2f_mant_sp[23:0], f2f_guard, f2f_round_bit, 29'd0} >> f2f_shift[4:0];
                                 f2f_mant_sp    = {1'b0, f2f_tmp[54:31]};
                                 f2f_guard      = f2f_tmp[30];
                                 f2f_round_bit  = f2f_tmp[29];
@@ -788,8 +788,11 @@ module fursoy_s1_fconv
         end
     end
 
-    // Lossless circular writeback FIFO for FPRF w0_fp (16 entries)
-    localparam int FPRF_FIFO_DEPTH = 16;
+    // Shared branch-recovery ROB distance (computed once for both FIFOs)
+    wire [ROB_IDX_W-1:0] rec_dist_shared = rob_dist(recover_rob_idx_i, rob_head_i);
+
+    // Lossless circular writeback FIFO for FPRF w0_fp (8 entries; max skid = 4 in-flight)
+    localparam int FPRF_FIFO_DEPTH = 8;
     typedef struct packed {
         logic        valid;
         logic [63:0] data;
@@ -800,18 +803,18 @@ module fursoy_s1_fconv
     } fconv_fprf_buf_t;
 
     fconv_fprf_buf_t fprf_fifo [FPRF_FIFO_DEPTH];
-    logic [3:0] fprf_head;
-    logic [3:0] fprf_tail;
-    logic [4:0] fprf_count;
+    logic [2:0] fprf_head;
+    logic [2:0] fprf_tail;
+    logic [3:0] fprf_count;
 
-    assign fprf_busy_o = (fprf_count >= 5'd10);
+    assign fprf_busy_o = (fprf_count >= 4'd3);
 
     wire fprf_head_squashed = recover_valid_i &&
-                              (rob_dist(fprf_fifo[fprf_head].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+                              (rob_dist(fprf_fifo[fprf_head].rob_idx, rob_head_i) > rec_dist_shared);
 
-    wire fprf_pop = (fprf_count > 5'd0) && (!fprf_fifo[fprf_head].valid || fprf_head_squashed || !fprf_wb_busy_i);
+    wire fprf_pop = (fprf_count > 4'd0) && (!fprf_fifo[fprf_head].valid || fprf_head_squashed || !fprf_wb_busy_i);
 
-    assign fprf_wb_valid_o     = (fprf_count > 5'd0) && fprf_fifo[fprf_head].valid && !fprf_head_squashed && !fprf_wb_busy_i;
+    assign fprf_wb_valid_o     = (fprf_count > 4'd0) && fprf_fifo[fprf_head].valid && !fprf_head_squashed && !fprf_wb_busy_i;
     assign fprf_wb_data_o      = fprf_fifo[fprf_head].data;
     assign fprf_wb_prd_fp_o    = fprf_fifo[fprf_head].prd_fp;
     assign fprf_wb_rob_idx_o   = fprf_fifo[fprf_head].rob_idx;
@@ -837,16 +840,16 @@ module fursoy_s1_fconv
     always_ff @(posedge clk_i) begin
         if (rst_i || flush_valid_i) begin
             for (int k = 0; k < FPRF_FIFO_DEPTH; k++) begin
-                fprf_fifo[k] <= '0;
+                fprf_fifo[k].valid <= 1'b0;
             end
-            fprf_head  <= 4'd0;
-            fprf_tail  <= 4'd0;
-            fprf_count <= 5'd0;
+            fprf_head  <= 3'd0;
+            fprf_tail  <= 3'd0;
+            fprf_count <= 4'd0;
         end else begin
             // 1. Branch misprediction recovery squashes
             if (recover_valid_i) begin
                 for (int k = 0; k < FPRF_FIFO_DEPTH; k++) begin
-                    if (fprf_fifo[k].valid && (rob_dist(fprf_fifo[k].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i))) begin
+                    if (fprf_fifo[k].valid && (rob_dist(fprf_fifo[k].rob_idx, rob_head_i) > rec_dist_shared)) begin
                         fprf_fifo[k].valid <= 1'b0;
                     end
                 end
@@ -854,9 +857,9 @@ module fursoy_s1_fconv
 
             // 2. FIFO update (Pop and Push)
             begin : blk_fprf_fifo
-                logic [3:0] cur_head;
-                logic [3:0] cur_tail;
-                logic [4:0] cur_count;
+                logic [2:0] cur_head;
+                logic [2:0] cur_tail;
+                logic [3:0] cur_count;
                 logic       push0_squashed, push1_squashed;
 
                 cur_head  = fprf_head;
@@ -865,29 +868,29 @@ module fursoy_s1_fconv
 
                 if (fprf_pop) begin
                     fprf_fifo[cur_head].valid <= 1'b0;
-                    cur_head  = cur_head + 4'd1;
-                    cur_count = cur_count - 5'd1;
+                    cur_head  = cur_head + 3'd1;
+                    cur_count = cur_count - 4'd1;
                 end
 
-                push0_squashed = recover_valid_i && (rob_dist(push0_entry.rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
-                push1_squashed = recover_valid_i && (rob_dist(push1_entry.rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+                push0_squashed = recover_valid_i && (rob_dist(push0_entry.rob_idx, rob_head_i) > rec_dist_shared);
+                push1_squashed = recover_valid_i && (rob_dist(push1_entry.rob_idx, rob_head_i) > rec_dist_shared);
 
                 case ({p4_to_fprf_valid && !push0_squashed, int2fp_out_valid && !push1_squashed})
                     2'b11: begin
                         fprf_fifo[cur_tail]        <= push0_entry;
-                        fprf_fifo[cur_tail + 4'd1] <= push1_entry;
-                        cur_tail  = cur_tail + 4'd2;
-                        cur_count = cur_count + 5'd2;
+                        fprf_fifo[cur_tail + 3'd1] <= push1_entry;
+                        cur_tail  = cur_tail + 3'd2;
+                        cur_count = cur_count + 4'd2;
                     end
                     2'b10: begin
                         fprf_fifo[cur_tail]        <= push0_entry;
-                        cur_tail  = cur_tail + 4'd1;
-                        cur_count = cur_count + 5'd1;
+                        cur_tail  = cur_tail + 3'd1;
+                        cur_count = cur_count + 4'd1;
                     end
                     2'b01: begin
                         fprf_fifo[cur_tail]        <= push1_entry;
-                        cur_tail  = cur_tail + 4'd1;
-                        cur_count = cur_count + 5'd1;
+                        cur_tail  = cur_tail + 3'd1;
+                        cur_count = cur_count + 4'd1;
                     end
                     default: ;
                 endcase
@@ -932,7 +935,9 @@ module fursoy_s1_fconv
         logic [63:0] fcvt_int_mag;
         logic        fcvt_g, fcvt_st;
         logic [31:0] sp_in;
-        int unsigned fcvt_rsh;
+        logic [5:0]  fcvt_rsh;
+        logic [5:0]  fcvt_lsh_rem;
+        logic [3:0]  fcvt_lsh_hi;
         /* verilator lint_off UNUSEDSIGNAL */
         logic [52:0] fcvt_rem_bits;
         /* verilator lint_on UNUSEDSIGNAL */
@@ -945,7 +950,7 @@ module fursoy_s1_fconv
         fcvt_s = '0; fcvt_is_nan = '0; fcvt_is_inf = '0; fcvt_is_zero = '0;
         fcvt_exp = '0; fcvt_sig = '0; fcvt_sat_val = '0; fcvt_int_mag = '0;
         fcvt_g = '0; fcvt_st = '0;
-        sp_in = '0; fcvt_rsh = 0; fcvt_rem_bits = '0;
+        sp_in = '0; fcvt_rsh = 6'd0; fcvt_lsh_rem = 6'd0; fcvt_lsh_hi = 4'd0; fcvt_rem_bits = '0;
 
         f2i_s1_comb_valid         = 1'b0;
         f2i_s1_comb_bypass        = 1'b1;
@@ -1157,17 +1162,19 @@ module fursoy_s1_fconv
                         end else if (fcvt_exp == -14'sd1) begin
                             fcvt_int_mag = 64'd0; fcvt_g = fcvt_sig[52]; fcvt_st = (fcvt_sig[51:0] != 52'd0);
                         end else if (fcvt_exp <= 14'sd52) begin
-                            fcvt_rsh     = 32'(unsigned'(14'sd52 - fcvt_exp));
+                            fcvt_rsh     = 6'(14'sd52 - fcvt_exp);
                             fcvt_int_mag = {11'd0, fcvt_sig} >> fcvt_rsh;
-                            if (fcvt_rsh == 0) begin
+                            if (fcvt_rsh == 6'd0) begin
                                 fcvt_g = 1'b0; fcvt_st = 1'b0;
                             end else begin
-                                fcvt_rem_bits = fcvt_sig << (53 - fcvt_rsh);
+                                fcvt_lsh_rem  = 6'd53 - fcvt_rsh;
+                                fcvt_rem_bits = fcvt_sig << fcvt_lsh_rem;
                                 fcvt_g        = fcvt_rem_bits[52];
                                 fcvt_st       = (fcvt_rem_bits[51:0] != 52'd0);
                             end
                         end else begin
-                            fcvt_int_mag = {11'd0, fcvt_sig} << unsigned'(fcvt_exp - 14'sd52);
+                            fcvt_lsh_hi  = 4'(fcvt_exp - 14'sd52);
+                            fcvt_int_mag = {11'd0, fcvt_sig} << fcvt_lsh_hi;
                             fcvt_g       = 1'b0; fcvt_st = 1'b0;
                         end
 
@@ -1333,9 +1340,9 @@ module fursoy_s1_fconv
     end
 
     // -------------------------------------------------------------------------
-    // 4. Lossless Circular Writeback FIFO for Float-to-Integer (16 entries)
+    // 4. Lossless Circular Writeback FIFO for Float-to-Integer (4 entries; max skid = 2 in-flight)
     // -------------------------------------------------------------------------
-    localparam int F2I_FIFO_DEPTH = 16;
+    localparam int F2I_FIFO_DEPTH = 4;
     typedef struct packed {
         logic        valid;
         logic [63:0] data;
@@ -1346,18 +1353,18 @@ module fursoy_s1_fconv
     } f2i_entry_t;
 
     f2i_entry_t f2i_fifo [F2I_FIFO_DEPTH];
-    logic [3:0] f2i_head;
-    logic [3:0] f2i_tail;
-    logic [4:0] f2i_count;
+    logic [1:0] f2i_head;
+    logic [1:0] f2i_tail;
+    logic [2:0] f2i_count;
 
-    assign prf_busy_o = (f2i_count >= 5'd10);
+    assign prf_busy_o = (f2i_count >= 3'd2);
 
     wire prf_head_squashed = recover_valid_i &&
-                             (rob_dist(f2i_fifo[f2i_head].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+                             (rob_dist(f2i_fifo[f2i_head].rob_idx, rob_head_i) > rec_dist_shared);
 
-    wire f2i_pop = (f2i_count > 5'd0) && (!f2i_fifo[f2i_head].valid || prf_head_squashed || !int_wb_busy_i);
+    wire f2i_pop = (f2i_count > 3'd0) && (!f2i_fifo[f2i_head].valid || prf_head_squashed || !int_wb_busy_i);
 
-    assign prf_wb_valid_o     = (f2i_count > 5'd0) && f2i_fifo[f2i_head].valid && !prf_head_squashed && !int_wb_busy_i;
+    assign prf_wb_valid_o     = (f2i_count > 3'd0) && f2i_fifo[f2i_head].valid && !prf_head_squashed && !int_wb_busy_i;
     assign prf_wb_data_o      = f2i_fifo[f2i_head].data;
     assign prf_wb_fflags_o    = f2i_fifo[f2i_head].fflags;
     assign prf_wb_pnew_o      = f2i_fifo[f2i_head].pnew;
@@ -1375,16 +1382,16 @@ module fursoy_s1_fconv
     always_ff @(posedge clk_i) begin
         if (rst_i || flush_valid_i) begin
             for (int k = 0; k < F2I_FIFO_DEPTH; k++) begin
-                f2i_fifo[k] <= '0;
+                f2i_fifo[k].valid <= 1'b0;
             end
-            f2i_head  <= 4'd0;
-            f2i_tail  <= 4'd0;
-            f2i_count <= 5'd0;
+            f2i_head  <= 2'd0;
+            f2i_tail  <= 2'd0;
+            f2i_count <= 3'd0;
         end else begin
             // 1. Branch misprediction recovery squashes
             if (recover_valid_i) begin
                 for (int k = 0; k < F2I_FIFO_DEPTH; k++) begin
-                    if (f2i_fifo[k].valid && (rob_dist(f2i_fifo[k].rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i))) begin
+                    if (f2i_fifo[k].valid && (rob_dist(f2i_fifo[k].rob_idx, rob_head_i) > rec_dist_shared)) begin
                         f2i_fifo[k].valid <= 1'b0;
                     end
                 end
@@ -1392,9 +1399,9 @@ module fursoy_s1_fconv
 
             // 2. FIFO update (Pop and Push)
             begin : blk_f2i_fifo
-                logic [3:0] cur_head;
-                logic [3:0] cur_tail;
-                logic [4:0] cur_count;
+                logic [1:0] cur_head;
+                logic [1:0] cur_tail;
+                logic [2:0] cur_count;
                 logic       f2i_push_squashed;
 
                 cur_head  = f2i_head;
@@ -1403,16 +1410,16 @@ module fursoy_s1_fconv
 
                 if (f2i_pop) begin
                     f2i_fifo[cur_head].valid <= 1'b0;
-                    cur_head  = cur_head + 4'd1;
-                    cur_count = cur_count - 5'd1;
+                    cur_head  = cur_head + 2'd1;
+                    cur_count = cur_count - 3'd1;
                 end
 
-                f2i_push_squashed = recover_valid_i && (rob_dist(f2i_push_entry.rob_idx, rob_head_i) > rob_dist(recover_rob_idx_i, rob_head_i));
+                f2i_push_squashed = recover_valid_i && (rob_dist(f2i_push_entry.rob_idx, rob_head_i) > rec_dist_shared);
 
                 if (f2i_comb_valid && !f2i_push_squashed) begin
                     f2i_fifo[cur_tail] <= f2i_push_entry;
-                    cur_tail  = cur_tail + 4'd1;
-                    cur_count = cur_count + 5'd1;
+                    cur_tail  = cur_tail + 2'd1;
+                    cur_count = cur_count + 3'd1;
                 end
 
                 f2i_head  <= cur_head;

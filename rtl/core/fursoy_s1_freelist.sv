@@ -64,14 +64,22 @@ module fursoy_s1_freelist
 );
 
     // -------------------------------------------------------------------------
-    // Internal Circular FIFO Storage & Pointers (128 entries: p32..p159 at reset)
+    // Internal 4-Banked Circular FIFO Storage (4 banks x 32 x 8b = 128 entries)
+    // Slice-4 S4-M1a: Banking by ptr[1:0] makes every bank strictly 1R1W
+    // (2 consecutive pops + up to 4 consecutive pushes always hit distinct banks),
+    // eliminating the 128-entry 8-way write crossbar (~90% LUT reduction).
     // -------------------------------------------------------------------------
-    preg_t mem_q [FL_CAPACITY];
+    localparam int unsigned BANK_DEPTH = FL_CAPACITY / 4; // 32
+    preg_t bank0_q [BANK_DEPTH];
+    preg_t bank1_q [BANK_DEPTH];
+    preg_t bank2_q [BANK_DEPTH];
+    preg_t bank3_q [BANK_DEPTH];
+
     logic [6:0] head_q;
     logic [6:0] tail_q;
     logic [FL_CNT_W-1:0] count_q;
 
-    // Flush reconstruction scan index (0..159)
+    // Flush reconstruction scan index (0..159, 4 regs/cycle -> 40 cycles)
     logic [7:0] scan_idx_q;
     logic       reconstructing_q;
 
@@ -81,10 +89,27 @@ module fursoy_s1_freelist
     endfunction
 
     // -------------------------------------------------------------------------
-    // Combinational Allocation Read / Readiness
+    // Combinational Allocation Read / Readiness (2 consecutive entries -> 2 distinct banks)
     // -------------------------------------------------------------------------
-    assign alloc_preg_o[0] = mem_q[head_q];
-    assign alloc_preg_o[1] = mem_q[inc128(head_q, 4'd1)];
+    // Per-bank read address: banks 1..3 always read head_q[6:2]; bank 0 reads head_q[6:2]+1 when head_q[1:0]==3
+    wire [4:0] b0_raddr = (head_q[1:0] == 2'd3) ? (head_q[6:2] + 5'd1) : head_q[6:2];
+    wire [4:0] b1_raddr = head_q[6:2];
+    wire [4:0] b2_raddr = head_q[6:2];
+    wire [4:0] b3_raddr = head_q[6:2];
+
+    wire preg_t b0_rdata = bank0_q[b0_raddr];
+    wire preg_t b1_rdata = bank1_q[b1_raddr];
+    wire preg_t b2_rdata = bank2_q[b2_raddr];
+    wire preg_t b3_rdata = bank3_q[b3_raddr];
+
+    always_comb begin
+        case (head_q[1:0])
+            2'd0: begin alloc_preg_o[0] = b0_rdata; alloc_preg_o[1] = b1_rdata; end
+            2'd1: begin alloc_preg_o[0] = b1_rdata; alloc_preg_o[1] = b2_rdata; end
+            2'd2: begin alloc_preg_o[0] = b2_rdata; alloc_preg_o[1] = b3_rdata; end
+            default: begin alloc_preg_o[0] = b3_rdata; alloc_preg_o[1] = b0_rdata; end
+        endcase
+    end
 
     assign alloc_ready_o[0] = !reconstructing_q && (count_q >= 8'd1);
     assign alloc_ready_o[1] = !reconstructing_q && (count_q >= 8'd2);
@@ -95,35 +120,81 @@ module fursoy_s1_freelist
     assign reconstructing_o = reconstructing_q;
 
     // -------------------------------------------------------------------------
-    // Reclamation Push Preparation (up to 4 pushes per cycle)
+    // Unified 4-Wide Push Preparation (Normal Reclamation OR Flush Reconstruction)
     // -------------------------------------------------------------------------
-    logic [2:0] num_pushes;
-    preg_t      push_pregs [4];
+    logic [2:0] norm_num_pushes;
+    preg_t      norm_push_pregs [4];
 
     always_comb begin
-        num_pushes = 3'd0;
+        norm_num_pushes = 3'd0;
         for (int unsigned k = 0; k < 4; k++) begin
-            push_pregs[k] = '0;
+            norm_push_pregs[k] = '0;
         end
 
-        // Retirement Pold pushes
         if (retire_push_valid_i[0] && (retire_push_preg_i[0] != preg_t'(0))) begin
-            push_pregs[num_pushes[1:0]] = retire_push_preg_i[0];
-            num_pushes = num_pushes + 3'd1;
+            norm_push_pregs[norm_num_pushes[1:0]] = retire_push_preg_i[0];
+            norm_num_pushes = norm_num_pushes + 3'd1;
         end
         if (retire_push_valid_i[1] && (retire_push_preg_i[1] != preg_t'(0))) begin
-            push_pregs[num_pushes[1:0]] = retire_push_preg_i[1];
-            num_pushes = num_pushes + 3'd1;
+            norm_push_pregs[norm_num_pushes[1:0]] = retire_push_preg_i[1];
+            norm_num_pushes = norm_num_pushes + 3'd1;
         end
-
-        // Squash Pnew pushes
         if (recover_push_valid_i[0] && (recover_push_preg_i[0] != preg_t'(0))) begin
-            push_pregs[num_pushes[1:0]] = recover_push_preg_i[0];
-            num_pushes = num_pushes + 3'd1;
+            norm_push_pregs[norm_num_pushes[1:0]] = recover_push_preg_i[0];
+            norm_num_pushes = norm_num_pushes + 3'd1;
         end
         if (recover_push_valid_i[1] && (recover_push_preg_i[1] != preg_t'(0))) begin
-            push_pregs[num_pushes[1:0]] = recover_push_preg_i[1];
-            num_pushes = num_pushes + 3'd1;
+            norm_push_pregs[norm_num_pushes[1:0]] = recover_push_preg_i[1];
+            norm_num_pushes = norm_num_pushes + 3'd1;
+        end
+    end
+
+    // Flush Reconstruction Candidate Calculation (4 registers/cycle -> 40 cycles for 160 regs)
+    // Shares the exact same 4-bank 1R1W write ports as normal reclamation!
+    logic [2:0] recon_num_pushes;
+    preg_t      recon_push_pregs [4];
+    always_comb begin
+        recon_num_pushes = 3'd0;
+        for (int unsigned k = 0; k < 4; k++) begin
+            recon_push_pregs[k] = '0;
+        end
+        for (int unsigned c = 0; c < 4; c++) begin
+            logic [7:0] cand_p;
+            cand_p = scan_idx_q + c[7:0];
+            if ((cand_p > 8'd0) && (cand_p < PRF_SIZE[7:0]) && !committed_mask_i[cand_p]) begin
+                recon_push_pregs[recon_num_pushes[1:0]] = cand_p;
+                recon_num_pushes = recon_num_pushes + 3'd1;
+            end
+        end
+    end
+
+    wire [2:0] eff_num_pushes = reconstructing_q ? recon_num_pushes : norm_num_pushes;
+    preg_t     eff_push_pregs [4];
+    always_comb begin
+        for (int unsigned k = 0; k < 4; k++) begin
+            eff_push_pregs[k] = reconstructing_q ? recon_push_pregs[k] : norm_push_pregs[k];
+        end
+    end
+
+    // Rotate 4 consecutive tail writes (tail_q + 0..3) directly into the 4 banks (1 write/bank!)
+    logic       bw_en   [4];
+    logic [4:0] bw_addr [4];
+    preg_t      bw_data [4];
+
+    always_comb begin
+        for (int unsigned b = 0; b < 4; b++) begin
+            bw_en[b]   = 1'b0;
+            bw_addr[b] = 5'd0;
+            bw_data[b] = '0;
+        end
+        for (int unsigned p = 0; p < 4; p++) begin
+            logic [6:0] t_p;
+            t_p = tail_q + 7'(p);
+            if (p[2:0] < eff_num_pushes) begin
+                bw_en[t_p[1:0]]   = 1'b1;
+                bw_addr[t_p[1:0]] = t_p[6:2];
+                bw_data[t_p[1:0]] = eff_push_pregs[p];
+            end
         end
     end
 
@@ -131,24 +202,6 @@ module fursoy_s1_freelist
     logic [1:0] num_pops;
     assign num_pops = (alloc_grant_i == 2'b11) ? 2'd2 :
                       (alloc_grant_i[0])       ? 2'd1 : 2'd0;
-
-    // Flush Reconstruction Candidate Calculation (8 registers/cycle -> 20 cycles for 160 regs)
-    logic [3:0] recon_pushes_comb;
-    preg_t      recon_p_comb [8];
-    always_comb begin
-        recon_pushes_comb = 4'd0;
-        for (int unsigned k = 0; k < 8; k++) begin
-            recon_p_comb[k] = '0;
-        end
-        for (int unsigned c = 0; c < 8; c++) begin
-            logic [7:0] cand_p;
-            cand_p = scan_idx_q + c[7:0];
-            if ((cand_p > 8'd0) && (cand_p < PRF_SIZE[7:0]) && !committed_mask_i[cand_p]) begin
-                recon_p_comb[recon_pushes_comb[2:0]] = cand_p;
-                recon_pushes_comb = recon_pushes_comb + 4'd1;
-            end
-        end
-    end
 
     // -------------------------------------------------------------------------
     // Sequential State Update & Flush Reconstruction FSM
@@ -161,10 +214,13 @@ module fursoy_s1_freelist
             reconstructing_q <= 1'b0;
             scan_idx_q       <= 8'd0;
 
-            // Reset state: p32..p159 (128 free registers) in Free List
+            // Reset state: p32..p159 (128 free registers) striped across 4 banks
             /* verilator lint_off BLKSEQ */
-            for (int unsigned i = 0; i < FL_CAPACITY; i++) begin
-                mem_q[i] = preg_t'(8'd32 + 8'(i));
+            for (int unsigned i = 0; i < BANK_DEPTH; i++) begin
+                bank0_q[i] = preg_t'(8'd32 + {1'b0, i[4:0], 2'd0});
+                bank1_q[i] = preg_t'(8'd32 + {1'b0, i[4:0], 2'd1});
+                bank2_q[i] = preg_t'(8'd32 + {1'b0, i[4:0], 2'd2});
+                bank3_q[i] = preg_t'(8'd32 + {1'b0, i[4:0], 2'd3});
             end
             /* verilator lint_on BLKSEQ */
         end else if (reconstruct_req_i) begin
@@ -174,38 +230,27 @@ module fursoy_s1_freelist
             count_q          <= 8'd0;
             scan_idx_q       <= 8'd0;
             reconstructing_q <= 1'b1;
-        end else if (reconstructing_q) begin
-            // Reconstruct Free List by scanning uncommitted physical registers
-            for (int unsigned c = 0; c < 8; c++) begin
-                if (c[3:0] < recon_pushes_comb) begin
-                    mem_q[inc128(tail_q, c[3:0])] <= recon_p_comb[c];
-                end
-            end
-
-            tail_q  <= inc128(tail_q, recon_pushes_comb);
-            count_q <= count_q + {4'b0, recon_pushes_comb};
-
-            if (scan_idx_q + 8'd8 >= PRF_SIZE[7:0]) begin
-                // Completed scan of all 160 registers
-                reconstructing_q <= 1'b0;
-            end else begin
-                scan_idx_q <= scan_idx_q + 8'd8;
-            end
         end else begin
-            // -----------------------------------------------------------------
-            // Normal Operation: Simultaneous Pops and Pushes
-            // -----------------------------------------------------------------
-            // Apply pushes to tail
-            for (int unsigned p = 0; p < 4; p++) begin
-                if (p < num_pushes) begin
-                    mem_q[inc128(tail_q, p[3:0])] <= push_pregs[p];
-                end
-            end
+            // Unified 1-write-per-bank update (normal OR reconstruction)
+            if (bw_en[0]) bank0_q[bw_addr[0]] <= bw_data[0];
+            if (bw_en[1]) bank1_q[bw_addr[1]] <= bw_data[1];
+            if (bw_en[2]) bank2_q[bw_addr[2]] <= bw_data[2];
+            if (bw_en[3]) bank3_q[bw_addr[3]] <= bw_data[3];
 
-            // Advance pointers
-            tail_q  <= inc128(tail_q, {1'b0, num_pushes});
-            head_q  <= inc128(head_q, {2'b0, num_pops});
-            count_q <= count_q - {6'b0, num_pops} + {5'b0, num_pushes};
+            if (reconstructing_q) begin
+                tail_q  <= inc128(tail_q, {1'b0, recon_num_pushes});
+                count_q <= count_q + {5'b0, recon_num_pushes};
+
+                if (scan_idx_q + 8'd4 >= PRF_SIZE[7:0]) begin
+                    reconstructing_q <= 1'b0;
+                end else begin
+                    scan_idx_q <= scan_idx_q + 8'd4;
+                end
+            end else begin
+                tail_q  <= inc128(tail_q, {1'b0, norm_num_pushes});
+                head_q  <= inc128(head_q, {2'b0, num_pops});
+                count_q <= count_q - {6'b0, num_pops} + {5'b0, norm_num_pushes};
+            end
         end
     end
 
@@ -213,6 +258,15 @@ module fursoy_s1_freelist
     // Invariant Checkers & Simulation Assertions
     // -------------------------------------------------------------------------
 `ifndef SYNTHESIS
+    function automatic preg_t fl_peek(input logic [6:0] idx);
+        case (idx[1:0])
+            2'd0:    return bank0_q[idx[6:2]];
+            2'd1:    return bank1_q[idx[6:2]];
+            2'd2:    return bank2_q[idx[6:2]];
+            default: return bank3_q[idx[6:2]];
+        endcase
+    endfunction
+
     always @(posedge clk_i) begin
         if (!rst_i && !reconstructing_q && !reconstruct_req_i) begin
             // 1. Count must never exceed capacity or underflow
@@ -249,12 +303,19 @@ module fursoy_s1_freelist
                 for (int unsigned e = 0; e < FL_CAPACITY; e++) begin
                     if (e < count_q) begin
                         logic [6:0] p_idx;
+                        preg_t      p_val;
                         p_idx = head_q + e[6:0];
-                        if (fl_seen_mask[mem_q[p_idx]]) begin
+                        case (p_idx[1:0])
+                            2'd0: p_val = bank0_q[p_idx[6:2]];
+                            2'd1: p_val = bank1_q[p_idx[6:2]];
+                            2'd2: p_val = bank2_q[p_idx[6:2]];
+                            default: p_val = bank3_q[p_idx[6:2]];
+                        endcase
+                        if (fl_seen_mask[p_val]) begin
                             $fatal(1, "[FL ASSERTION FAILED] Duplicate physical register p%0d found in Free List!",
-                                   mem_q[p_idx]);
+                                   p_val);
                         end
-                        fl_seen_mask[mem_q[p_idx]] = 1'b1;
+                        fl_seen_mask[p_val] = 1'b1;
                     end
                 end
             end

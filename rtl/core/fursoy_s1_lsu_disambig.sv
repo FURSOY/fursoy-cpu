@@ -326,8 +326,10 @@ module fursoy_s1_lsu_disambig
             h0_m[l] = lq_valid_i[l] && (lq_rob_idx[l] == rob_head_i);
             h1_m[l] = lq_valid_i[l] && (lq_rob_idx[l] == rob_head_next_i);
         end
-        head0_lq_oh      = lsb_onehot16(h0_m);
-        head1_lq_oh      = lsb_onehot16(h1_m);
+        // h0_m / h1_m are already strictly one-hot (or zero) since each valid LQ slot owns a unique ROB entry.
+        // Removing redundant lsb_onehot16 eliminates a 16-stage AOI21/OAI21 ripple chain off rob_head_i.
+        head0_lq_oh      = h0_m;
+        head1_lq_oh      = h1_m;
         head0_lq_found_o = |head0_lq_oh;
         head1_lq_found_o = |head1_lq_oh;
         head0_lq_idx_o   = oh16_to_idx(head0_lq_oh);

@@ -43,6 +43,7 @@ module fursoy_s1_soc
 #(
     /* verilator lint_off UNUSEDPARAM */
     parameter logic [63:0] RESET_PC       = 64'h0000_0000_8000_0000,
+    parameter bit          RVV_EN         = 1'b0,
     parameter logic [63:0] RESET_MTVEC    = 64'h0000_0000_0000_0000,
     /* verilator lint_on UNUSEDPARAM */
     parameter logic [63:0] DRAM_BASE_ADDR = 64'h0000_0000_8000_0000,
@@ -669,7 +670,8 @@ module fursoy_s1_soc
         .AREG_NUM         (AREG_COUNT),
         .ROB_NUM          (ROB_DEPTH),
         .CHKPT_NUM        (NUM_CHECKPOINTS),
-        .SMP_COHERENCE_EN (1'b0)
+        .SMP_COHERENCE_EN (1'b0),
+        .RVV_EN           (RVV_EN)
     ) u_core (
         .clk_i            (clk_i),
         .rst_i            (rst_i),
