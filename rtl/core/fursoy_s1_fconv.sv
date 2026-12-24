@@ -791,7 +791,7 @@ module fursoy_s1_fconv
     // Shared branch-recovery ROB distance (computed once for both FIFOs)
     wire [ROB_IDX_W-1:0] rec_dist_shared = rob_dist(recover_rob_idx_i, rob_head_i);
 
-    // Lossless circular writeback FIFO for FPRF w0_fp (8 entries; max skid = 4 in-flight)
+    // Lossless circular writeback FIFO for FPRF w0_fp (8 entries; max pipeline skid = 6 in-flight: 3 cyc x 2 writers)
     localparam int FPRF_FIFO_DEPTH = 8;
     typedef struct packed {
         logic        valid;
@@ -807,7 +807,8 @@ module fursoy_s1_fconv
     logic [2:0] fprf_tail;
     logic [3:0] fprf_count;
 
-    assign fprf_busy_o = (fprf_count >= 4'd3);
+    // P2-1: Assert busy at count >= 2 (6-slot skid headroom >= 6 max in-flight across P0 int2fp + P4 fconv)
+    assign fprf_busy_o = (fprf_count >= 4'd2);
 
     wire fprf_head_squashed = recover_valid_i &&
                               (rob_dist(fprf_fifo[fprf_head].rob_idx, rob_head_i) > rec_dist_shared);
@@ -898,6 +899,11 @@ module fursoy_s1_fconv
                 fprf_head  <= cur_head;
                 fprf_tail  <= cur_tail;
                 fprf_count <= cur_count;
+`ifndef SYNTHESIS
+                if (cur_count > 4'(FPRF_FIFO_DEPTH)) begin
+                    $fatal(1, "[FCONV ASSERTION FAILED] FPRF FIFO overflow: cur_count=%0d > %0d", cur_count, FPRF_FIFO_DEPTH);
+                end
+`endif
             end
         end
     end
@@ -1340,7 +1346,7 @@ module fursoy_s1_fconv
     end
 
     // -------------------------------------------------------------------------
-    // 4. Lossless Circular Writeback FIFO for Float-to-Integer (4 entries; max skid = 2 in-flight)
+    // 4. Lossless Circular Writeback FIFO for Float-to-Integer (4 entries; max pipeline skid = 3 in-flight)
     // -------------------------------------------------------------------------
     localparam int F2I_FIFO_DEPTH = 4;
     typedef struct packed {
@@ -1357,7 +1363,8 @@ module fursoy_s1_fconv
     logic [1:0] f2i_tail;
     logic [2:0] f2i_count;
 
-    assign prf_busy_o = (f2i_count >= 3'd2);
+    // P2-1: Assert busy at count >= 1 (3-slot skid headroom >= 3 max in-flight f2i ops)
+    assign prf_busy_o = (f2i_count >= 3'd1);
 
     wire prf_head_squashed = recover_valid_i &&
                              (rob_dist(f2i_fifo[f2i_head].rob_idx, rob_head_i) > rec_dist_shared);
@@ -1425,6 +1432,11 @@ module fursoy_s1_fconv
                 f2i_head  <= cur_head;
                 f2i_tail  <= cur_tail;
                 f2i_count <= cur_count;
+`ifndef SYNTHESIS
+                if (cur_count > 3'(F2I_FIFO_DEPTH)) begin
+                    $fatal(1, "[FCONV ASSERTION FAILED] F2I FIFO overflow: cur_count=%0d > %0d", cur_count, F2I_FIFO_DEPTH);
+                end
+`endif
             end
         end
     end

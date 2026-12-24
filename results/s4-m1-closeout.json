@@ -1,0 +1,1516 @@
+{
+  "schema_version": "s4-m1-closeout-v1",
+  "milestone": "S4-M1",
+  "title": "Slice-4 Milestone S4-M1 Closeout: Core LUT Diet, RVV_EN=0 Guard B, ROB Guard A, PRF LVT/LUTRAM, Path #1/#2 Cuts & Single-SHA Verification",
+  "status": "PASS",
+  "generated_utc": "2026-12-24T16:14:37Z",
+  "governing_spec": "docs/architecture/slice4-v1.md (v1.0-FROZEN @ 7ab68a7)",
+  "parent_git_head_pre_s4_m1b_commit": "b7c41de44175af2440c0e165dc3e8d381825aae8",
+  "single_sha_verified": true,
+  "rtl_sha256": "9e48a64e8f748a47a444bcef95c6e162f4e16ecf52f66f908f2fd96b03765e61",
+  "core_rtl_manifest_sha256": "582f683b9f74933b5395ce4c1a9fed5266f5b28a0365a2f0b35e9d72fd423730",
+  "soc_rtl_manifest_sha256": "82a5ffd6bc7c75b002c11020688dd23c99a1a9d6ed6143538e3d7ada58e3ccaf",
+  "cloud_spend_usd": 0.0,
+  "exit_gates": {
+    "projected_u_core_vu47p_luts_le_275k": {
+      "gate": "<= 275,000 VU47P LUTs (post-route)",
+      "measured_post_route": 270236,
+      "measured_post_synth": 273917,
+      "margin_luts": 4764,
+      "pass": true
+    },
+    "all_45_blocks_500mhz_opensta": {
+      "gate": "45/45 blocks >= 500 MHz (WNS >= 0.000 ns, 0 W1216, 0 W441)",
+      "blocks_passed": 45,
+      "blocks_total": 45,
+      "worst_fresh_wns_ns": 0.051,
+      "total_warning_1216": 0,
+      "total_warning_441": 0,
+      "prf_stub_compatible": true,
+      "pass": true
+    },
+    "coremark_non_rvc_zero_ipc_regression": {
+      "gate": ">= 4.64 CM/MHz, 0 CPI conservation errors",
+      "measured_cm_per_mhz": 4.648,
+      "window_mcycle": 2151477,
+      "window_minstret": 3022316,
+      "window_ipc": 1.404763,
+      "cpi_conservation_errors": 0,
+      "pass": true
+    },
+    "sim_speed_guardrail_s4_m1": {
+      "gate": "<= 1.00x of S4-M0 678.0 s (Slice-4 ceiling <= 1.05x)",
+      "uncontended_wall_seconds": 477.97,
+      "baseline_s4_m0_wall_seconds": 678.0,
+      "ratio_vs_s4_m0": 0.705,
+      "pass": true
+    },
+    "informational_45nm_logic_kge": {
+      "target_non_blocking": "<= 2,750 kGE (informational)",
+      "s3b_m2b_baseline_38_leaf_kge": 3491.99,
+      "s4_m1_active_rvv0_38_leaf_kge": 2813.46,
+      "delta_kge": -678.53,
+      "s4_m1_frontend_glue_kge": 94.6,
+      "s4_m1_incl_frontend_glue_kge": 2908.06,
+      "meets_informational_target": false
+    }
+  },
+  "guard_a_rob_cold_offload": {
+    "architecture": "35b hot FF entries_q[128] + 2-bank (even/odd, 64-deep) 1R1W no-reset distributed RAM for 84b rob_cold_t (pc/pold/chkpt_id/is_fp/pold_fp) + dedicated 2-bank head-only 32b inst RAM + rob_dist-ordered parallel pairwise age-matrix oldest_exc_*_q tracker + RVV_EN=0 vector field pruning",
+    "xilinx_xcup_synth": {
+      "ram64m8_instances": 34,
+      "lutram_luts": 272,
+      "logic_luts_lut1_to_6": 18557,
+      "total_xcup_luts": 18829,
+      "fdre_ffs": 4975,
+      "ff_reduction_vs_31616_pct": 84.26
+    },
+    "nangate45_500mhz_sta": {
+      "wns_ns": 0.257,
+      "est_fmax_mhz": 573.7,
+      "logic_kge": 266.31,
+      "delta_kge_vs_s3b_m2b": -305.77
+    },
+    "golden_model_50k_tb": {
+      "status": "pass",
+      "cycles": 55015,
+      "mismatches": 0,
+      "total_retires": 41184,
+      "total_traps": 5155,
+      "total_replays": 596,
+      "total_recoveries": 481,
+      "same_cyc_rec_plus_older_exc": 1,
+      "same_cyc_replay_plus_exc": 11,
+      "multi_port_exc_cycles": 163,
+      "wraparound_retires": 169,
+      "empty_alloc_cycles": 8291,
+      "suite": "s4_m1b_rob_golden_guard_a",
+      "wall_seconds": 3.09
+    }
+  },
+  "guard_b_rvv_en0_pruning": {
+    "synthesized_rvv_modules_in_core": 0,
+    "pruned_modules": [
+      "fursoy_s1_vrf",
+      "fursoy_s1_vrat",
+      "fursoy_s1_vrat_meta",
+      "fursoy_s1_vec_iq",
+      "fursoy_s1_vec_mul",
+      "fursoy_s1_vec_div"
+    ],
+    "vmem_fsm_stripped_from_lsu_queues": true,
+    "core_sram_macros_after_prune": 33,
+    "soc_sram_macros_after_prune": 52,
+    "sram_macros_saved": 16,
+    "sail_lockstep_rvv_en0_guard_b": {
+      "suite": "09_rvv_en0_guard_b",
+      "insts": 319,
+      "traps": 24,
+      "mismatches": 0,
+      "mstatus_vs_ro0_verified": true
+    },
+    "sail_lockstep_rvv_en1_override": {
+      "suites": [
+        "03_rvv_vector",
+        "08_rvv_lmul_vstart_traps"
+      ],
+      "mismatches": 0
+    }
+  },
+  "u_prf_fpga_lvt_lutram": {
+    "architecture": "ifdef FPGA_SYNTH: 4-write-bank LVT (160x2b = 320 FFs) + 160b warm-reset written_q mask + 4 replicated 1R1W no-reset distributed RAM banks per read port; else unchanged 45nm ASIC mem_q[160] array",
+    "prf_stub_compatible": true,
+    "xilinx_xcup_synth_7r_flat": {
+      "baseline_ff_array_xcup_luts": 92267,
+      "baseline_ff_array_fdre": 16384,
+      "baseline_vu47p_m3v2_luts": 24786,
+      "xcup_to_vu47p_logic_ratio": 0.2686,
+      "fpga_synth_ram32m16": 700,
+      "fpga_synth_lutram_luts": 5600,
+      "fpga_synth_logic_luts": 16327,
+      "fpga_synth_total_xcup_luts": 21927,
+      "fpga_synth_ffs": 671,
+      "ff_reduction_pct": 95.9,
+      "calibrated_vu47p_luts": 9985,
+      "delta_vu47p_luts": -14801
+    },
+    "nangate45_500mhz_sta_default_asic": {
+      "wns_ns": 0.839,
+      "est_fmax_mhz": 861.3,
+      "logic_kge": 618.67
+    },
+    "randomized_50k_tb": {
+      "suite": "s4_m1b_prf_tb",
+      "status": "pass",
+      "modes": {
+        "default": {
+          "status": "pass",
+          "cycles": 55000,
+          "checks": 551070,
+          "mismatches": 0,
+          "warm_resets": 5,
+          "waw_collisions": 2662,
+          "raw_bypasses": 35794,
+          "exc_suppressed": 11624,
+          "ack_suppressed": 24641,
+          "mode": "default",
+          "wall_seconds": 0.09
+        },
+        "fpga_synth": {
+          "status": "pass",
+          "cycles": 55000,
+          "checks": 551070,
+          "mismatches": 0,
+          "warm_resets": 5,
+          "waw_collisions": 2662,
+          "raw_bypasses": 35794,
+          "exc_suppressed": 11624,
+          "ack_suppressed": 24641,
+          "mode": "fpga_synth",
+          "wall_seconds": 0.11
+        }
+      }
+    }
+  },
+  "p2_1_fconv_hardening": {
+    "fifo_depths_and_busy_thresholds": "FPRF_FIFO_DEPTH=8 (skid=6, busy>=2), F2I_FIFO_DEPTH=4 (skid=3, busy>=1), ifndef SYNTHESIS overflow $fatal assertions active",
+    "sail_lockstep_stress": {
+      "name": "s4_m1b_fconv_stress",
+      "matched": true,
+      "sail_steps": 8062,
+      "fursoy_events": 8062,
+      "gprs_checked": 5391,
+      "fprs_checked": 2400,
+      "vrfs_checked": 0,
+      "traps_checked": 0,
+      "mismatches": []
+    },
+    "nangate45_500mhz_sta": {
+      "wns_ns": 0.247,
+      "est_fmax_mhz": 570.5,
+      "logic_kge": 24.94
+    }
+  },
+  "lut_proxy_s4_m0_to_s4_m1": {
+    "baseline_s35_m3v2_post_synth_u_core_luts": 448116,
+    "baseline_s35_m3v4_post_route_u_core_luts": 442094,
+    "post_route_scale": 0.98656,
+    "modules": {
+      "fursoy_s1_rob": {
+        "s4_m0_yosys_lut6": 170445,
+        "s4_m1_yosys_lut6": 56434,
+        "s4_m1_yosys_dff": 19695,
+        "s4_m0_vu47p_m3v2_luts": 83058,
+        "s4_m0_calibration_ratio": 0.4873,
+        "s4_m1_direct_calibrated_vu47p_luts": 27500,
+        "delta_vu47p_direct": -55558
+      },
+      "fursoy_s1_fetch_queue": {
+        "s4_m0_yosys_lut6": 30333,
+        "s4_m1_yosys_lut6": 5239,
+        "s4_m1_yosys_dff": 2973,
+        "s4_m0_vu47p_m3v2_luts": 36871,
+        "s4_m0_calibration_ratio": 1.2155,
+        "s4_m1_direct_calibrated_vu47p_luts": 6368,
+        "delta_vu47p_direct": -30503
+      },
+      "fursoy_s1_fconv": {
+        "s4_m0_yosys_lut6": 12193,
+        "s4_m1_yosys_lut6": 8216,
+        "s4_m1_yosys_dff": 1588,
+        "s4_m0_vu47p_m3v2_luts": 25308,
+        "s4_m0_calibration_ratio": 2.0756,
+        "s4_m1_direct_calibrated_vu47p_luts": 17053,
+        "delta_vu47p_direct": -8255
+      },
+      "fursoy_s1_freelist": {
+        "s4_m0_yosys_lut6": 16742,
+        "s4_m1_yosys_lut6": 2440,
+        "s4_m1_yosys_dff": 1055,
+        "s4_m0_vu47p_m3v2_luts": 11568,
+        "s4_m0_calibration_ratio": 0.691,
+        "s4_m1_direct_calibrated_vu47p_luts": 1686,
+        "delta_vu47p_direct": -9882
+      },
+      "fursoy_s1_csr": {
+        "s4_m0_yosys_lut6": 13015,
+        "s4_m1_yosys_lut6": 11354,
+        "s4_m1_yosys_dff": 2993,
+        "s4_m0_vu47p_m3v2_luts": 4516,
+        "s4_m0_calibration_ratio": 0.347,
+        "s4_m1_direct_calibrated_vu47p_luts": 3940,
+        "delta_vu47p_direct": -576
+      },
+      "fursoy_s1_hpm": {
+        "s4_m0_yosys_lut6": 12704,
+        "s4_m1_yosys_lut6": 12704,
+        "s4_m1_yosys_dff": 4169,
+        "s4_m0_vu47p_m3v2_luts": 3718,
+        "s4_m0_calibration_ratio": 0.2927,
+        "s4_m1_direct_calibrated_vu47p_luts": 3718,
+        "delta_vu47p_direct": 0
+      },
+      "fursoy_s1_decode": {
+        "s4_m0_yosys_lut6": 10529,
+        "s4_m1_yosys_lut6": 7395,
+        "s4_m1_yosys_dff": 0,
+        "s4_m0_vu47p_m3v2_luts": null,
+        "s4_m0_calibration_ratio": null,
+        "s4_m1_direct_calibrated_vu47p_luts": null,
+        "delta_vu47p_direct": null
+      },
+      "fursoy_s1_lsu_queues": {
+        "s4_m0_yosys_lut6": 52737,
+        "s4_m1_yosys_lut6": 53989,
+        "s4_m1_yosys_dff": 10077,
+        "s4_m0_vu47p_m3v2_luts": null,
+        "s4_m0_calibration_ratio": null,
+        "s4_m1_direct_calibrated_vu47p_luts": null,
+        "delta_vu47p_direct": null
+      },
+      "fursoy_s1_ks_adder": {
+        "s4_m0_yosys_lut6": 523,
+        "s4_m1_yosys_lut6": 523,
+        "s4_m1_yosys_dff": 0,
+        "s4_m0_vu47p_m3v2_luts": null,
+        "s4_m0_calibration_ratio": null,
+        "s4_m1_direct_calibrated_vu47p_luts": null,
+        "delta_vu47p_direct": null
+      }
+    },
+    "rvv_5_modules_pruned_vu47p_luts": -39929,
+    "u_lsu_queues_delta_vu47p_luts": 1156,
+    "u_decode_delta_vu47p_luts": -1680,
+    "ks_adder_carry8_17_live_scalar_64b_luts": -5500,
+    "u_rob_ram64m8_vu47p_luts": 18829,
+    "u_rob_ram64m8_delta_luts": -64229,
+    "u_prf_lvt_lutram_vu47p_luts": 9985,
+    "u_prf_lvt_lutram_delta_luts": -14801,
+    "projected_u_core_post_synth_ram64m8": 273917,
+    "projected_u_core_post_route_ram64m8": 270236,
+    "projected_u_core_post_synth_mem2reg_upper_bound": 282588,
+    "projected_u_core_post_route_mem2reg_upper_bound": 278790,
+    "net_post_route_reduction_luts": -171858,
+    "net_post_route_reduction_pct": 38.87
+  },
+  "opensta_45_of_45_rollup": {
+    "schema_version": "s4-m1-sta-v1",
+    "rtl_sha256": "9e48a64e8f748a47a444bcef95c6e162f4e16ecf52f66f908f2fd96b03765e61",
+    "prf_stub_compatible": true,
+    "fresh_modules_count": 11,
+    "all_fresh_met_500mhz": true,
+    "total_warning_1216": 0,
+    "total_warning_441": 0,
+    "unexpected_blackboxes_total": 0,
+    "forbidden_arith_cells_total": 0,
+    "rollup_45_blocks": {
+      "core_leaves_total": 38,
+      "core_leaves_active_rvv0": 33,
+      "core_leaves_pruned_rvv0": 5,
+      "uncore_blocks_unchanged_s3b_m3b": 7,
+      "blocks_meeting_500mhz": 45,
+      "all_45_blocks_met_500mhz": true,
+      "s3b_m2b_baseline_38_leaf_logic_kge": 3491.99,
+      "s4_m1_active_rvv0_38_leaf_logic_kge": 2813.46,
+      "s4_m1_frontend_glue_logic_kge": 94.6,
+      "s4_m1_active_rvv0_incl_frontend_glue_logic_kge": 2908.06,
+      "informational_target_kge": 2750.0,
+      "meets_informational_2750_kge": false,
+      "uncore_reference": {
+        "fursoy_s0_uart_fresh": {
+          "mapping_mode": "abc_d800",
+          "cell_count": 1259,
+          "dff_count": 214,
+          "logic_kge": 2.81,
+          "wns_ns": 0.948,
+          "tns_ns": 0.0,
+          "est_fmax_mhz": 950.6,
+          "timing_met_500mhz": true,
+          "warning_1216_count": 0,
+          "warning_441_count": 0,
+          "yosys_mul_cells": 0,
+          "yosys_div_cells": 0,
+          "yosys_mod_cells": 0,
+          "yosys_memwr_cells": 0,
+          "unexpected_blackboxes": [],
+          "peak_rss_mib": 33.4
+        },
+        "unchanged_uncore_baseline_s3b_m3a": {
+          "all_blocks_met_500mhz": true,
+          "blocks_passed": 4,
+          "blocks_total": 4,
+          "coherence_mgr_inclusive_logic_kge": 689.52,
+          "coherence_mgr_gate_kge": 950.0,
+          "coherence_mgr_meets_area_gate": true,
+          "virtio_blk_logic_kge": 48.62,
+          "mmio_xbar_logic_kge": 4.78,
+          "plic_logic_kge": 23.36,
+          "max_peak_rss_mib": 1739.1,
+          "total_warning_1216": 0,
+          "total_warning_441": 0,
+          "unexpected_blackboxes_total": 0
+        },
+        "soc_total_500mhz_blocks": "45/45 (38 unchanged core leaves + 6 unchanged uncore blocks + fursoy_s0_uart @ 950.6 MHz)",
+        "coherence_mgr_total_kge_incl_sram": 1442.65
+      }
+    },
+    "fresh_modules": {
+      "fursoy_s1_ks_adder": {
+        "name": "fursoy_s1_ks_adder",
+        "sv_path": "rtl/core/fursoy_s1_ks_adder.sv",
+        "description": "45nm Kogge-Stone 64b adder (FPGA_SYNTH CARRY8 path untouched on ASIC)",
+        "input_shas": {
+          "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2",
+          "chparam": ""
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 1.07,
+        "sta_seconds": 0.26,
+        "total_runtime_seconds": 1.33,
+        "peak_rss_kib": 32880,
+        "peak_rss_mib": 32.1,
+        "yosys": {
+          "cell_count": 780,
+          "dff_count": 0,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 820.344,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 820.344,
+          "logic_kge": 1.028,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 1.028
+        },
+        "sta": {
+          "wns_ns": 1.01,
+          "tns_ns": 0.0,
+          "max_delay_ns": 0.74,
+          "startpoint": "b_i[0] (input port clocked by clk)",
+          "endpoint": "sum_o[63] (output port clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 1010.1,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T16:59:06Z"
+      },
+      "fursoy_s1_fetch_queue": {
+        "name": "fursoy_s1_fetch_queue",
+        "sv_path": "rtl/core/fursoy_s1_fetch_queue.sv",
+        "description": "S4-M1a compacted 16-entry fetch queue (184b entry, Path #2 bypass removed)",
+        "input_shas": {
+          "fursoy_s1_fetch_queue.sv": "e72bcc35f47949c0acc4a92ec44d3794336a4035e6b96aa3eda8e184e7ee73af",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2",
+          "chparam": ""
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 3.5,
+        "sta_seconds": 0.79,
+        "total_runtime_seconds": 4.29,
+        "peak_rss_kib": 48168,
+        "peak_rss_mib": 47.0,
+        "yosys": {
+          "cell_count": 11802,
+          "dff_count": 2976,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 25860.254,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 25860.254,
+          "logic_kge": 32.4063,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 32.4063
+        },
+        "sta": {
+          "wns_ns": 1.18,
+          "tns_ns": 0.0,
+          "max_delay_ns": 0.729,
+          "startpoint": "_20242_ (rising edge-triggered flip-flop clocked by clk)",
+          "endpoint": "_20247_ (rising edge-triggered flip-flop clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 1219.5,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T16:59:11Z"
+      },
+      "fursoy_s1_freelist": {
+        "name": "fursoy_s1_freelist",
+        "sv_path": "rtl/core/fursoy_s1_freelist.sv",
+        "description": "S4-M1a 4-bank 1R1W striped integer freelist",
+        "input_shas": {
+          "fursoy_s1_freelist.sv": "474647639f816fe3f372ee2b4082a5802d3c8ad645afe1e5e2c8cfeed3f535f1",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2",
+          "chparam": ""
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 3.96,
+        "sta_seconds": 0.53,
+        "total_runtime_seconds": 4.49,
+        "peak_rss_kib": 47804,
+        "peak_rss_mib": 46.7,
+        "yosys": {
+          "cell_count": 6483,
+          "dff_count": 1058,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 10991.12,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 10991.12,
+          "logic_kge": 13.7733,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 13.7733
+        },
+        "sta": {
+          "wns_ns": 0.608,
+          "tns_ns": 0.0,
+          "max_delay_ns": 1.3,
+          "startpoint": "committed_mask_i[13] (input port clocked by clk)",
+          "endpoint": "_12544_ (rising edge-triggered flip-flop clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 718.4,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T16:59:15Z"
+      },
+      "fursoy_s1_fconv": {
+        "name": "fursoy_s1_fconv",
+        "sv_path": "rtl/core/fursoy_s1_fconv.sv",
+        "description": "S4-M1a/b trimmed fconv (FPRF=8 busy>=2, F2I=4 busy>=1, narrowed shifters)",
+        "input_shas": {
+          "fursoy_s1_fconv.sv": "fe57f2dedf1582cb43b09cf88fbf149bd861c59808cf488f63cf5e9bae4f571b",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2_flat",
+          "chparam": "",
+          "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c"
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 18.59,
+        "sta_seconds": 0.81,
+        "total_runtime_seconds": 19.4,
+        "peak_rss_kib": 155232,
+        "peak_rss_mib": 151.6,
+        "yosys": {
+          "cell_count": 12577,
+          "dff_count": 1487,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 19904.248,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 19904.248,
+          "logic_kge": 24.9427,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 24.9427
+        },
+        "sta": {
+          "wns_ns": 0.247,
+          "tns_ns": 0.0,
+          "max_delay_ns": 1.662,
+          "startpoint": "_24417_ (rising edge-triggered flip-flop clocked by clk)",
+          "endpoint": "_23816_ (rising edge-triggered flip-flop clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 570.5,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T16:59:35Z"
+      },
+      "fursoy_s1_decode": {
+        "name": "fursoy_s1_decode",
+        "sv_path": "rtl/core/fursoy_s1_decode.sv",
+        "description": "S4-M1a RVV_EN=0 decoder (vector opcodes/CSRs gated to mcause=2)",
+        "input_shas": {
+          "fursoy_s1_decode.sv": "792707e7cb8fce9000de4e0720056bdf389b7e850292d3e8fed19b940d389cc0",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2_flat",
+          "chparam": "",
+          "fursoy_s1_rvc_expand.sv": "69288e060ff14143141010d27b1535e65fc722ec13e30d2fd9a6c9cf29eb8707"
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 10.7,
+        "sta_seconds": 0.54,
+        "total_runtime_seconds": 11.24,
+        "peak_rss_kib": 124460,
+        "peak_rss_mib": 121.5,
+        "yosys": {
+          "cell_count": 2928,
+          "dff_count": 0,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 3040.38,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 3040.38,
+          "logic_kge": 3.81,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 3.81
+        },
+        "sta": {
+          "wns_ns": 0.589,
+          "tns_ns": 0.0,
+          "max_delay_ns": 1.161,
+          "startpoint": "in1_entry_i[96] (input port clocked by clk)",
+          "endpoint": "uop1_o[68] (output port clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 708.7,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T16:59:45Z"
+      },
+      "fursoy_s1_csr": {
+        "name": "fursoy_s1_csr",
+        "sv_path": "rtl/core/fursoy_s1_csr.sv",
+        "description": "S4-M1a RVV_EN=0 CSR unit (mstatus.VS RO-0, vector CSRs illegal)",
+        "input_shas": {
+          "fursoy_s1_csr.sv": "60962d824e249dd18868cf2d8e42b9505243a4e951fce43ea301e60aebfa3b52",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2_flat",
+          "chparam": "",
+          "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c",
+          "fursoy_s1_pmp.sv": "55c2d99e8bf5515f47d1870089a664d19f88b17e733b892912424dd1d9c63339"
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 22.69,
+        "sta_seconds": 1.79,
+        "total_runtime_seconds": 24.48,
+        "peak_rss_kib": 144968,
+        "peak_rss_mib": 141.6,
+        "yosys": {
+          "cell_count": 20993,
+          "dff_count": 2800,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 32306.498,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 32306.498,
+          "logic_kge": 40.4843,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 40.4843
+        },
+        "sta": {
+          "wns_ns": 0.105,
+          "tns_ns": 0.0,
+          "max_delay_ns": 1.804,
+          "startpoint": "_41460_ (rising edge-triggered flip-flop clocked by clk)",
+          "endpoint": "_38941_ (rising edge-triggered flip-flop clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 527.7,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T17:00:07Z"
+      },
+      "fursoy_s1_hpm": {
+        "name": "fursoy_s1_hpm",
+        "sv_path": "rtl/core/fursoy_s1_hpm.sv",
+        "description": "S4-M0 extended HPM (0x4B..0x51 read-only event counters)",
+        "input_shas": {
+          "fursoy_s1_hpm.sv": "3b733308f8e3f3b70542f32f498da772aa09c5e6d3a92a96733058bd3527a482",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2",
+          "chparam": ""
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 36.18,
+        "sta_seconds": 2.26,
+        "total_runtime_seconds": 38.44,
+        "peak_rss_kib": 379216,
+        "peak_rss_mib": 370.3,
+        "yosys": {
+          "cell_count": 32585,
+          "dff_count": 4168,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 48541.276,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 48541.276,
+          "logic_kge": 60.8287,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 60.8287
+        },
+        "sta": {
+          "wns_ns": 0.62,
+          "tns_ns": 0.0,
+          "max_delay_ns": 1.296,
+          "startpoint": "cpi_br_recover_i (input port clocked by clk)",
+          "endpoint": "_61099_ (rising edge-triggered flip-flop clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 724.6,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T17:00:46Z"
+      },
+      "fursoy_s1_lsu_queues": {
+        "name": "fursoy_s1_lsu_queues",
+        "sv_path": "rtl/core/fursoy_s1_lsu_queues.sv",
+        "description": "S4-M1a LSU Queues (SMP=1, RVV_EN=0 vmem pruned, Path #1 m3_viol_valid_q cut)",
+        "input_shas": {
+          "fursoy_s1_lsu_queues.sv": "ec1b8db94972b676f67f4f75a601388e4c26402e2254859abe453af296f07608",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2_flat",
+          "chparam": "chparam -set SMP_COHERENCE_EN 1 fursoy_s1_lsu_queues;",
+          "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c",
+          "fursoy_s1_lq_payload.sv": "eec789c8daa1a4ac570d4e27eeebdb4d42694f64855a785c50b513e325b35a1f",
+          "fursoy_s1_sq_payload.sv": "f67582fec366a5cac5741f4e246586e838087fd6023383ae354f523ddce1a272",
+          "fursoy_s1_sq_ctrl.sv": "9c65f69991f068f5aaf0276f15b9a9f755e826557bcde49b972f5e2fdc8f1a10",
+          "fursoy_s1_lsu_disambig.sv": "37c753b4b1dd4b349c17cc5c25845d70656080a4d6dba50945ce152f33c53674",
+          "fursoy_s1_slf_lane.sv": "e7a1101f22f8fe13521956868b7869c230e4aa6dd0a0ab4026961ebb2c1e01fd",
+          "fursoy_s1_slf_cam.sv": "f20174d2927e42f394c1574fd1fa320877a446c8871b2ef09b7591555b37d337",
+          "fursoy_s1_pmp_check.sv": "14e445182a0f6874b6d66a7842c406211a6e001611d642d6b9ce4db7ead64227"
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 232.67,
+        "sta_seconds": 9.18,
+        "total_runtime_seconds": 241.85,
+        "peak_rss_kib": 873576,
+        "peak_rss_mib": 853.1,
+        "yosys": {
+          "cell_count": 125091,
+          "dff_count": 10059,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 179091.682,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 179091.682,
+          "logic_kge": 224.4257,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 224.4257
+        },
+        "sta": {
+          "wns_ns": 0.051,
+          "tns_ns": 0.0,
+          "max_delay_ns": 1.865,
+          "startpoint": "rob_head_i[1] (input port clocked by clk)",
+          "endpoint": "_247009_ (rising edge-triggered flip-flop clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 513.1,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T17:04:29Z"
+      },
+      "fursoy_s1_rob": {
+        "name": "fursoy_s1_rob",
+        "sv_path": "rtl/core/fursoy_s1_rob.sv",
+        "description": "S4-M1b Guard A 128-entry ROB (35b hot FF + 2-bank cold/inst + oldest_exc tracker, RVV_EN=0)",
+        "input_shas": {
+          "fursoy_s1_rob.sv": "3d1722a253fdbd158da90c352292dc28741efcd72a251ffb917d026216528e92",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2",
+          "chparam": ""
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 113.29,
+        "sta_seconds": 5.11,
+        "total_runtime_seconds": 118.4,
+        "peak_rss_kib": 752220,
+        "peak_rss_mib": 734.6,
+        "yosys": {
+          "cell_count": 116218,
+          "dff_count": 19695,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 212513.252,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 212513.252,
+          "logic_kge": 266.3073,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 266.3073
+        },
+        "sta": {
+          "wns_ns": 0.257,
+          "tns_ns": 0.0,
+          "max_delay_ns": 1.493,
+          "startpoint": "comp_rob_idx_i[19] (input port clocked by clk)",
+          "endpoint": "retire_exc_val_o[5] (output port clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 573.7,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T17:14:10Z"
+      },
+      "fursoy_s1_prf": {
+        "name": "fursoy_s1_prf",
+        "sv_path": "rtl/core/fursoy_s1_prf.sv",
+        "description": "S4-M1b 160x64b PRF (default 45nm ASIC path; FPGA_SYNTH LVT/LUTRAM verified separately)",
+        "input_shas": {
+          "fursoy_s1_prf.sv": "56fc297480f1ba35b4f075748b406d86bfca99eb52ff1301c823d5ac3c39918d",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2",
+          "chparam": ""
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 172.43,
+        "sta_seconds": 17.74,
+        "total_runtime_seconds": 190.17,
+        "peak_rss_kib": 902232,
+        "peak_rss_mib": 881.1,
+        "yosys": {
+          "cell_count": 303237,
+          "dff_count": 16384,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 493697.862,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 493697.862,
+          "logic_kge": 618.669,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 618.669
+        },
+        "sta": {
+          "wns_ns": 0.839,
+          "tns_ns": 0.0,
+          "max_delay_ns": 0.911,
+          "startpoint": "probe_paddr_i[0] (input port clocked by clk)",
+          "endpoint": "probe_pdata_o[51] (output port clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "est_fmax_mhz": 861.3,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "sram_macro_types": [],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "yosys_mem_cells": 0,
+        "generated_utc": "2026-12-23T17:10:13Z"
+      },
+      "fursoy_s1_frontend": {
+        "name": "fursoy_s1_frontend",
+        "sv_path": "rtl/core/fursoy_s1_frontend.sv",
+        "description": "Frontend glue (F0 GenPC, 4-entry BPU FIFO, F3 RVC aligner, registered KS64 redir, replay token, 15 HPMs; 7 child leaves blackboxed)",
+        "input_shas": {
+          "fursoy_s1_frontend.sv": "9ac1dab9ea7d415baf4039c9e79435c55bfb4ca03c6a4e655378b1e229e4af64",
+          "fursoy_s1_pkg.sv": "5637acbf040236e5691710cc02c888a084ad2ff3b9aabc450e1c72bafdca7d1d",
+          "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c",
+          "fursoy_s1_bpu.sv": "1eb6ade06ec3a714223d1eb0a6c9b2d801860d972807e323d8869c846087c09e",
+          "fursoy_s1_l1i.sv": "037bf0d73ac4ee754f7f831513be2b8d2ca03da7303fe372188ee03bf1c475ab",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "frontend_glue_7bb_v2",
+          "chparam": "SMP_COHERENCE_EN=1"
+        },
+        "status": "ok",
+        "mapping_mode": "abc_d1000",
+        "synth_seconds": 39.79,
+        "sta_seconds": 3.67,
+        "total_runtime_seconds": 43.46,
+        "peak_rss_kib": 195600,
+        "peak_rss_mib": 191.0,
+        "yosys": {
+          "cell_count": 41712,
+          "dff_count": 7465,
+          "sram_macro_counts": {},
+          "sram_macro_total_instances": 0,
+          "logic_area_um2": 75490.534,
+          "sram_area_um2": 0.0,
+          "total_area_um2": 75490.534,
+          "logic_kge": 94.5997,
+          "sram_kge": 0.0,
+          "total_kge_incl_sram": 94.5997
+        },
+        "sta": {
+          "wns_ns": 0.309,
+          "tns_ns": 0.0,
+          "max_delay_ns": 1.607,
+          "startpoint": "u_l1i (rising edge-triggered flip-flop clocked by clk)",
+          "endpoint": "_75926_ (rising edge-triggered flip-flop clocked by clk)"
+        },
+        "sram_launch_path": null,
+        "sram_capture_path": null,
+        "sta_sram_cell_count": 0,
+        "allowed_child_blackboxes": [
+          "fursoy_s1_itlb",
+          "fursoy_s1_ptw",
+          "fursoy_s1_bpu",
+          "fursoy_s1_l1i",
+          "fursoy_s1_fetch_queue",
+          "fursoy_s1_decode",
+          "fursoy_s1_serialization"
+        ],
+        "unexpected_blackboxes": [],
+        "unexpected_blackboxes_count": 0,
+        "forbidden_arith_cells": [],
+        "yosys_memwr_cells": 0,
+        "est_fmax_mhz": 591.4,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "generated_utc": "2026-12-23T17:10:56Z"
+      }
+    },
+    "core_38_leaf_rollup": {
+      "fursoy_s1_prf": {
+        "status": "fresh_s4_m1",
+        "logic_kge_active_rvv0": 618.67,
+        "logic_kge_s3b_m2b_ref": 618.67,
+        "delta_kge": 0.0,
+        "wns_ns": 0.839,
+        "est_fmax_mhz": 861.3,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "dff_count": 16384,
+        "provenance": "fresh_s4_m1_final_sha"
+      },
+      "fursoy_s1_rob": {
+        "status": "fresh_s4_m1",
+        "logic_kge_active_rvv0": 266.31,
+        "logic_kge_s3b_m2b_ref": 572.08,
+        "delta_kge": -305.77,
+        "wns_ns": 0.257,
+        "est_fmax_mhz": 573.7,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "dff_count": 19695,
+        "provenance": "fresh_s4_m1_final_sha"
+      },
+      "fursoy_s1_bpu": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 266.87,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_lsu_queues": {
+        "status": "fresh_s4_m1",
+        "logic_kge_active_rvv0": 224.43,
+        "logic_kge_s3b_m2b_ref": 224.47,
+        "delta_kge": -0.05,
+        "wns_ns": 0.051,
+        "est_fmax_mhz": 513.1,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "dff_count": 10059,
+        "provenance": "fresh_s4_m1_final_sha"
+      },
+      "fursoy_s1_l1d": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 231.4,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_int_iq": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 209.93,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_vrat": {
+        "status": "pruned_rvv_en0",
+        "logic_kge_active_rvv0": 0.0,
+        "logic_kge_rvv1_ref": 130.97,
+        "timing_met_500mhz": true,
+        "provenance": "pruned_when_RVV_EN=0 (RVV_EN=1 baseline >=500 MHz preserved in S3B-M2b)"
+      },
+      "fursoy_s1_mem_iq": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 116.43,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_fetch_queue": {
+        "status": "fresh_s4_m1",
+        "logic_kge_active_rvv0": 32.41,
+        "logic_kge_s3b_m2b_ref": 103.5,
+        "delta_kge": -71.09,
+        "wns_ns": 1.18,
+        "est_fmax_mhz": 1219.5,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "dff_count": 2976,
+        "provenance": "fresh_s4_m1_final_sha"
+      },
+      "fursoy_s1_fprf": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 102.71,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_dtlb": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 99.95,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_vec_iq": {
+        "status": "pruned_rvv_en0",
+        "logic_kge_active_rvv0": 0.0,
+        "logic_kge_rvv1_ref": 81.02,
+        "timing_met_500mhz": true,
+        "provenance": "pruned_when_RVV_EN=0 (RVV_EN=1 baseline >=500 MHz preserved in S3B-M2b)"
+      },
+      "fursoy_s1_itlb": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 77.31,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_rat": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 73.63,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_frat": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 64.89,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_fma": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 63.32,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_hpm": {
+        "status": "fresh_s4_m1",
+        "logic_kge_active_rvv0": 60.83,
+        "logic_kge_s3b_m2b_ref": 60.76,
+        "delta_kge": 0.07,
+        "wns_ns": 0.62,
+        "est_fmax_mhz": 724.6,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "dff_count": 4168,
+        "provenance": "fresh_s4_m1_final_sha"
+      },
+      "fursoy_s1_fconv": {
+        "status": "fresh_s4_m1",
+        "logic_kge_active_rvv0": 24.94,
+        "logic_kge_s3b_m2b_ref": 47.17,
+        "delta_kge": -22.23,
+        "wns_ns": 0.247,
+        "est_fmax_mhz": 570.5,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "dff_count": 1487,
+        "provenance": "fresh_s4_m1_final_sha"
+      },
+      "fursoy_s1_l1i": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 62.67,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_multiplier": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 41.24,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_fp_iq": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 33.89,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_freelist": {
+        "status": "fresh_s4_m1",
+        "logic_kge_active_rvv0": 13.77,
+        "logic_kge_s3b_m2b_ref": 32.57,
+        "delta_kge": -18.8,
+        "wns_ns": 0.608,
+        "est_fmax_mhz": 718.4,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "dff_count": 1058,
+        "provenance": "fresh_s4_m1_final_sha"
+      },
+      "fursoy_s1_csr": {
+        "status": "fresh_s4_m1",
+        "logic_kge_active_rvv0": 40.48,
+        "logic_kge_s3b_m2b_ref": 45.19,
+        "delta_kge": -4.7,
+        "wns_ns": 0.105,
+        "est_fmax_mhz": 527.7,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "dff_count": 2800,
+        "provenance": "fresh_s4_m1_final_sha"
+      },
+      "fursoy_s1_fdiv": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 22.89,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_trt": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 20.16,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_vec_mul": {
+        "status": "pruned_rvv_en0",
+        "logic_kge_active_rvv0": 0.0,
+        "logic_kge_rvv1_ref": 18.66,
+        "timing_met_500mhz": true,
+        "provenance": "pruned_when_RVV_EN=0 (RVV_EN=1 baseline >=500 MHz preserved in S3B-M2b)"
+      },
+      "fursoy_s1_vec_div": {
+        "status": "pruned_rvv_en0",
+        "logic_kge_active_rvv0": 0.0,
+        "logic_kge_rvv1_ref": 13.63,
+        "timing_met_500mhz": true,
+        "provenance": "pruned_when_RVV_EN=0 (RVV_EN=1 baseline >=500 MHz preserved in S3B-M2b)"
+      },
+      "fursoy_s1_port1_buffers": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 10.47,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_vrf": {
+        "status": "pruned_rvv_en0",
+        "logic_kge_active_rvv0": 0.0,
+        "logic_kge_rvv1_ref": 9.65,
+        "timing_met_500mhz": true,
+        "provenance": "pruned_when_RVV_EN=0 (RVV_EN=1 baseline >=500 MHz preserved in S3B-M2b)"
+      },
+      "fursoy_s1_prf_status": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 6.56,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_alu": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 6.34,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_branch_unit": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 2.36,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_ptw": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 3.65,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_decode": {
+        "status": "fresh_s4_m1",
+        "logic_kge_active_rvv0": 3.81,
+        "logic_kge_s3b_m2b_ref": 5.84,
+        "delta_kge": -2.03,
+        "wns_ns": 0.589,
+        "est_fmax_mhz": 708.7,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "dff_count": 0,
+        "provenance": "fresh_s4_m1_final_sha"
+      },
+      "fursoy_s1_fprf_status": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 2.8,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_serialization": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 2.04,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_divider": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 5.23,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      },
+      "fursoy_s1_agu": {
+        "status": "unchanged_s3b_m2b",
+        "logic_kge_active_rvv0": 1.07,
+        "timing_met_500mhz": true,
+        "provenance": "unchanged_since_frozen_s3b_m2b (results/s3b-m2b-closeout.json)"
+      }
+    }
+  },
+  "single_sha_verification_matrix": {
+    "s1_lint": {
+      "status": "pass",
+      "warnings": 0,
+      "errors": 0
+    },
+    "s1_soc_rvv_en1_lint": {
+      "status": "pass",
+      "warnings": 0,
+      "errors": 0
+    },
+    "cl_fursoy_n1_fpga_synth_lint": {
+      "status": "pass",
+      "warnings": 0,
+      "errors": 0
+    },
+    "cl_fursoy_n2_fpga_synth_lint": {
+      "status": "pass",
+      "warnings": 0,
+      "errors": 0
+    },
+    "rob_golden_50k_tb": {
+      "status": "pass",
+      "cycles": 55015,
+      "mismatches": 0
+    },
+    "prf_50k_tb_default_and_fpga_synth": {
+      "status": "pass",
+      "cycles_each": 55000,
+      "checks_each": 551070,
+      "mismatches": 0
+    },
+    "s1_sail_cosim_9_of_9": {
+      "status": "pass",
+      "suites_passed": 9,
+      "suites_total": 9,
+      "mismatches": 0
+    },
+    "fconv_stress_sail_lockstep": {
+      "status": "pass",
+      "steps": 8062,
+      "mismatches": 0
+    },
+    "rvc_20_seed_sail_fuzz": {
+      "status": "pass",
+      "seeds": 20,
+      "retired_insts": 247465,
+      "rvc_insts": 129237,
+      "traps": 700,
+      "mismatches": 0
+    },
+    "riscof_352_of_352": {
+      "status": "pass",
+      "passed": 352,
+      "failed": 0,
+      "per_suite": {
+        "A": {
+          "passed": 18,
+          "failed": 0,
+          "total": 18
+        },
+        "B": {
+          "passed": 32,
+          "failed": 0,
+          "total": 32
+        },
+        "C": {
+          "passed": 33,
+          "failed": 0,
+          "total": 33
+        },
+        "CMO": {
+          "passed": 1,
+          "failed": 0,
+          "total": 1
+        },
+        "D": {
+          "passed": 27,
+          "failed": 0,
+          "total": 27
+        },
+        "D_Zcd": {
+          "passed": 4,
+          "failed": 0,
+          "total": 4
+        },
+        "F": {
+          "passed": 18,
+          "failed": 0,
+          "total": 18
+        },
+        "I": {
+          "passed": 50,
+          "failed": 0,
+          "total": 50
+        },
+        "M": {
+          "passed": 13,
+          "failed": 0,
+          "total": 13
+        },
+        "Zifencei": {
+          "passed": 1,
+          "failed": 0,
+          "total": 1
+        },
+        "hints": {
+          "passed": 31,
+          "failed": 0,
+          "total": 31
+        },
+        "pmp": {
+          "passed": 63,
+          "failed": 0,
+          "total": 63
+        },
+        "privilege": {
+          "passed": 21,
+          "failed": 0,
+          "total": 21
+        },
+        "vm_pmp": {
+          "passed": 4,
+          "failed": 0,
+          "total": 4
+        },
+        "vm_sv39": {
+          "passed": 36,
+          "failed": 0,
+          "total": 36
+        }
+      },
+      "wall_seconds": 452.49
+    },
+    "s35_e4_repros": {
+      "status": "pass",
+      "passed": 12,
+      "total": 12
+    },
+    "s35_deadlock_repros": {
+      "status": "pass",
+      "passed": 4,
+      "total": 4
+    },
+    "rvwmo_litmus_10k_n2": {
+      "status": "pass",
+      "iters_per_pattern": 10000,
+      "patterns": 8,
+      "total_cycles": 35624792,
+      "wall_seconds": 4736.01,
+      "aggregate_ipc": 1.5589,
+      "zero_forbidden": true,
+      "swmr_violations": 0,
+      "sb_full_cycle_coverage": true,
+      "mp_ctrl_iters": 10000,
+      "mp_ctrl_reordered": 0,
+      "litmus_tests": {
+        "MP": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 4999
+        },
+        "SB": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 10000
+        },
+        "LB": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 10000
+        },
+        "IRIW": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 1
+        },
+        "CoRR": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 9966
+        },
+        "CoWR": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 80000
+        },
+        "CoRW": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 5000
+        },
+        "CoWW": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 10000
+        }
+      }
+    },
+    "rvwmo_litmus_10k_n4": {
+      "status": "pass",
+      "iters_per_pattern": 10000,
+      "patterns": 8,
+      "total_cycles": 40204621,
+      "wall_seconds": 10083.648,
+      "aggregate_ipc": 1.8797,
+      "zero_forbidden": true,
+      "swmr_violations": 0,
+      "sb_full_cycle_coverage": true,
+      "mp_ctrl_iters": 10000,
+      "mp_ctrl_reordered": 0,
+      "litmus_tests": {
+        "MP": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 4239
+        },
+        "SB": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 7836
+        },
+        "LB": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 8208
+        },
+        "IRIW": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 3896
+        },
+        "CoRR": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 29971
+        },
+        "CoWR": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 80000
+        },
+        "CoRW": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 4118
+        },
+        "CoWW": {
+          "iters": 10000,
+          "forbidden": 0,
+          "observed": 10000
+        }
+      }
+    },
+    "coremark_non_rvc_uncontended": {
+      "status": "pass",
+      "cm_per_mhz": 4.648,
+      "window_mcycle": 2151477,
+      "window_ipc": 1.404763,
+      "cpi_conservation_errors": 0,
+      "uncontended_wall_seconds": 477.97,
+      "sim_speed_ratio_vs_s4_m0": 0.705
+    }
+  }
+}

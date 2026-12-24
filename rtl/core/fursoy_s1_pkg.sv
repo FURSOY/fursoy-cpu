@@ -223,35 +223,39 @@ package fursoy_s1_pkg;
     } uop_renamed_t;
 
     // -------------------------------------------------------------------------
-    // ROB Entry Structure
+    // ROB Entry Structures (S4-M1b Guard A Hot/Cold Split)
     // -------------------------------------------------------------------------
+    // Hot per-entry FF state (35b): valid/epoch/completed/exception/branch/mem_viol/fflags + rename dest
     typedef struct packed {
         logic       valid;
         areg_t      rd;
         preg_t      pnew;
-        preg_t      pold;
         rob_epoch_t epoch;          // Slot lifetime generation tag
         logic       completed;
         logic       exception;
-        logic [4:0] exc_cause;
-        logic [63:0] exc_val;
         logic       is_branch;
-        chkpt_idx_t chkpt_id;
-        logic       branch_mispred;
         logic       mem_violation;  // Phase B1: Sticky memory-order RAW violation
-        logic [63:0] pc;
-        // Milestone 8 Phase A Floating-Point Extensions
-        logic       is_fp;
         logic       fp_dest_valid;
         fpreg_t     prd_fp;
-        fpreg_t     pold_fp;
         logic [4:0] fflags;
-        // Milestone 8 Phase D Vector Extensions
+    } rob_entry_t;
+
+    // Cold alloc-only-written / retire-only-read ROB payload (84b -> 2-bank 64x84b 1R1W LUTRAM).
+    // inst[31:0] is stored in a dedicated 2-bank 1-read-port (head_q only) RAM inside fursoy_s1_rob.
+    typedef struct packed {
+        logic [63:0] pc;
+        preg_t       pold;
+        chkpt_idx_t  chkpt_id;
+        logic        is_fp;
+        fpreg_t      pold_fp;
+    } rob_cold_t;
+
+    // Optional RVV cold payload (8b, instantiated strictly when RVV_EN=1)
+    typedef struct packed {
         logic       is_vec;
         logic       vec_dest_valid;
         vreg_t      prd_vec;
-        logic [31:0] inst;
-    } rob_entry_t;
+    } rob_vec_cold_t;
 
     // -------------------------------------------------------------------------
     // Milestone 2 Backend Microarchitectural Dimensions

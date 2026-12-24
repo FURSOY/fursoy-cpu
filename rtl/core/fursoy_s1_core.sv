@@ -975,7 +975,8 @@ module fursoy_s1_core
         .PRF_COUNT   (PRF_COUNT),
         .AREG_NUM    (AREG_NUM),
         .ROB_NUM     (ROB_NUM),
-        .CHKPT_NUM   (CHKPT_NUM)
+        .CHKPT_NUM   (CHKPT_NUM),
+        .RVV_EN      (RVV_EN)
     ) u_substrate (
         .clk_i                   (clk_i),
         .rst_i                   (rst_i),

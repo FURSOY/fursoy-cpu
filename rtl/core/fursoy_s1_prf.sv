@@ -2,17 +2,17 @@
 `define FURSOY_S1_PRF_SV
 
 // =============================================================================
-// Fursoy Slice-1 64-bit Physical Register File (PRF) Data Storage — Milestone 2
+// Fursoy Slice-1 64-bit Physical Register File (PRF) Data Storage — S4-M1b
 // =============================================================================
-// Logical 4R2W Physical Register File array (80 x 64-bit registers).
-// Reference: docs/architecture/slice1-m2-backend-v1.md Section 2.1
-//
-// Invariants:
-// - Physical register p0 unconditionally evaluates to 64'd0.
-// - Writes to p0 are strictly suppressed.
-// - PRF data write enable is strictly lifetime-gated by M1 completion ack:
-//     prf_we[w] = wb_valid[w] && comp_ack[w] && (wb_pnew[w] != p0)
-// - Stale completions rejected by M1 (comp_ack == 0) never modify PRF data.
+// Logical 160 x 64-bit Physical Register File (4W, 7R scalar + 2R vec + 1R probe).
+// - Default / 45nm ASIC: unified register array mem_q[PRF_SIZE] (preserves
+//   canonical 45nm 500 MHz OpenSTA & fast Verilator simulation).
+// - `ifdef FPGA_SYNTH (S4-M1b): 4-write-bank LVT (160 x 2b = 320 FFs) +
+//   160b written_q warm-reset mask + 4 replicated 1R1W no-reset distributed RAM
+//   banks per read port (`(* ram_style = "distributed" *)`), inferring native
+//   UltraScale+ LUTRAM (RAM128X1D/RAM64M) with 0-cycle async read, hardwired
+//   p0 == 0, and exact w3 > w2 > w1 > w0 same-cycle bypass.
+// Reference: docs/architecture/slice4-v1.md §3.1
 // =============================================================================
 
 module fursoy_s1_prf
@@ -22,7 +22,7 @@ module fursoy_s1_prf
     input  logic              rst_i,
 
     // -------------------------------------------------------------------------
-    // 6 Read Ports (Register Fetch Stage: RF)
+    // 7 Main Scalar Read Ports (Register Fetch Stage: RF)
     // -------------------------------------------------------------------------
     // Port 0 Operand A & B
     input  preg_t             r0_paddr_i,
@@ -87,21 +87,138 @@ module fursoy_s1_prf
     output logic [63:0]       r8_data_o
 );
 
-    // -------------------------------------------------------------------------
-    // Storage Array (80 x 64-bit)
-    // -------------------------------------------------------------------------
-    logic [63:0] mem_q [PRF_SIZE];
-
     // Gated Write Enables: Strictly lifetime-gated by M1 comp_ack.
-    // Faulting loads (w2_comp_exception_i / w3_comp_exception_i == 1) MUST NOT write PRF data (Section 3.2).
+    // Faulting loads (w2_comp_exception_i / w3_comp_exception_i == 1) MUST NOT write PRF data.
     wire w0_we = w0_valid_i && w0_comp_ack_i && (w0_paddr_i != preg_t'(0)) && (w0_paddr_i < PRF_SIZE[PRF_IDX_W-1:0]);
     wire w1_we = w1_valid_i && w1_comp_ack_i && (w1_paddr_i != preg_t'(0)) && (w1_paddr_i < PRF_SIZE[PRF_IDX_W-1:0]);
     wire w2_we = w2_valid_i && w2_comp_ack_i && !w2_comp_exception_i && (w2_paddr_i != preg_t'(0)) && (w2_paddr_i < PRF_SIZE[PRF_IDX_W-1:0]);
     wire w3_we = w3_valid_i && w3_comp_ack_i && !w3_comp_exception_i && (w3_paddr_i != preg_t'(0)) && (w3_paddr_i < PRF_SIZE[PRF_IDX_W-1:0]);
 
-    // -------------------------------------------------------------------------
-    // Synchronous Array Write
-    // -------------------------------------------------------------------------
+`ifdef FPGA_SYNTH
+    // =========================================================================
+    // FPGA UltraScale+ Path: 4-Write-Bank LVT (320 FFs) + Warm-Reset Valid Mask
+    // (160 FFs) + Replicated 1R1W No-Reset Distributed RAM (RAM128X1D/RAM64M)
+    // =========================================================================
+    // Unused read ports (r7, r8 when RVV_EN=0; probe when tied 0) constant-fold
+    // to 0 LUTs during Vivado synthesis.
+    logic [1:0]          lvt_q [PRF_SIZE];
+    logic [PRF_SIZE-1:0] written_q;
+
+    always_ff @(posedge clk_i) begin
+        if (rst_i) begin
+            written_q <= '0;
+            /* verilator lint_off BLKSEQ */
+            for (int unsigned i = 0; i < PRF_SIZE; i++) begin
+                lvt_q[i] = 2'd0;
+            end
+            /* verilator lint_on BLKSEQ */
+        end else begin
+            // Exact WAW priority order: w3 > w2 > w1 > w0 (matching ASIC array)
+            if (w0_we) begin
+                lvt_q[w0_paddr_i]     <= 2'd0;
+                written_q[w0_paddr_i] <= 1'b1;
+            end
+            if (w1_we) begin
+                lvt_q[w1_paddr_i]     <= 2'd1;
+                written_q[w1_paddr_i] <= 1'b1;
+            end
+            if (w2_we) begin
+                lvt_q[w2_paddr_i]     <= 2'd2;
+                written_q[w2_paddr_i] <= 1'b1;
+            end
+            if (w3_we) begin
+                lvt_q[w3_paddr_i]     <= 2'd3;
+                written_q[w3_paddr_i] <= 1'b1;
+            end
+            written_q[0] <= 1'b0;
+        end
+    end
+
+    localparam int unsigned NUM_RPORTS = 10;
+    preg_t       rp_addr [NUM_RPORTS];
+    logic [63:0] rp_data [NUM_RPORTS];
+
+    assign rp_addr[0] = r0_paddr_i;
+    assign rp_addr[1] = r1_paddr_i;
+    assign rp_addr[2] = r2_paddr_i;
+    assign rp_addr[3] = r3_paddr_i;
+    assign rp_addr[4] = r4_paddr_i;
+    assign rp_addr[5] = r5_paddr_i;
+    assign rp_addr[6] = r6_paddr_i;
+    assign rp_addr[7] = r7_paddr_i;
+    assign rp_addr[8] = r8_paddr_i;
+    assign rp_addr[9] = probe_paddr_i;
+
+    assign r0_data_o     = rp_data[0];
+    assign r1_data_o     = rp_data[1];
+    assign r2_data_o     = rp_data[2];
+    assign r3_data_o     = rp_data[3];
+    assign r4_data_o     = rp_data[4];
+    assign r5_data_o     = rp_data[5];
+    assign r6_data_o     = rp_data[6];
+    assign r7_data_o     = rp_data[7];
+    assign r8_data_o     = rp_data[8];
+    assign probe_pdata_o = rp_data[9];
+
+    for (genvar rp = 0; rp < NUM_RPORTS; rp++) begin : gen_lvt_rp
+        // 4 independent 1R1W no-reset distributed RAM banks (one per write port)
+        (* ram_style = "distributed" *) logic [63:0] bank0_q [PRF_SIZE];
+        (* ram_style = "distributed" *) logic [63:0] bank1_q [PRF_SIZE];
+        (* ram_style = "distributed" *) logic [63:0] bank2_q [PRF_SIZE];
+        (* ram_style = "distributed" *) logic [63:0] bank3_q [PRF_SIZE];
+
+        always_ff @(posedge clk_i) begin
+            if (w0_we) bank0_q[w0_paddr_i] <= w0_data_i;
+        end
+        always_ff @(posedge clk_i) begin
+            if (w1_we) bank1_q[w1_paddr_i] <= w1_data_i;
+        end
+        always_ff @(posedge clk_i) begin
+            if (w2_we) bank2_q[w2_paddr_i] <= w2_data_i;
+        end
+        always_ff @(posedge clk_i) begin
+            if (w3_we) bank3_q[w3_paddr_i] <= w3_data_i;
+        end
+
+        wire [63:0] b0_rd = bank0_q[rp_addr[rp]];
+        wire [63:0] b1_rd = bank1_q[rp_addr[rp]];
+        wire [63:0] b2_rd = bank2_q[rp_addr[rp]];
+        wire [63:0] b3_rd = bank3_q[rp_addr[rp]];
+        wire [1:0]  sel   = lvt_q[rp_addr[rp]];
+        wire        is_wr = written_q[rp_addr[rp]];
+
+        logic [63:0] bank_mux;
+        always_comb begin
+            case (sel)
+                2'd0:    bank_mux = b0_rd;
+                2'd1:    bank_mux = b1_rd;
+                2'd2:    bank_mux = b2_rd;
+                default: bank_mux = b3_rd;
+            endcase
+
+            if (rp_addr[rp] == preg_t'(0)) begin
+                rp_data[rp] = 64'd0;
+            end else if (w3_we && (w3_paddr_i == rp_addr[rp])) begin
+                rp_data[rp] = w3_data_i;
+            end else if (w2_we && (w2_paddr_i == rp_addr[rp])) begin
+                rp_data[rp] = w2_data_i;
+            end else if (w1_we && (w1_paddr_i == rp_addr[rp])) begin
+                rp_data[rp] = w1_data_i;
+            end else if (w0_we && (w0_paddr_i == rp_addr[rp])) begin
+                rp_data[rp] = w0_data_i;
+            end else if (!is_wr) begin
+                rp_data[rp] = 64'd0;
+            end else begin
+                rp_data[rp] = bank_mux;
+            end
+        end
+    end
+`else
+    // =========================================================================
+    // Default / 45nm ASIC Storage Array (160 x 64-bit)
+    // =========================================================================
+    logic [63:0] mem_q [PRF_SIZE];
+
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
             /* verilator lint_off BLKSEQ */
@@ -110,30 +227,14 @@ module fursoy_s1_prf
             end
             /* verilator lint_on BLKSEQ */
         end else begin
-            // Port 0 write
-            if (w0_we) begin
-                mem_q[w0_paddr_i] <= w0_data_i;
-            end
-            // Port 1 write
-            if (w1_we) begin
-                mem_q[w1_paddr_i] <= w1_data_i;
-            end
-            // Port 2 write (Load completion)
-            if (w2_we) begin
-                mem_q[w2_paddr_i] <= w2_data_i;
-            end
-            // Port 3 write (AGU1 Load completion — Milestone 7 Phase A)
-            if (w3_we) begin
-                mem_q[w3_paddr_i] <= w3_data_i;
-            end
-            // Hardwire p0
+            if (w0_we) mem_q[w0_paddr_i] <= w0_data_i;
+            if (w1_we) mem_q[w1_paddr_i] <= w1_data_i;
+            if (w2_we) mem_q[w2_paddr_i] <= w2_data_i;
+            if (w3_we) mem_q[w3_paddr_i] <= w3_data_i;
             mem_q[0] <= 64'd0;
         end
     end
 
-    // -------------------------------------------------------------------------
-    // Read Logic with Same-Cycle Bypass from Active Validated Writes
-    // -------------------------------------------------------------------------
     function automatic logic [63:0] read_prf(
         input preg_t       raddr,
         input logic        we0,
@@ -164,16 +265,17 @@ module fursoy_s1_prf
         end
     endfunction
 
-    assign r0_data_o    = read_prf(r0_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
-    assign r1_data_o    = read_prf(r1_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
-    assign r2_data_o    = read_prf(r2_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
-    assign r3_data_o    = read_prf(r3_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
-    assign r4_data_o    = read_prf(r4_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
-    assign r5_data_o    = read_prf(r5_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
-    assign r6_data_o    = read_prf(r6_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
-    assign r7_data_o    = read_prf(r7_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
-    assign r8_data_o    = read_prf(r8_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+    assign r0_data_o     = read_prf(r0_paddr_i,    w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+    assign r1_data_o     = read_prf(r1_paddr_i,    w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+    assign r2_data_o     = read_prf(r2_paddr_i,    w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+    assign r3_data_o     = read_prf(r3_paddr_i,    w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+    assign r4_data_o     = read_prf(r4_paddr_i,    w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+    assign r5_data_o     = read_prf(r5_paddr_i,    w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+    assign r6_data_o     = read_prf(r6_paddr_i,    w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+    assign r7_data_o     = read_prf(r7_paddr_i,    w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+    assign r8_data_o     = read_prf(r8_paddr_i,    w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
     assign probe_pdata_o = read_prf(probe_paddr_i, w0_we, w0_paddr_i, w0_data_i, w1_we, w1_paddr_i, w1_data_i, w2_we, w2_paddr_i, w2_data_i, w3_we, w3_paddr_i, w3_data_i);
+`endif
 
     // -------------------------------------------------------------------------
     // Simulation Assertions
@@ -181,53 +283,26 @@ module fursoy_s1_prf
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i) begin
         if (!rst_i) begin
-            // 1. p0 must always evaluate to 64'd0
+`ifndef FPGA_SYNTH
             if (mem_q[0] != 64'd0) begin
                 $fatal(1, "[PRF ASSERTION FAILED] mem_q[0] != 0! (%016h)", mem_q[0]);
             end
-            if (r0_paddr_i == preg_t'(0) && r0_data_o != 64'd0) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Read Port 0 returned non-zero for p0: %016h", r0_data_o);
-            end
-            if (r1_paddr_i == preg_t'(0) && r1_data_o != 64'd0) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Read Port 1 returned non-zero for p0: %016h", r1_data_o);
-            end
-            if (r2_paddr_i == preg_t'(0) && r2_data_o != 64'd0) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Read Port 2 returned non-zero for p0: %016h", r2_data_o);
-            end
-            if (r3_paddr_i == preg_t'(0) && r3_data_o != 64'd0) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Read Port 3 returned non-zero for p0: %016h", r3_data_o);
-            end
-            if (r4_paddr_i == preg_t'(0) && r4_data_o != 64'd0) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Read Port 4 returned non-zero for p0: %016h", r4_data_o);
-            end
-            if (r5_paddr_i == preg_t'(0) && r5_data_o != 64'd0) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Read Port 5 returned non-zero for p0: %016h", r5_data_o);
-            end
-            if (r6_paddr_i == preg_t'(0) && r6_data_o != 64'd0) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Read Port 6 returned non-zero for p0: %016h", r6_data_o);
-            end
+`endif
+            if (r0_paddr_i == preg_t'(0) && r0_data_o != 64'd0) $fatal(1, "[PRF ASSERTION FAILED] r0 p0 != 0");
+            if (r1_paddr_i == preg_t'(0) && r1_data_o != 64'd0) $fatal(1, "[PRF ASSERTION FAILED] r1 p0 != 0");
+            if (r2_paddr_i == preg_t'(0) && r2_data_o != 64'd0) $fatal(1, "[PRF ASSERTION FAILED] r2 p0 != 0");
+            if (r3_paddr_i == preg_t'(0) && r3_data_o != 64'd0) $fatal(1, "[PRF ASSERTION FAILED] r3 p0 != 0");
+            if (r4_paddr_i == preg_t'(0) && r4_data_o != 64'd0) $fatal(1, "[PRF ASSERTION FAILED] r4 p0 != 0");
+            if (r5_paddr_i == preg_t'(0) && r5_data_o != 64'd0) $fatal(1, "[PRF ASSERTION FAILED] r5 p0 != 0");
+            if (r6_paddr_i == preg_t'(0) && r6_data_o != 64'd0) $fatal(1, "[PRF ASSERTION FAILED] r6 p0 != 0");
 
-            // 2. Stale completions must NEVER assert write enable
-            if (w0_valid_i && !w0_comp_ack_i && w0_we) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Stale completion on Port 0 asserted PRF write enable!");
-            end
-            if (w1_valid_i && !w1_comp_ack_i && w1_we) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Stale completion on Port 1 asserted PRF write enable!");
-            end
-            if (w2_valid_i && !w2_comp_ack_i && w2_we) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Stale completion on Port 2 asserted PRF write enable!");
-            end
-            if (w3_valid_i && !w3_comp_ack_i && w3_we) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Stale completion on Port 3 asserted PRF write enable!");
-            end
+            if (w0_valid_i && !w0_comp_ack_i && w0_we) $fatal(1, "[PRF ASSERTION FAILED] Stale w0_we!");
+            if (w1_valid_i && !w1_comp_ack_i && w1_we) $fatal(1, "[PRF ASSERTION FAILED] Stale w1_we!");
+            if (w2_valid_i && !w2_comp_ack_i && w2_we) $fatal(1, "[PRF ASSERTION FAILED] Stale w2_we!");
+            if (w3_valid_i && !w3_comp_ack_i && w3_we) $fatal(1, "[PRF ASSERTION FAILED] Stale w3_we!");
 
-            // 3. Faulting load must NEVER assert write enable (Section 3.2, 17.3)
-            if (w2_valid_i && w2_comp_exception_i && w2_we) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Faulting load on Port 2 asserted PRF write enable!");
-            end
-            if (w3_valid_i && w3_comp_exception_i && w3_we) begin
-                $fatal(1, "[PRF ASSERTION FAILED] Faulting load on Port 3 asserted PRF write enable!");
-            end
+            if (w2_valid_i && w2_comp_exception_i && w2_we) $fatal(1, "[PRF ASSERTION FAILED] Faulting w2_we!");
+            if (w3_valid_i && w3_comp_exception_i && w3_we) $fatal(1, "[PRF ASSERTION FAILED] Faulting w3_we!");
         end
     end
 `endif

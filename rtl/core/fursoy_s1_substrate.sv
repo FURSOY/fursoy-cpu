@@ -29,7 +29,8 @@ module fursoy_s1_substrate
     parameter int unsigned PRF_COUNT   = PRF_SIZE,        // 160
     parameter int unsigned AREG_NUM    = AREG_COUNT,      // 32
     parameter int unsigned ROB_NUM     = ROB_DEPTH,       // 128
-    parameter int unsigned CHKPT_NUM   = NUM_CHECKPOINTS  // 8
+    parameter int unsigned CHKPT_NUM   = NUM_CHECKPOINTS, // 8
+    parameter bit          RVV_EN      = 1'b0
 ) (
     input  logic                   clk_i,
     input  logic                   rst_i,
@@ -775,7 +776,8 @@ module fursoy_s1_substrate
 
     // Reorder Buffer
     fursoy_s1_rob #(
-        .CAPACITY(ROB_NUM)
+        .CAPACITY(ROB_NUM),
+        .RVV_EN  (RVV_EN)
     ) u_rob (
         .clk_i                (clk_i),
         .rst_i                (rst_i),

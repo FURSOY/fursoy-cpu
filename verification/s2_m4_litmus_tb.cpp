@@ -78,6 +78,7 @@ int main(int argc, char **argv) {
   }
   const char *elf_path = argv[1];
   uint64_t max_cycles = (argc >= 3) ? std::stoull(argv[2], nullptr, 0) : 1200000ULL;
+  std::string only_pattern = (argc >= 4) ? std::string(argv[3]) : std::string();
 
   std::vector<uint8_t> ram(RAM_SIZE, 0);
   load_elf(elf_path, ram);
@@ -272,6 +273,7 @@ int main(int argc, char **argv) {
   bool all_tests_present = true;
   bool zero_forbidden = true;
   for (const char *t : req_tests) {
+    if (!only_pattern.empty() && only_pattern != t) continue;
     if (litmus_forbidden.find(t) == litmus_forbidden.end()) all_tests_present = false;
     else if (litmus_forbidden[t] != 0) zero_forbidden = false;
   }

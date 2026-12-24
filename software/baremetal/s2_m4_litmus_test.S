@@ -24,6 +24,10 @@
 #define LITMUS_ITERS 128
 #endif
 
+#ifndef LITMUS_PATTERN_MASK
+#define LITMUS_PATTERN_MASK 0xFF
+#endif
+
 #define LITMUS_STR_INNER(x) #x
 #define LITMUS_STR(x) LITMUS_STR_INNER(x)
 
@@ -99,6 +103,7 @@ _start:
 .Linit_done:
     call litmus_barrier
 
+#if (LITMUS_PATTERN_MASK & 0x01)
     /* =========================================================================
      * TEST 1A: Ordered MP (Message Passing)
      *   Writer: sd tag, (X); fence rw, w; sd tag, (Y)
@@ -267,6 +272,7 @@ _start:
     mv   a1, t2
     mv   a2, t3
     call print_litmus_line
+#endif /* LITMUS_PATTERN_MASK & 0x01 (MP + MP_CTRL) */
 
     /* =========================================================================
      * TEST 2: SB (Store Buffering, fence rw, rw)
@@ -275,6 +281,7 @@ _start:
      *   Forbidden: r0 == 0 && r1 == 0
      * ========================================================================= */
 .Lsb_start:
+#if (LITMUS_PATTERN_MASK & 0x02)
     li   s10, 1
     li   s2, 0                  /* forbid_sb */
     li   s3, 0                  /* obs_sb_asym (0,1 or 1,0) */
@@ -348,6 +355,7 @@ _start:
     mv   a1, s2
     mv   a2, s3
     call print_litmus_line
+#endif /* LITMUS_PATTERN_MASK & 0x02 (SB) */
 
     /* =========================================================================
      * TEST 3: LB (Load Buffering, fence r, rw)
@@ -356,6 +364,7 @@ _start:
      *   Forbidden: r0 == 1 && r1 == 1
      * ========================================================================= */
 .Llb_start:
+#if (LITMUS_PATTERN_MASK & 0x04)
     li   s10, 1
     li   s2, 0                  /* forbid_lb */
     li   s3, 0                  /* obs_lb_nonzero */
@@ -429,6 +438,7 @@ _start:
     mv   a1, s2
     mv   a2, s3
     call print_litmus_line
+#endif /* LITMUS_PATTERN_MASK & 0x04 (LB) */
 
     /* =========================================================================
      * TEST 4: IRIW (Multi-Copy Atomicity)
@@ -439,6 +449,7 @@ _start:
      *           Forbidden: H_A sees Y==0 && H_B sees X==0 (or self-read == 0)
      * ========================================================================= */
 .Liriw_start:
+#if (LITMUS_PATTERN_MASK & 0x08)
     li   s10, 1
     li   s2, 0                  /* forbid_iriw */
     li   s3, 0                  /* obs_iriw_both1 */
@@ -604,12 +615,14 @@ _start:
     mv   a1, s2
     mv   a2, s3
     call print_litmus_line
+#endif /* LITMUS_PATTERN_MASK & 0x08 (IRIW) */
 
     /* =========================================================================
      * TEST 5: CoRR (Read-Read Coherence, 256 rounds x 8 monotonic steps)
      *   Writer writes 1..8 monotonically; readers check r2 >= r1 on back-to-back reads
      * ========================================================================= */
 .Lcorr_start:
+#if (LITMUS_PATTERN_MASK & 0x10)
     li   s10, 1
     li   s2, 0                  /* forbid_corr */
     li   s3, 0                  /* obs_corr_nonzero */
@@ -682,6 +695,7 @@ _start:
     mv   a1, t2
     mv   a2, t3
     call print_litmus_line
+#endif /* LITMUS_PATTERN_MASK & 0x10 (CoRR) */
 
     /* =========================================================================
      * TEST 6: CoWR (Write-Read Coherence, 256 rounds x 8 writes)
@@ -689,6 +703,7 @@ _start:
      *   Readers: verify monotonic reads across k = 1..8
      * ========================================================================= */
 .Lcowr_start:
+#if (LITMUS_PATTERN_MASK & 0x20)
     li   s10, 1
     li   s2, 0                  /* forbid_cowr */
     li   s3, 0                  /* obs_cowr_checks */
@@ -763,6 +778,7 @@ _start:
     mv   a1, t2
     mv   a2, t3
     call print_litmus_line
+#endif /* LITMUS_PATTERN_MASK & 0x20 (CoWR) */
 
     /* =========================================================================
      * TEST 7: CoRW (Read-Write Coherence)
@@ -771,6 +787,7 @@ _start:
      *   Forbidden: r0 == 1 && final(X) != 2
      * ========================================================================= */
 .Lcorw_start:
+#if (LITMUS_PATTERN_MASK & 0x40)
     li   s10, 1
     li   s2, 0                  /* forbid_corw */
     li   s3, 0                  /* obs_corw_r0_1 */
@@ -839,11 +856,13 @@ _start:
     mv   a1, s2
     mv   a2, s3
     call print_litmus_line
+#endif /* LITMUS_PATTERN_MASK & 0x40 (CoRW) */
 
     /* =========================================================================
      * TEST 8: CoWW (Write-Write Coherence: Convergence + 2W vs 2R Ordering)
      * ========================================================================= */
 .Lcoww_start:
+#if (LITMUS_PATTERN_MASK & 0x80)
     li   s10, 1
     li   s2, 0                  /* forbid_coww */
     li   s3, 0                  /* obs_coww_rounds */
@@ -951,13 +970,16 @@ _start:
     j    .Lcoww_loop
 
 .Lcoww_done:
-    bnez s0, .Lfinal_sync
+    bnez s0, .Lall_pass_check
     bnez s2, litmus_fail
     la   a0, msg_coww_prefix
     mv   a1, s2
     mv   a2, s3
     call print_litmus_line
+#endif /* LITMUS_PATTERN_MASK & 0x80 (CoWW) */
 
+.Lall_pass_check:
+    bnez s0, .Lfinal_sync
     la   a0, msg_all_pass
     call uart_puts
 

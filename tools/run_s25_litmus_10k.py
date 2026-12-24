@@ -10,6 +10,7 @@ enforcement (SWMR, metadata, inclusion, and data-coherence invariants).
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import json
 import os
@@ -93,9 +94,10 @@ def read_host_mem_info_kib() -> dict[str, int]:
     return out
 
 
-def compile_litmus_elf(num_harts: int, iters: int) -> Path:
+def compile_litmus_elf(num_harts: int, iters: int, pattern_mask: int = 0xFF, tag: str = "") -> Path:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    elf = BUILD_DIR / f"s2_m4_litmus_n{num_harts}_i{iters}.elf"
+    suffix = f"_{tag}" if tag else ""
+    elf = BUILD_DIR / f"s2_m4_litmus_n{num_harts}_i{iters}{suffix}.elf"
     cmd = [
         "riscv64-unknown-elf-gcc",
         "-march=rv64ima_zicsr_zifencei",
@@ -106,6 +108,7 @@ def compile_litmus_elf(num_harts: int, iters: int) -> Path:
         "-ffreestanding",
         f"-DNUM_HARTS={num_harts}",
         f"-DLITMUS_ITERS={iters}",
+        f"-DLITMUS_PATTERN_MASK=0x{pattern_mask:02x}",
         "-T",
         str(ROOT / "software/baremetal/s2_link.ld"),
         str(ROOT / "software/baremetal/s2_m4_litmus_test.S"),
@@ -115,7 +118,7 @@ def compile_litmus_elf(num_harts: int, iters: int) -> Path:
     rc, out = run_cmd(cmd, timeout_s=120)
     if rc != 0:
         raise RuntimeError(
-            f"Litmus ELF build failed for N={num_harts}, iters={iters}:\n{out}"
+            f"Litmus ELF build failed for N={num_harts}, iters={iters}, mask=0x{pattern_mask:02x}:\n{out}"
         )
     return elf
 
@@ -315,6 +318,151 @@ def run_single_config(
     return result
 
 
+def run_parallel_patterns_config(
+    num_harts: int,
+    iters: int,
+    max_cycles: int,
+    threads: int,
+    jobs: int,
+    pattern_workers: int,
+) -> dict[str, Any]:
+    print(
+        f"[S2.5-M2b] Preparing PARALLEL-PATTERNS N={num_harts} (iters={iters}, threads={threads}, "
+        f"pattern_workers={pattern_workers}, build_jobs={jobs})",
+        flush=True,
+    )
+    exe, soc_build_s, link_s, soc_rebuilt = build_sim_binary(num_harts, threads, jobs)
+    pattern_specs = [(idx, name, 1 << idx) for idx, name in enumerate(REQUIRED_TESTS)]
+    elfs = {
+        name: compile_litmus_elf(num_harts, iters, pattern_mask=mask, tag=name.lower())
+        for _, name, mask in pattern_specs
+    }
+
+    started_at = utc_now_iso()
+    t0 = time.monotonic()
+    cur_sha = compute_rtl_sha256()
+    cache_dir = BUILD_DIR / "pattern_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def _run_one(name: str) -> dict[str, Any]:
+        cpath = cache_dir / f"{cur_sha[:16]}_n{num_harts}_i{iters}_{name.lower()}.json"
+        if cpath.exists():
+            try:
+                cached = json.loads(cpath.read_text(encoding="utf-8"))
+                if cached.get("ok") and cached.get("rtl_sha256") == cur_sha:
+                    pcyc = int(cached["sim"].get("cycles", 0))
+                    entry = cached["sim"].get("litmus_tests", {}).get(name, {})
+                    print(
+                        f"[N={num_harts}][{name:4s}] CACHED-PASS cycles={pcyc} wall_s={cached['wall_s']:.1f} "
+                        f"iters={entry.get('iters', 0)} forbid={entry.get('forbidden', -1)} obs={entry.get('observed', 0)}",
+                        flush=True,
+                    )
+                    return cached
+            except Exception:
+                pass
+        cmd = [str(exe), str(elfs[name]), str(max_cycles), name]
+        pt0 = time.monotonic()
+        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, errors="replace")
+        pwall = time.monotonic() - pt0
+        sim_json = extract_last_json(proc.stdout + "\n" + proc.stderr)
+        pcyc = int(sim_json.get("cycles", 0))
+        entry = sim_json.get("litmus_tests", {}).get(name, {})
+        ok = (
+            proc.returncode == 0
+            and sim_json.get("status") == "pass"
+            and bool(sim_json.get("all_tests_present"))
+            and bool(sim_json.get("zero_forbidden"))
+            and bool(sim_json.get("all_harts_ok"))
+            and bool(sim_json.get("sb_ok"))
+            and not bool(sim_json.get("watchdog_stall", False))
+            and int(entry.get("iters", 0)) == iters
+            and int(entry.get("forbidden", -1)) == 0
+            and int(sim_json.get("swmr_violations", -1)) == 0
+            and int(sim_json.get("metadata_violations", -1)) == 0
+            and int(sim_json.get("inclusion_violations", -1)) == 0
+            and int(sim_json.get("data_coherence_violations", -1)) == 0
+            and pcyc > 0
+            and int(sim_json.get("sb_cycle_checks", 0)) == pcyc
+            and (name != "MP" or int(sim_json.get("mp_ctrl_iters", 0)) == iters)
+        )
+        print(
+            f"[N={num_harts}][{name:4s}] {'PASS' if ok else 'FAIL'} cycles={pcyc} wall_s={pwall:.1f} "
+            f"cyc/s={(pcyc / pwall) if pwall > 0 else 0:.1f} iters={entry.get('iters', 0)} "
+            f"forbid={entry.get('forbidden', -1)} obs={entry.get('observed', 0)}",
+            flush=True,
+        )
+        rec = {"name": name, "ok": ok, "rc": proc.returncode, "wall_s": round(pwall, 3), "rtl_sha256": cur_sha, "sim": sim_json}
+        if ok:
+            cpath.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+        return rec
+
+    per_pat: dict[str, dict[str, Any]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=pattern_workers) as ex:
+        futs = {ex.submit(_run_one, name): name for _, name, _ in pattern_specs}
+        for fut in concurrent.futures.as_completed(futs):
+            res = fut.result()
+            per_pat[res["name"]] = res
+
+    wall_s = time.monotonic() - t0
+    finished_at = utc_now_iso()
+
+    total_cycles = sum(int(per_pat[n]["sim"].get("cycles", 0)) for n in REQUIRED_TESTS)
+    total_sb_checks = sum(int(per_pat[n]["sim"].get("sb_cycle_checks", 0)) for n in REQUIRED_TESTS)
+    per_hart_commits = [
+        sum(int(per_pat[n]["sim"].get("per_hart_commits", [0] * num_harts)[h]) for n in REQUIRED_TESTS)
+        for h in range(num_harts)
+    ]
+    total_commits = sum(per_hart_commits)
+    litmus_tests = {n: per_pat[n]["sim"]["litmus_tests"][n] for n in REQUIRED_TESTS}
+    mp_sim = per_pat["MP"]["sim"]
+    all_ok = all(per_pat[n]["ok"] for n in REQUIRED_TESTS)
+
+    result = {
+        "num_harts": num_harts,
+        "execution_mode": "parallel_patterns_per_cycle_swmr",
+        "pattern_workers": pattern_workers,
+        "verilator_threads": threads,
+        "iters_per_test": iters,
+        "max_cycles": max_cycles,
+        "status": "pass" if all_ok else "fail",
+        "exit_code": 0 if all_ok else 1,
+        "started_at_utc": started_at,
+        "finished_at_utc": finished_at,
+        "soc_rebuilt": soc_rebuilt,
+        "soc_build_seconds": round(soc_build_s, 3),
+        "link_seconds": round(link_s, 3),
+        "wall_seconds": round(wall_s, 3),
+        "cycles": total_cycles,
+        "aggregate_cycles_per_second": round((total_cycles / wall_s) if wall_s > 0 else 0.0, 2),
+        "total_commits": total_commits,
+        "aggregate_ipc": round((total_commits / total_cycles) if total_cycles > 0 else 0.0, 4),
+        "per_hart_commits": per_hart_commits,
+        "all_tests_present": True,
+        "zero_forbidden": all(int(litmus_tests[n].get("forbidden", -1)) == 0 for n in REQUIRED_TESTS),
+        "iters_verified": all(int(litmus_tests[n].get("iters", 0)) == iters for n in REQUIRED_TESTS),
+        "all_harts_ok": all(c > 0 for c in per_hart_commits),
+        "sb_ok": all(bool(per_pat[n]["sim"].get("sb_ok")) for n in REQUIRED_TESTS),
+        "sb_full_cycle_coverage": (total_cycles > 0 and total_sb_checks == total_cycles),
+        "watchdog_stall": any(bool(per_pat[n]["sim"].get("watchdog_stall")) for n in REQUIRED_TESTS),
+        "swmr_violations": sum(int(per_pat[n]["sim"].get("swmr_violations", 0)) for n in REQUIRED_TESTS),
+        "metadata_violations": sum(int(per_pat[n]["sim"].get("metadata_violations", 0)) for n in REQUIRED_TESTS),
+        "inclusion_violations": sum(int(per_pat[n]["sim"].get("inclusion_violations", 0)) for n in REQUIRED_TESTS),
+        "data_coherence_violations": sum(int(per_pat[n]["sim"].get("data_coherence_violations", 0)) for n in REQUIRED_TESTS),
+        "sb_cycle_checks": total_sb_checks,
+        "mp_ctrl_iters": int(mp_sim.get("mp_ctrl_iters", 0)),
+        "mp_ctrl_reordered": int(mp_sim.get("mp_ctrl_reordered", 0)),
+        "mp_ctrl_seen11": int(mp_sim.get("mp_ctrl_seen11", 0)),
+        "litmus_tests": litmus_tests,
+        "per_pattern_wall_seconds": {n: per_pat[n]["wall_s"] for n in REQUIRED_TESTS},
+    }
+    print(
+        f"[S2.5-M2b] Finished PARALLEL N={num_harts}: status={result['status']} total_cycles={total_cycles} "
+        f"wall_s={wall_s:.1f} agg_cyc/s={result['aggregate_cycles_per_second']:.1f} ipc={result['aggregate_ipc']:.4f}",
+        flush=True,
+    )
+    return result
+
+
 def build_combined_report(
     configs: dict[str, dict[str, Any]],
     rtl_sha256: str,
@@ -389,6 +537,8 @@ def main() -> int:
     parser.add_argument("--threads", type=int, default=None, help="Verilator thread count override (default: N=2->4, N=4->2)")
     parser.add_argument("--jobs", type=int, default=None, help="Parallel build jobs for Verilator SoC build")
     parser.add_argument("--prebuild-only", action="store_true", help="Only compile ELFs, SoC libs, and testbench binaries")
+    parser.add_argument("--parallel-patterns", action="store_true", help="Run the 8 independent 10k-iter patterns in parallel")
+    parser.add_argument("--pattern-workers", type=int, default=8, help="Worker count for --parallel-patterns (default: 8)")
     parser.add_argument("--out-report", type=Path, default=DEFAULT_REPORT)
     parser.add_argument("--merge-reports", nargs="+", type=Path, default=None, help="Merge per-config JSON reports into --out-report")
     args = parser.parse_args()
@@ -402,15 +552,26 @@ def main() -> int:
 
     configs: dict[str, dict[str, Any]] = {}
     for n in harts_list:
-        threads = default_threads_for(n, args.threads)
-        configs[f"n{n}"] = run_single_config(
-            num_harts=n,
-            iters=args.iters,
-            max_cycles=args.max_cycles,
-            threads=threads,
-            jobs=jobs,
-            prebuild_only=args.prebuild_only,
-        )
+        if args.parallel_patterns:
+            threads = args.threads if (args.threads is not None and args.threads > 0) else 1
+            configs[f"n{n}"] = run_parallel_patterns_config(
+                num_harts=n,
+                iters=args.iters,
+                max_cycles=args.max_cycles,
+                threads=threads,
+                jobs=jobs,
+                pattern_workers=args.pattern_workers,
+            )
+        else:
+            threads = default_threads_for(n, args.threads)
+            configs[f"n{n}"] = run_single_config(
+                num_harts=n,
+                iters=args.iters,
+                max_cycles=args.max_cycles,
+                threads=threads,
+                jobs=jobs,
+                prebuild_only=args.prebuild_only,
+            )
 
     report = build_combined_report(
         configs=configs,
