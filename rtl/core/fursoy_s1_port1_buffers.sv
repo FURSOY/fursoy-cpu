@@ -65,7 +65,8 @@ module fursoy_s1_port1_buffers
     output rob_idx_t          wb_rob_idx_o,
     output rob_epoch_t        wb_rob_epoch_o,
     output logic              alu1_wb_stall_o,
-    output logic              p1_buf_idle_o
+    output logic              p1_buf_idle_o,
+    output logic              mul_fast_ok_o
 );
 
     typedef struct packed {
@@ -158,6 +159,9 @@ module fursoy_s1_port1_buffers
     assign p1_buf_idle_o   = !div_buf_q.valid &&
                              !mul_q[0].valid && !mul_q[1].valid && !mul_q[2].valid &&
                              !alu1_q[0].valid && !alu1_q[1].valid && !alu1_q[2].valid;
+    // S4-M2: Raw div_buf + mul_q empty check guarantees stage1/2 mul bypasses directly to WB
+    assign mul_fast_ok_o   = !div_buf_q.valid &&
+                             !mul_q[0].valid && !mul_q[1].valid && !mul_q[2].valid;
     assign alu1_wb_stall_o = (alu1_ready || (alu1_valid_i && !alu1_in_squashed)) &&
                              (div_ready || div_bypass || mul_ready || mul_bypass);
 
@@ -248,9 +252,12 @@ module fursoy_s1_port1_buffers
     end
 
     // Pre-issue credit rules:
+    // S4-M2: Hold DIV issue while any MUL is in flight so deterministic Stage-1/2 MUL early wakeup
+    // is never delayed by a corner-case 1-cycle DIV colliding at Port-1 WB (zero deadlock: MUL drains in <=3 cyc).
     assign can_issue_mul_o  = (mul_free_cnt > mul_in_flight_i) && !flush_valid_i;
     assign can_issue_alu1_o = (alu1_free_cnt > {1'b0, alu1_in_flight_i}) && !flush_valid_i;
-    assign can_issue_div_o  = !divider_busy_i && !div_buf_q.valid && !div_valid_i && !flush_valid_i;
+    assign can_issue_div_o  = !divider_busy_i && !div_buf_q.valid && !div_valid_i &&
+                              (mul_in_flight_i == 3'd0) && !flush_valid_i;
 
     // -------------------------------------------------------------------------
     // Combinational Pop -> Push Next-State Logic (E4-2, E4-5)

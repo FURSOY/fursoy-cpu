@@ -70,6 +70,7 @@ struct RobInputs {
     uint8_t  alloc_prd_fp[2] = {};
     uint8_t  alloc_pold_fp[2] = {};
     uint32_t alloc_inst[2] = {};
+    uint8_t  alloc_autocomp = 0;
 
     uint8_t  comp_valid = 0;
     uint8_t  comp_rob_idx[5] = {};
@@ -81,6 +82,8 @@ struct RobInputs {
 
     uint8_t  p0_br_chk_rob_idx = 0;
     uint8_t  p0_br_chk_epoch = 0;
+    uint8_t  p1_br_chk_rob_idx = 0;
+    uint8_t  p1_br_chk_epoch = 0;
 
     bool     retire_ready = true;
     bool     irq_pending = false;
@@ -101,6 +104,7 @@ struct RobOutputs {
     uint8_t  alloc_ready = 0;
     uint8_t  comp_ack = 0;
     bool     p0_br_chk_ack = false;
+    bool     p1_br_chk_ack = false;
     bool     retire_replay = false;
     uint64_t retire_replay_pc = 0;
     uint8_t  retire_valid = 0;
@@ -190,6 +194,9 @@ struct RobRef {
         o.p0_br_chk_ack = e[in.p0_br_chk_rob_idx].valid &&
                           !e[in.p0_br_chk_rob_idx].completed &&
                           (e[in.p0_br_chk_rob_idx].epoch == in.p0_br_chk_epoch);
+        o.p1_br_chk_ack = e[in.p1_br_chk_rob_idx].valid &&
+                          !e[in.p1_br_chk_rob_idx].completed &&
+                          (e[in.p1_br_chk_rob_idx].epoch == in.p1_br_chk_epoch);
 
         const RefEntry& e0 = e[head];
         const RefEntry& e1 = e[head_next];
@@ -386,7 +393,7 @@ struct RobRef {
                     en.pold = in.alloc_pold[lane];
                     en.epoch = slot_epoch[dst];
                     slot_epoch[dst] = static_cast<uint8_t>((slot_epoch[dst] + 1) & 0xF);
-                    en.completed = false;
+                    en.completed = ((in.alloc_autocomp >> lane) & 1) != 0;
                     en.exception = false;
                     en.exc_cause = 0;
                     en.exc_val = 0;
@@ -427,6 +434,7 @@ static void drive_dut(Vfursoy_s1_rob* dut, const RobInputs& in) {
     dut->alloc_vec_dest_valid_i = 0;
     dut->alloc_prd_vec_i[0] = 0;
     dut->alloc_prd_vec_i[1] = 0;
+    dut->alloc_autocomp_i = in.alloc_autocomp;
 
     dut->comp_valid_i = in.comp_valid;
     for (int w = 0; w < 5; ++w) {
@@ -441,6 +449,8 @@ static void drive_dut(Vfursoy_s1_rob* dut, const RobInputs& in) {
 
     dut->p0_br_chk_rob_idx_i = in.p0_br_chk_rob_idx;
     dut->p0_br_chk_epoch_i = in.p0_br_chk_epoch;
+    dut->p1_br_chk_rob_idx_i = in.p1_br_chk_rob_idx;
+    dut->p1_br_chk_epoch_i = in.p1_br_chk_epoch;
 
     dut->vec_comp_valid_i = 0;
     dut->vec_comp_rob_idx_i = 0;
@@ -525,6 +535,7 @@ int main(int argc, char** argv) {
             chk(dut->alloc_rob_epoch_o[1] == exp.alloc_rob_epoch[1], "alloc_rob_epoch[1]", dut->alloc_rob_epoch_o[1], exp.alloc_rob_epoch[1]);
             chk(dut->comp_ack_o == exp.comp_ack, "comp_ack_o", dut->comp_ack_o, exp.comp_ack);
             chk((dut->p0_br_chk_ack_o != 0) == exp.p0_br_chk_ack, "p0_br_chk_ack_o", dut->p0_br_chk_ack_o, exp.p0_br_chk_ack);
+            chk((dut->p1_br_chk_ack_o != 0) == exp.p1_br_chk_ack, "p1_br_chk_ack_o", dut->p1_br_chk_ack_o, exp.p1_br_chk_ack);
 
             chk((dut->retire_replay_o != 0) == exp.retire_replay, "retire_replay_o", dut->retire_replay_o, exp.retire_replay);
             if (exp.retire_replay) {
@@ -770,6 +781,15 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Randomize alloc_autocomp on 15% of non-branch/non-fp/rd=0 allocations
+        in.alloc_autocomp = 0;
+        for (int lane = 0; lane < 2; ++lane) {
+            if (((in.alloc_valid >> lane) & 1) && (in.alloc_rd[lane] == 0) &&
+                (((in.alloc_is_branch >> lane) & 1) == 0) && (((in.alloc_is_fp >> lane) & 1) == 0) &&
+                (rng.u32(100) < 15)) {
+                in.alloc_autocomp |= static_cast<uint8_t>(1u << lane);
+            }
+        }
         // Alternate between wraparound/fill windows (low exc rate so head wraps 127->0 cleanly)
         // and high-exception torture windows (15% exc rate to hammer Guard A collisions)
         const bool torture_win = ((cyc / 500ULL) & 1ULL) != 0ULL;
@@ -822,9 +842,11 @@ int main(int argc, char** argv) {
             if (had_younger_exc_squashed && older_exc_fired) same_cyc_rec_plus_older_exc++;
         }
 
-        // Random p0_br_chk probe
+        // Random p0/p1_br_chk probes
         in.p0_br_chk_rob_idx = static_cast<uint8_t>(rng.u32(ROB_CAP));
         in.p0_br_chk_epoch = static_cast<uint8_t>(rng.u32(16));
+        in.p1_br_chk_rob_idx = static_cast<uint8_t>(rng.u32(ROB_CAP));
+        in.p1_br_chk_epoch = static_cast<uint8_t>(rng.u32(16));
 
         // Random LSU violation (more frequent in torture windows, rare in wraparound windows)
         if (!in.flush_valid && ref.count > 0 && rng.u32(torture_win ? 40 : 400) == 0) {

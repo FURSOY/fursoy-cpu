@@ -89,6 +89,7 @@ module fursoy_s1_backend
     input  logic              uop0_prs3_fp_ready_i,
     input  logic [2:0]        uop0_frm_i,
     input  logic              uop0_is_rvc_i,
+    input  logic              uop0_autocomp_i,
 
     // Uop 1 Payload
     input  logic              uop1_valid_i,
@@ -127,6 +128,7 @@ module fursoy_s1_backend
     input  logic              uop1_prs3_fp_ready_i,
     input  logic [2:0]        uop1_frm_i,
     input  logic              uop1_is_rvc_i,
+    input  logic              uop1_autocomp_i,
 
     input  logic [2:0]        fcsr_frm_i,
 
@@ -148,6 +150,9 @@ module fursoy_s1_backend
     output rob_idx_t          p0_br_chk_rob_idx_o,
     output rob_epoch_t        p0_br_chk_epoch_o,
     input  logic              p0_br_chk_ack_i,
+    output rob_idx_t          p1_br_chk_rob_idx_o,
+    output rob_epoch_t        p1_br_chk_epoch_o,
+    input  logic              p1_br_chk_ack_i,
 
     // Substrate FPRF Status writeback notification
     output logic [2:0]        comp_fp_wb_valid_o,
@@ -238,7 +243,7 @@ module fursoy_s1_backend
     output logic              dcache_clean_all_done_o,
     output logic              sq_empty_o,
 
-    // Predictor Training Interface (to Frontend BPU)
+    // Predictor Training Interface (to Frontend BPU via Core commit-time table)
     output logic              train_valid_o,
     output logic [63:0]       train_pc_o,
     output logic              train_actual_taken_o,
@@ -246,6 +251,14 @@ module fursoy_s1_backend
     output branch_type_t      train_br_type_o,
     output ghr_t              train_ghr_o,
     output logic              train_is_rvc_o,
+
+    output logic              p1_train_valid_o,
+    output logic [63:0]       p1_train_pc_o,
+    output logic              p1_train_actual_taken_o,
+    output logic [63:0]       p1_train_actual_target_o,
+    output branch_type_t      p1_train_br_type_o,
+    output ghr_t              p1_train_ghr_o,
+    output logic              p1_train_is_rvc_o,
 
     // Privileged SYSTEM / CSR Execution Interface (Port 0)
     output logic              p0_sys_valid_o,
@@ -411,10 +424,16 @@ module fursoy_s1_backend
     // Signal Declarations
     // -------------------------------------------------------------------------
     // IntIQ Issue Outputs (IS -> RF)
-    logic      is0_valid;
-    iq_entry_t is0_uop;
-    logic      is1_valid;
-    iq_entry_t is1_uop;
+    logic        is0_valid;
+    iq_entry_t   is0_uop;
+    logic [1:0]  is0_spec_mask;
+    logic        is1_valid;
+    iq_entry_t   is1_uop;
+    logic [1:0]  is1_spec_mask;
+    logic [1:0]  intiq_spec_failed;
+
+    logic        ld_m1_wake0_valid, ld_m1_wake1_valid;
+    preg_t       ld_m1_wake0_pnew,  ld_m1_wake1_pnew;
 
     // PRF Read Ports
     preg_t      r0_paddr, r1_paddr, r2_paddr, r3_paddr;
@@ -545,14 +564,16 @@ module fursoy_s1_backend
     wire uop1_is_vec = (uop1_class_i == UOP_VEC);
 
     /* verilator lint_off UNUSEDSIGNAL */
-    wire uop0_is_int = !uop0_is_mem && !uop0_is_fpiq && !uop0_is_vec;
-    wire uop1_is_int = !uop1_is_mem && !uop1_is_fpiq && !uop1_is_vec;
+    wire uop0_is_int = !uop0_is_mem && !uop0_is_fpiq && !uop0_is_vec && !uop0_autocomp_i;
+    wire uop1_is_int = !uop1_is_mem && !uop1_is_fpiq && !uop1_is_vec && !uop1_autocomp_i;
     /* verilator lint_on UNUSEDSIGNAL */
 
     logic [1:0] fp_dispatch_ready;
 
     always_comb begin
-        if (uop0_is_mem) begin
+        if (uop0_autocomp_i) begin
+            dispatch_ready_o[0] = 1'b1;
+        end else if (uop0_is_mem) begin
             dispatch_ready_o[0] = mem_dispatch_ready[0] && !vec_active_i;
         end else if (uop0_is_vec) begin
             dispatch_ready_o[0] = vec_dispatch_ready_i[0];
@@ -562,7 +583,9 @@ module fursoy_s1_backend
             dispatch_ready_o[0] = int_dispatch_ready[0];
         end
 
-        if (uop1_is_mem) begin
+        if (uop1_autocomp_i) begin
+            dispatch_ready_o[1] = 1'b1;
+        end else if (uop1_is_mem) begin
             dispatch_ready_o[1] = mem_dispatch_ready[1] && !vec_active_i && !(uop0_valid_i && uop0_is_vec);
         end else if (uop1_is_vec) begin
             dispatch_ready_o[1] = (uop0_valid_i && uop0_is_vec) ? vec_dispatch_ready_i[1] : vec_dispatch_ready_i[0];
@@ -579,11 +602,16 @@ module fursoy_s1_backend
     logic fconv_fprf_busy;
     logic fconv_prf_busy;
     logic p1_buf_idle;
+    logic mul_fast_ok;
     logic p1_fast_alu_ok;
     logic rf0_wake_valid;
     preg_t rf0_wake_pnew;
     logic rf1_wake_valid;
     preg_t rf1_wake_pnew;
+    logic int_rf1_wake_valid;
+    preg_t int_rf1_wake_pnew;
+    logic mem_rf1_wake_valid;
+    preg_t mem_rf1_wake_pnew;
 
     fursoy_s1_int_iq u_int_iq (
         .clk_i              (clk_i),
@@ -596,7 +624,7 @@ module fursoy_s1_backend
         .dispatch_ready_o   (int_dispatch_ready),
         .rename_ack_i       (rename_ack_i),
 
-        .uop0_valid_i       (uop0_valid_i),
+        .uop0_valid_i       (uop0_valid_i && !uop0_autocomp_i),
         .uop0_class_i       (uop0_class_i),
         .uop0_subop_i       (uop0_subop_i),
         .uop0_imm_i         (uop0_imm_i),
@@ -624,7 +652,7 @@ module fursoy_s1_backend
         .uop0_frm_i         (uop0_frm_i),
         .uop0_is_rvc_i      (uop0_is_rvc_i),
 
-        .uop1_valid_i       (uop1_valid_i),
+        .uop1_valid_i       (uop1_valid_i && !uop1_autocomp_i),
         .uop1_class_i       (uop1_class_i),
         .uop1_subop_i       (uop1_subop_i),
         .uop1_imm_i         (uop1_imm_i),
@@ -679,14 +707,23 @@ module fursoy_s1_backend
         .p1_fast_alu_ok_i   (p1_fast_alu_ok),
         .rf0_wake_valid_i   (rf0_wake_valid),
         .rf0_wake_pnew_i    (rf0_wake_pnew),
-        .rf1_wake_valid_i   (rf1_wake_valid),
-        .rf1_wake_pnew_i    (rf1_wake_pnew),
+        .rf1_wake_valid_i   (int_rf1_wake_valid),
+        .rf1_wake_pnew_i    (int_rf1_wake_pnew),
+
+        .ld_m1_wake0_valid_i(ld_m1_wake0_valid),
+        .ld_m1_wake0_pnew_i (ld_m1_wake0_pnew),
+        .ld_m1_wake1_valid_i(ld_m1_wake1_valid),
+        .ld_m1_wake1_pnew_i (ld_m1_wake1_pnew),
 
         .issue0_valid_o     (is0_valid),
         .issue0_uop_o       (is0_uop),
+        .issue0_spec_mask_o (is0_spec_mask),
 
         .issue1_valid_o     (is1_valid),
         .issue1_uop_o       (is1_uop),
+        .issue1_spec_mask_o (is1_spec_mask),
+
+        .spec_failed_o      (intiq_spec_failed),
 
         .diag_valid_mask_o  (diag_valid_mask_o),
         .diag_ready_p0_o    (diag_ready_p0_o),
@@ -714,7 +751,7 @@ module fursoy_s1_backend
         .dispatch_ready_o   (fp_dispatch_ready),
         .rename_ack_i       (rename_ack_i),
 
-        .uop0_valid_i       (uop0_valid_i),
+        .uop0_valid_i       (uop0_valid_i && !uop0_autocomp_i),
         .uop0_is_fp_i       (uop0_is_fp_i),
         .uop0_class_i       (uop0_class_i),
         .uop0_subop_i       (uop0_subop_i),
@@ -732,7 +769,7 @@ module fursoy_s1_backend
         .uop0_rob_epoch_i   (uop0_rob_epoch_i),
         .uop0_pc_i          (uop0_pc_i),
 
-        .uop1_valid_i       (uop1_valid_i),
+        .uop1_valid_i       (uop1_valid_i && !uop1_autocomp_i),
         .uop1_is_fp_i       (uop1_is_fp_i),
         .uop1_class_i       (uop1_class_i),
         .uop1_subop_i       (uop1_subop_i),
@@ -800,10 +837,12 @@ module fursoy_s1_backend
     // 2. Register Fetch Stage Registers (IS -> RF)
     // -------------------------------------------------------------------------
     /* verilator lint_off UNUSEDSIGNAL */
-    logic      rf0_valid_q;
-    iq_entry_t rf0_uop_q;
-    logic      rf1_valid_q;
-    iq_entry_t rf1_uop_q;
+    logic       rf0_valid_q;
+    iq_entry_t  rf0_uop_q;
+    logic [1:0] rf0_spec_mask_q;
+    logic       rf1_valid_q;
+    iq_entry_t  rf1_uop_q;
+    logic [1:0] rf1_spec_mask_q;
     /* verilator lint_on UNUSEDSIGNAL */
 
     wire is0_squashed = internal_recover_valid && (rob_dist(is0_uop.rob_idx, rob_head_i) > rob_dist(internal_recover_rob_idx, rob_head_i));
@@ -812,31 +851,42 @@ module fursoy_s1_backend
     wire rf0_squashed = internal_recover_valid && (rob_dist(rf0_uop_q.rob_idx, rob_head_i) > rob_dist(internal_recover_rob_idx, rob_head_i));
     wire rf1_squashed = internal_recover_valid && (rob_dist(rf1_uop_q.rob_idx, rob_head_i) > rob_dist(internal_recover_rob_idx, rob_head_i));
 
+    wire rf0_spec_kill = |(rf0_spec_mask_q & intiq_spec_failed);
+    wire rf1_spec_kill = |(rf1_spec_mask_q & intiq_spec_failed);
+
     always_ff @(posedge clk_i) begin
         if (rst_i || flush_valid_i) begin
-            rf0_valid_q <= 1'b0;
-            rf0_uop_q   <= '0;
-            rf1_valid_q <= 1'b0;
-            rf1_uop_q   <= '0;
+            rf0_valid_q     <= 1'b0;
+            rf0_uop_q       <= '0;
+            rf0_spec_mask_q <= 2'b00;
+            rf1_valid_q     <= 1'b0;
+            rf1_uop_q       <= '0;
+            rf1_spec_mask_q <= 2'b00;
         end else begin
             // Port 0 RF
             if (is0_valid && !is0_squashed) begin
-                rf0_valid_q <= 1'b1;
-                rf0_uop_q   <= is0_uop;
+                rf0_valid_q     <= 1'b1;
+                rf0_uop_q       <= is0_uop;
+                rf0_spec_mask_q <= is0_spec_mask;
             end else if (rf0_squashed) begin
-                rf0_valid_q <= 1'b0;
+                rf0_valid_q     <= 1'b0;
+                rf0_spec_mask_q <= 2'b00;
             end else begin
-                rf0_valid_q <= 1'b0;
+                rf0_valid_q     <= 1'b0;
+                rf0_spec_mask_q <= 2'b00;
             end
 
             // Port 1 RF
             if (is1_valid && !is1_squashed) begin
-                rf1_valid_q <= 1'b1;
-                rf1_uop_q   <= is1_uop;
+                rf1_valid_q     <= 1'b1;
+                rf1_uop_q       <= is1_uop;
+                rf1_spec_mask_q <= is1_spec_mask;
             end else if (rf1_squashed) begin
-                rf1_valid_q <= 1'b0;
+                rf1_valid_q     <= 1'b0;
+                rf1_spec_mask_q <= 2'b00;
             end else begin
-                rf1_valid_q <= 1'b0;
+                rf1_valid_q     <= 1'b0;
+                rf1_spec_mask_q <= 2'b00;
             end
         end
     end
@@ -1002,7 +1052,7 @@ module fursoy_s1_backend
         end else begin
             p1_op_a = get_operand(rf1_uop_q.prs1, r2_data, p0_eff_wb_valid, comp_ack_i[0], p0_eff_wb_pnew, p0_eff_wb_data, p1_wb_valid, comp_ack_i[1], p1_wb_pnew, p1_wb_data, p2_comp_valid, comp_ack_i[2], p2_comp_exception, p2_comp_preg, p2_wb_data, p3_comp_valid, comp_ack_i[3], p3_comp_exception, p3_comp_preg, p3_wb_data);
         end
-        if (rf1_uop_q.use_imm) begin
+        if (rf1_uop_q.use_imm && (rf1_uop_q.uop_class != UOP_BRANCH)) begin
             p1_op_b = rf1_uop_q.imm;
         end else begin
             p1_op_b = get_operand(rf1_uop_q.prs2, r3_data, p0_eff_wb_valid, comp_ack_i[0], p0_eff_wb_pnew, p0_eff_wb_data, p1_wb_valid, comp_ack_i[1], p1_wb_pnew, p1_wb_data, p2_comp_valid, comp_ack_i[2], p2_comp_exception, p2_comp_preg, p2_wb_data, p3_comp_valid, comp_ack_i[3], p3_comp_exception, p3_comp_preg, p3_wb_data);
@@ -1052,8 +1102,9 @@ module fursoy_s1_backend
 
     // Port 0 WB Pipeline Register (EX -> WB)
     wire ex0_squashed = internal_recover_valid && (rob_dist(rf0_uop_q.rob_idx, rob_head_i) > rob_dist(internal_recover_rob_idx, rob_head_i));
+    wire rf0_live     = rf0_valid_q && !ex0_squashed && !rf0_spec_kill;
 
-    assign p0_sys_valid_o     = rf0_valid_q && !ex0_squashed && !flush_valid_i && p0_is_sys;
+    assign p0_sys_valid_o     = rf0_live && !flush_valid_i && p0_is_sys;
     assign p0_sys_subop_o     = rf0_uop_q.sub_op;
     assign p0_sys_csr_addr_o  = rf0_uop_q.imm[11:0];
     assign p0_sys_rs1_field_o = rf0_uop_q.imm[16:12];
@@ -1105,7 +1156,7 @@ module fursoy_s1_backend
             p0_wb_pred_taken   <= 1'b0;
             p0_wb_uop_class    <= UOP_ALU_INT;
         end else begin
-            if (rf0_valid_q && !ex0_squashed && !p0_is_int2fp) begin
+            if (rf0_live && !p0_is_int2fp) begin
                 p0_wb_valid        <= 1'b1;
                 p0_wb_data         <= p0_ex_data;
                 p0_wb_pnew         <= rf0_uop_q.pnew;
@@ -1167,15 +1218,17 @@ module fursoy_s1_backend
     end
 
     // -------------------------------------------------------------------------
-    // 5. Execution Port 1 (ALU1, Multiplier, Divider, Completion Queues)
+    // 5. Execution Port 1 (ALU1, Branch Unit 1, Multiplier, Divider, Completion Queues)
     // -------------------------------------------------------------------------
     wire p1_is_mul = (rf1_uop_q.uop_class == UOP_MUL);
     wire p1_is_div = (rf1_uop_q.uop_class == UOP_DIV);
-    wire p1_is_alu = !p1_is_mul && !p1_is_div;
+    wire p1_is_br  = (rf1_uop_q.uop_class == UOP_BRANCH);
+    wire p1_is_alu = !p1_is_mul && !p1_is_div && !p1_is_br;
 
     wire ex1_squashed = internal_recover_valid && (rob_dist(rf1_uop_q.rob_idx, rob_head_i) > rob_dist(internal_recover_rob_idx, rob_head_i));
+    wire rf1_live     = rf1_valid_q && !ex1_squashed && !rf1_spec_kill;
 
-    // ALU1
+    // ALU1 + Symmetric Port-1 JAL link-PC result (S4-M2)
     logic [63:0] alu1_result;
     fursoy_s1_alu u_alu1 (
         .sub_op_i (rf1_uop_q.sub_op),
@@ -1183,6 +1236,86 @@ module fursoy_s1_backend
         .op_b_i   (p1_op_b),
         .result_o (alu1_result)
     );
+    wire [63:0] p1_jal_link = rf1_uop_q.pc + (rf1_uop_q.is_rvc ? 64'd2 : 64'd4);
+    wire [63:0] p1_alu_res  = (rf1_uop_q.uop_class == UOP_JAL) ? p1_jal_link : alu1_result;
+
+    // Symmetric Port-1 Conditional Branch Unit (S4-M2)
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [63:0] br1_link_result;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic        br1_actual_taken;
+    logic [63:0] br1_actual_target;
+    logic        br1_mispredict;
+
+    fursoy_s1_branch_unit u_br_unit1 (
+        .uop_class_i    (rf1_uop_q.uop_class),
+        .sub_op_i       (rf1_uop_q.sub_op),
+        .pc_i           (rf1_uop_q.pc),
+        .imm_i          (rf1_uop_q.imm),
+        .op_a_i         (p1_op_a),
+        .op_b_i         (p1_op_b),
+        .pred_taken_i   (rf1_uop_q.pred_taken),
+        .pred_target_i  (rf1_uop_q.pred_target),
+        .is_rvc_i       (rf1_uop_q.is_rvc),
+
+        .result_o       (br1_link_result),
+        .actual_taken_o (br1_actual_taken),
+        .actual_target_o(br1_actual_target),
+        .mispredict_o   (br1_mispredict)
+    );
+
+    wire p1_cause0_fire = frontend_en_i && p1_is_br && br1_actual_taken && br1_actual_target[0];
+
+    logic         p1_br_wb_valid_q;
+    rob_idx_t     p1_br_wb_rob_idx_q;
+    rob_epoch_t   p1_br_wb_rob_epoch_q;
+    chkpt_idx_t   p1_br_wb_chkpt_id_q;
+    logic         p1_br_wb_mispredict_q;
+    logic         p1_br_wb_exception_q;
+    logic [4:0]   p1_br_wb_cause_q;
+    logic [63:0]  p1_br_wb_target_q;
+    logic         p1_br_wb_actual_taken_q;
+    logic [63:0]  p1_br_wb_pc_q;
+    branch_type_t p1_br_wb_br_type_q;
+    ghr_t         p1_br_wb_ghr_q;
+    logic         p1_br_wb_is_rvc_q;
+    logic         p1_br_wb_pred_taken_q;
+
+    always_ff @(posedge clk_i) begin
+        if (rst_i || flush_valid_i) begin
+            p1_br_wb_valid_q        <= 1'b0;
+            p1_br_wb_rob_idx_q      <= '0;
+            p1_br_wb_rob_epoch_q    <= '0;
+            p1_br_wb_chkpt_id_q     <= '0;
+            p1_br_wb_mispredict_q   <= 1'b0;
+            p1_br_wb_exception_q    <= 1'b0;
+            p1_br_wb_cause_q        <= 5'd0;
+            p1_br_wb_target_q       <= 64'd0;
+            p1_br_wb_actual_taken_q <= 1'b0;
+            p1_br_wb_pc_q           <= 64'd0;
+            p1_br_wb_br_type_q      <= BR_TYPE_COND;
+            p1_br_wb_ghr_q          <= '0;
+            p1_br_wb_is_rvc_q       <= 1'b0;
+            p1_br_wb_pred_taken_q   <= 1'b0;
+        end else if (rf1_live && p1_is_br) begin
+            p1_br_wb_valid_q        <= 1'b1;
+            p1_br_wb_rob_idx_q      <= rf1_uop_q.rob_idx;
+            p1_br_wb_rob_epoch_q    <= rf1_uop_q.rob_epoch;
+            p1_br_wb_chkpt_id_q     <= rf1_uop_q.chkpt_id;
+            p1_br_wb_mispredict_q   <= p1_cause0_fire ? 1'b0 : br1_mispredict;
+            p1_br_wb_exception_q    <= p1_cause0_fire;
+            p1_br_wb_cause_q        <= 5'd0;
+            p1_br_wb_target_q       <= br1_actual_target;
+            p1_br_wb_actual_taken_q <= br1_actual_taken;
+            p1_br_wb_pc_q           <= rf1_uop_q.pc;
+            p1_br_wb_br_type_q      <= rf1_uop_q.br_type;
+            p1_br_wb_ghr_q          <= rf1_uop_q.pre_ghr;
+            p1_br_wb_is_rvc_q       <= rf1_uop_q.is_rvc;
+            p1_br_wb_pred_taken_q   <= rf1_uop_q.pred_taken;
+        end else begin
+            p1_br_wb_valid_q        <= 1'b0;
+        end
+    end
 
     // ALU1 Pipeline Register (1 Cycle Latency into alu1_fifo)
     logic        alu1_done_valid_q;
@@ -1199,9 +1332,9 @@ module fursoy_s1_backend
             alu1_done_rob_idx_q <= '0;
             alu1_done_rob_epoch_q <= '0;
         end else begin
-            if (rf1_valid_q && p1_is_alu && !ex1_squashed) begin
+            if (rf1_live && p1_is_alu) begin
                 alu1_done_valid_q   <= 1'b1;
-                alu1_done_data_q    <= alu1_result;
+                alu1_done_data_q    <= p1_alu_res;
                 alu1_done_pnew_q    <= rf1_uop_q.pnew;
                 alu1_done_rob_idx_q <= rf1_uop_q.rob_idx;
                 alu1_done_rob_epoch_q <= rf1_uop_q.rob_epoch;
@@ -1213,6 +1346,8 @@ module fursoy_s1_backend
     assign alu1_in_flight = alu1_done_valid_q;
 
     // Multiplier
+    logic        mul_s1_valid, mul_s2_valid;
+    preg_t       mul_s1_pnew,  mul_s2_pnew;
     logic        mul_done_valid;
     logic [63:0] mul_done_data;
     preg_t       mul_done_pnew;
@@ -1227,7 +1362,7 @@ module fursoy_s1_backend
         .recover_rob_idx_i  (internal_recover_rob_idx),
         .rob_head_i         (rob_head_i),
 
-        .issue_valid_i      (rf1_valid_q && p1_is_mul && !ex1_squashed),
+        .issue_valid_i      (rf1_live && p1_is_mul),
         .sub_op_i           (rf1_uop_q.sub_op),
         .op_a_i             (p1_op_a),
         .op_b_i             (p1_op_b),
@@ -1236,6 +1371,10 @@ module fursoy_s1_backend
         .rob_epoch_i        (rf1_uop_q.rob_epoch),
 
         .in_flight_count_o  (mul_in_flight),
+        .stage1_valid_o     (mul_s1_valid),
+        .stage1_pnew_o      (mul_s1_pnew),
+        .stage2_valid_o     (mul_s2_valid),
+        .stage2_pnew_o      (mul_s2_pnew),
         .out_valid_o        (mul_done_valid),
         .out_data_o         (mul_done_data),
         .out_pnew_o         (mul_done_pnew),
@@ -1259,7 +1398,7 @@ module fursoy_s1_backend
         .flush_valid_i      (flush_valid_i),
         .cancel_i           (flush_valid_i || div_squashed),
 
-        .issue_valid_i      (rf1_valid_q && p1_is_div && !ex1_squashed),
+        .issue_valid_i      (rf1_live && p1_is_div),
         .sub_op_i           (rf1_uop_q.sub_op),
         .op_a_i             (p1_op_a),
         .op_b_i             (p1_op_b),
@@ -1277,9 +1416,9 @@ module fursoy_s1_backend
         .out_rob_epoch_o    (div_done_rob_epoch)
     );
 
-    wire mul_in_rf  = rf1_valid_q && p1_is_mul && !ex1_squashed;
-    wire alu1_in_rf = rf1_valid_q && p1_is_alu && !ex1_squashed;
-    wire div_in_rf  = rf1_valid_q && p1_is_div && !ex1_squashed;
+    wire mul_in_rf  = rf1_live && p1_is_mul;
+    wire alu1_in_rf = rf1_live && p1_is_alu;
+    wire div_in_rf  = rf1_live && p1_is_div;
 
     wire [2:0] total_mul_in_flight  = {1'b0, mul_in_flight} + {2'b00, mul_in_rf};
     wire [1:0] total_alu1_in_flight = {1'b0, alu1_in_flight} + {1'b0, alu1_in_rf};
@@ -1326,19 +1465,36 @@ module fursoy_s1_backend
         .wb_rob_idx_o       (p1_wb_rob_idx),
         .wb_rob_epoch_o     (p1_wb_rob_epoch),
         .alu1_wb_stall_o    (event_port1_wb_stall_o),
-        .p1_buf_idle_o      (p1_buf_idle)
+        .p1_buf_idle_o      (p1_buf_idle),
+        .mul_fast_ok_o      (mul_fast_ok)
     );
 
     // Slice-3A S3A-M3b Deterministic 1-Cycle Back-to-Back ALU Early Wakeup
+    // + S4-M2 Deterministic 3-Cycle MUL Early Wakeup (mutually exclusive with rf1_wake_valid!)
     assign p1_fast_alu_ok = p1_buf_idle && (total_mul_in_flight == 3'd0) &&
                             !total_divider_busy && !mul_done_valid && !div_done_valid;
-    assign rf0_wake_valid = rf0_valid_q && !ex0_squashed && !flush_valid_i && !rf0_uop_q.exception &&
-                            (rf0_uop_q.uop_class == UOP_ALU_INT) && (rf0_uop_q.pnew != preg_t'(0));
+    assign rf0_wake_valid = rf0_live && !flush_valid_i && !rf0_uop_q.exception &&
+                            ((rf0_uop_q.uop_class == UOP_ALU_INT) || (rf0_uop_q.uop_class == UOP_JAL)) &&
+                            (rf0_uop_q.pnew != preg_t'(0));
     assign rf0_wake_pnew  = rf0_uop_q.pnew;
-    assign rf1_wake_valid = rf1_valid_q && !ex1_squashed && !flush_valid_i && !rf1_uop_q.exception &&
-                            (rf1_uop_q.uop_class == UOP_ALU_INT) && (rf1_uop_q.pnew != preg_t'(0)) &&
+    assign rf1_wake_valid = rf1_live && !flush_valid_i && !rf1_uop_q.exception &&
+                            ((rf1_uop_q.uop_class == UOP_ALU_INT) || (rf1_uop_q.uop_class == UOP_JAL)) &&
+                            (rf1_uop_q.pnew != preg_t'(0)) &&
                             p1_fast_alu_ok;
     assign rf1_wake_pnew  = rf1_uop_q.pnew;
+
+    wire mul_s1_wake_valid = mul_s1_valid && (mul_s1_pnew != preg_t'(0)) &&
+                             mul_fast_ok && !total_divider_busy && !div_done_valid;
+    wire mul_s2_wake_valid = mul_s2_valid && (mul_s2_pnew != preg_t'(0)) &&
+                             mul_fast_ok && !total_divider_busy && !div_done_valid;
+
+    // IntIQ has 1-cycle RF stage -> wake at MUL Stage 1 (2 cycles before WB -> 3-cycle mul-to-use!)
+    // MemIQ reads operands on issue cycle -> wake at MUL Stage 2 (1 cycle before WB -> 3-cycle mul-to-AGU!)
+    assign int_rf1_wake_valid = rf1_wake_valid || mul_s1_wake_valid || mul_s2_wake_valid;
+    assign int_rf1_wake_pnew  = rf1_wake_valid    ? rf1_wake_pnew :
+                                mul_s1_wake_valid ? mul_s1_pnew   : mul_s2_pnew;
+    assign mem_rf1_wake_valid = rf1_wake_valid || mul_s2_wake_valid;
+    assign mem_rf1_wake_pnew  = rf1_wake_valid ? rf1_wake_pnew : mul_s2_pnew;
 
     // -------------------------------------------------------------------------
     // 5. Load/Store Unit (LSU) Subsystem — Milestone 3
@@ -1514,8 +1670,13 @@ module fursoy_s1_backend
 
         .rf0_wake_valid_i        (rf0_wake_valid),
         .rf0_wake_pnew_i         (rf0_wake_pnew),
-        .rf1_wake_valid_i        (rf1_wake_valid),
-        .rf1_wake_pnew_i         (rf1_wake_pnew),
+        .rf1_wake_valid_i        (mem_rf1_wake_valid),
+        .rf1_wake_pnew_i         (mem_rf1_wake_pnew),
+
+        .ld_m1_wake0_valid_o     (ld_m1_wake0_valid),
+        .ld_m1_wake0_pnew_o      (ld_m1_wake0_pnew),
+        .ld_m1_wake1_valid_o     (ld_m1_wake1_valid),
+        .ld_m1_wake1_pnew_o      (ld_m1_wake1_pnew),
 
         .event_load_issued_o     (event_load_issued_o),
         .event_load_fwd_exact_o  (event_load_fwd_exact_o),
@@ -1763,7 +1924,7 @@ module fursoy_s1_backend
         .p4_req_rob_idx_i   (fp_rf_uop_q.rob_idx),
         .p4_req_rob_epoch_i (fp_rf_uop_q.rob_epoch),
 
-        .int2fp_req_valid_i (rf0_valid_q && !ex0_squashed && p0_is_int2fp),
+        .int2fp_req_valid_i (rf0_live && p0_is_int2fp),
         .int2fp_req_subop_i (rf0_uop_q.sub_op),
         .int2fp_req_frm_i   (rf0_uop_q.frm),
         .int2fp_req_int_data_i(p0_op_a),
@@ -1902,14 +2063,14 @@ module fursoy_s1_backend
                                     ? p0_eff_wb_target : 64'd0;
     assign comp_fflags_o[0]         = p0_eff_wb_fflags;
 
-    assign comp_valid_o[1]          = p1_wb_valid && !flush_valid_i;
-    assign comp_rob_idx_o[1]        = p1_wb_rob_idx;
-    assign comp_epoch_o[1]          = p1_wb_rob_epoch;
-    assign comp_preg_o[1]           = p1_wb_pnew;
-    assign comp_branch_mispred_o[1] = 1'b0;
-    assign comp_exception_o[1]      = 1'b0;
-    assign comp_cause_o[1]          = 5'd0;
-    assign comp_val_o[1]            = 64'd0;
+    assign comp_valid_o[1]          = (p1_wb_valid || p1_br_wb_valid_q) && !flush_valid_i;
+    assign comp_rob_idx_o[1]        = p1_br_wb_valid_q ? p1_br_wb_rob_idx_q   : p1_wb_rob_idx;
+    assign comp_epoch_o[1]          = p1_br_wb_valid_q ? p1_br_wb_rob_epoch_q : p1_wb_rob_epoch;
+    assign comp_preg_o[1]           = p1_br_wb_valid_q ? preg_t'(0)           : p1_wb_pnew;
+    assign comp_branch_mispred_o[1] = p1_br_wb_valid_q && p1_br_wb_mispredict_q && !p1_br_wb_exception_q;
+    assign comp_exception_o[1]      = p1_br_wb_valid_q && p1_br_wb_exception_q;
+    assign comp_cause_o[1]          = p1_br_wb_valid_q ? p1_br_wb_cause_q     : 5'd0;
+    assign comp_val_o[1]            = (p1_br_wb_valid_q && p1_br_wb_exception_q) ? p1_br_wb_target_q : 64'd0;
     assign comp_fflags_o[1]         = 5'd0;
 
     // Port 2 (LSU AGU0) Completion
@@ -1953,21 +2114,36 @@ module fursoy_s1_backend
     assign comp_fp_wb_preg_o[2]     = p3_fp_wb_paddr;
 
     // -------------------------------------------------------------------------
-    // 7. Lifetime-Gated Branch Recovery Interface (Section 2.4.3)
+    // 7. Lifetime-Gated Dual-Port Branch Recovery Interface (P0 & P1, Oldest-First)
     // -------------------------------------------------------------------------
     wire flush_active = flush_valid_i || fl_reconstructing_i;
 
     logic       active_rec_valid_q;
     rob_idx_t   active_rec_rob_idx_q;
 
-    wire can_recover_older = active_rec_valid_q &&
-        (rob_dist(p0_wb_rob_idx, rob_head_i) < rob_dist(active_rec_rob_idx_q, rob_head_i));
-
     assign p0_br_chk_rob_idx_o = p0_wb_rob_idx;
     assign p0_br_chk_epoch_o   = p0_wb_rob_epoch;
+    assign p1_br_chk_rob_idx_o = p1_br_wb_rob_idx_q;
+    assign p1_br_chk_epoch_o   = p1_br_wb_rob_epoch_q;
 
-    wire recover_fire = p0_wb_valid && p0_wb_mispredict && p0_br_chk_ack_i &&
-                        !flush_active && (!recovering_i || can_recover_older);
+    wire p0_rec_cand = p0_wb_valid && p0_wb_mispredict && p0_br_chk_ack_i;
+    wire p1_rec_cand = p1_br_wb_valid_q && p1_br_wb_mispredict_q && p1_br_chk_ack_i;
+    wire p1_rec_wins = p1_rec_cand && (!p0_rec_cand ||
+                       (rob_dist(p1_br_wb_rob_idx_q, rob_head_i) < rob_dist(p0_wb_rob_idx, rob_head_i)));
+
+    wire             rec_cand_valid        = p0_rec_cand || p1_rec_cand;
+    wire rob_idx_t   rec_cand_rob_idx      = p1_rec_wins ? p1_br_wb_rob_idx_q      : p0_wb_rob_idx;
+    wire chkpt_idx_t rec_cand_chkpt_id     = p1_rec_wins ? p1_br_wb_chkpt_id_q     : p0_wb_chkpt_id;
+    wire [63:0]      rec_cand_target       = p1_rec_wins ? p1_br_wb_target_q       : p0_wb_target;
+    wire             rec_cand_actual_taken = p1_rec_wins ? p1_br_wb_actual_taken_q : p0_wb_actual_taken;
+    wire             rec_cand_pred_taken   = p1_rec_wins ? p1_br_wb_pred_taken_q   : p0_wb_pred_taken;
+    wire uop_class_t rec_cand_uop_class    = p1_rec_wins ? UOP_BRANCH              : p0_wb_uop_class;
+    wire branch_type_t rec_cand_br_type    = p1_rec_wins ? p1_br_wb_br_type_q      : p0_wb_br_type;
+
+    wire can_recover_older = active_rec_valid_q &&
+        (rob_dist(rec_cand_rob_idx, rob_head_i) < rob_dist(active_rec_rob_idx_q, rob_head_i));
+
+    wire recover_fire = rec_cand_valid && !flush_active && (!recovering_i || can_recover_older);
 
     always_ff @(posedge clk_i) begin
         if (rst_i || flush_valid_i) begin
@@ -1975,42 +2151,50 @@ module fursoy_s1_backend
             active_rec_rob_idx_q <= '0;
         end else if (recover_fire) begin
             active_rec_valid_q   <= 1'b1;
-            active_rec_rob_idx_q <= p0_wb_rob_idx;
+            active_rec_rob_idx_q <= rec_cand_rob_idx;
         end else if (!recovering_i) begin
             active_rec_valid_q   <= 1'b0;
         end
     end
 
     assign recover_valid_o           = recover_fire;
-    assign recover_rob_idx_o         = p0_wb_rob_idx;
-    assign recover_chkpt_id_o        = p0_wb_chkpt_id;
-    assign recover_target_o          = p0_wb_target;
-    assign recover_actual_taken_o    = p0_wb_actual_taken;
+    assign recover_rob_idx_o         = rec_cand_rob_idx;
+    assign recover_chkpt_id_o        = rec_cand_chkpt_id;
+    assign recover_target_o          = rec_cand_target;
+    assign recover_actual_taken_o    = rec_cand_actual_taken;
 
-    wire bpu_rec_is_branch = (p0_wb_uop_class == UOP_BRANCH);
-    wire bpu_rec_is_jalr   = (p0_wb_uop_class == UOP_JALR);
-    wire bpu_rec_is_ras    = (p0_wb_br_type == BR_TYPE_RET) || (p0_wb_br_type == BR_TYPE_CORO);
+    wire bpu_rec_is_branch = (rec_cand_uop_class == UOP_BRANCH);
+    wire bpu_rec_is_jalr   = (rec_cand_uop_class == UOP_JALR);
+    wire bpu_rec_is_ras    = (rec_cand_br_type == BR_TYPE_RET) || (rec_cand_br_type == BR_TYPE_CORO);
     assign event_bpu_miss_btb_o  = recover_fire &&
-                                   ((bpu_rec_is_branch && (p0_wb_pred_taken == p0_wb_actual_taken)) ||
-                                    (bpu_rec_is_jalr && !p0_wb_pred_taken));
-    assign event_bpu_miss_tage_o = recover_fire && bpu_rec_is_branch && (p0_wb_pred_taken != p0_wb_actual_taken);
-    assign event_bpu_miss_ras_o  = recover_fire && bpu_rec_is_jalr && p0_wb_pred_taken && bpu_rec_is_ras;
-    assign event_bpu_miss_jalr_o = recover_fire && bpu_rec_is_jalr && p0_wb_pred_taken && !bpu_rec_is_ras;
+                                   ((bpu_rec_is_branch && (rec_cand_pred_taken == rec_cand_actual_taken)) ||
+                                    (bpu_rec_is_jalr && !rec_cand_pred_taken));
+    assign event_bpu_miss_tage_o = recover_fire && bpu_rec_is_branch && (rec_cand_pred_taken != rec_cand_actual_taken);
+    assign event_bpu_miss_ras_o  = recover_fire && bpu_rec_is_jalr && rec_cand_pred_taken && bpu_rec_is_ras;
+    assign event_bpu_miss_jalr_o = recover_fire && bpu_rec_is_jalr && rec_cand_pred_taken && !bpu_rec_is_ras;
 
     assign internal_recover_valid    = recover_fire;
-    assign internal_recover_rob_idx  = p0_wb_rob_idx;
-    assign internal_recover_chkpt_id = p0_wb_chkpt_id;
+    assign internal_recover_rob_idx  = rec_cand_rob_idx;
+    assign internal_recover_chkpt_id = rec_cand_chkpt_id;
 
     // -------------------------------------------------------------------------
-    // 8. Predictor Training Interface (Port 0 Completion)
+    // 8. Predictor Training Interface (Dedicated Port 0 & Port 1 Outputs)
     // -------------------------------------------------------------------------
-    assign train_valid_o         = comp_valid_o[0] && comp_ack_i[0] && !p0_eff_wb_exception && p0_eff_wb_is_ctrl;
-    assign train_pc_o            = p0_eff_wb_pc;
-    assign train_actual_taken_o  = p0_eff_wb_actual_taken;
-    assign train_actual_target_o = p0_eff_wb_target;
-    assign train_br_type_o       = p0_eff_wb_br_type;
-    assign train_ghr_o           = p0_eff_wb_ghr;
-    assign train_is_rvc_o        = p0_eff_wb_is_rvc;
+    assign train_valid_o            = comp_valid_o[0] && comp_ack_i[0] && !p0_eff_wb_exception && p0_eff_wb_is_ctrl;
+    assign train_pc_o               = p0_eff_wb_pc;
+    assign train_actual_taken_o     = p0_eff_wb_actual_taken;
+    assign train_actual_target_o    = p0_eff_wb_target;
+    assign train_br_type_o          = p0_eff_wb_br_type;
+    assign train_ghr_o              = p0_eff_wb_ghr;
+    assign train_is_rvc_o           = p0_eff_wb_is_rvc;
+
+    assign p1_train_valid_o         = p1_br_wb_valid_q && !flush_valid_i && comp_ack_i[1] && !p1_br_wb_exception_q;
+    assign p1_train_pc_o            = p1_br_wb_pc_q;
+    assign p1_train_actual_taken_o  = p1_br_wb_actual_taken_q;
+    assign p1_train_actual_target_o = p1_br_wb_target_q;
+    assign p1_train_br_type_o       = p1_br_wb_br_type_q;
+    assign p1_train_ghr_o           = p1_br_wb_ghr_q;
+    assign p1_train_is_rvc_o        = p1_br_wb_is_rvc_q;
 
     // -------------------------------------------------------------------------
     // Simulation Assertions
@@ -2031,12 +2215,19 @@ module fursoy_s1_backend
             dbg_be_cycle  <= dbg_be_cycle + 1'b1;
 
             if (!flush_valid_i) begin
+                // 0. Port 1 branch WB and Port 1 buffer WB must be strictly mutually exclusive
+                if (p1_br_wb_valid_q && p1_wb_valid) begin
+                    $fatal(1, "[BACKEND ASSERTION FAILED] Simultaneous p1_br_wb_valid_q and p1_wb_valid collision!");
+                end
                 // 1. Stale completion must NEVER write PRF data or trigger recovery
-                if (comp_valid_o[0] && !comp_ack_i[0] && recover_valid_o) begin
+                if (comp_valid_o[0] && !comp_ack_i[0] && recover_valid_o && !p1_rec_wins) begin
                     $fatal(1, "[BACKEND ASSERTION FAILED] Stale completion on Port 0 triggered branch recovery!");
                 end
-                if (p0_wb_mispredict && !comp_ack_i[0] && recover_valid_o) begin
+                if (p0_wb_mispredict && !comp_ack_i[0] && recover_valid_o && !p1_rec_wins) begin
                     $fatal(1, "[BACKEND ASSERTION FAILED] Stale branch triggered recovery!");
+                end
+                if (p1_br_wb_valid_q && p1_br_wb_mispredict_q && !comp_ack_i[1] && recover_valid_o && p1_rec_wins) begin
+                    $fatal(1, "[BACKEND ASSERTION FAILED] Stale Port 1 branch triggered recovery!");
                 end
                 if (prf_w0_we && !comp_ack_i[0]) begin
                     $fatal(1, "[BACKEND ASSERTION FAILED] PRF write on Port 0 without accepted completion!");
@@ -2066,13 +2257,13 @@ module fursoy_s1_backend
                 end
 
                 // 3. Divider must never accept new op while busy
-                if (divider_busy && (rf1_valid_q && p1_is_div && !ex1_squashed)) begin
+                if (divider_busy && (rf1_live && p1_is_div)) begin
                     $fatal(1, "[BACKEND ASSERTION FAILED] Divider accepted new operation while busy!");
                 end
 
                 // 4. Full flush clears backend valids
                 if (flush_check_q) begin
-                    if (rf0_valid_q || rf1_valid_q || p0_wb_valid || p1_wb_valid ||
+                    if (rf0_valid_q || rf1_valid_q || p0_wb_valid || p1_wb_valid || p1_br_wb_valid_q ||
                         (mul_in_flight != 2'd0) || divider_busy || alu1_in_flight ||
                         (diag_valid_mask_o != '0)) begin
                         $fatal(1, "[BACKEND ASSERTION FAILED] Full flush did not clear speculative backend state!");

@@ -542,6 +542,9 @@ module fursoy_s1_core
     rob_idx_t       int_p0_br_chk_rob_idx;
     rob_epoch_t     int_p0_br_chk_epoch;
     logic           int_p0_br_chk_ack;
+    rob_idx_t       int_p1_br_chk_rob_idx;
+    rob_epoch_t     int_p1_br_chk_epoch;
+    logic           int_p1_br_chk_ack;
     logic [4:0]     be_comp_fflags         [4:0];
     logic [2:0]     be_comp_fp_wb_valid;
     fpreg_t         be_comp_fp_wb_preg     [2:0];
@@ -968,6 +971,18 @@ module fursoy_s1_core
 
     assign backend_dcache_clean_all_req = frontend_en_i ? (fe_dcache_clean_all_req || csr_dcache_clean_all_req) : 1'b0;
 
+    // S4-M2 Zero-Cycle Auto-Complete at Dispatch for F3-Verified jal x0 & ALU rd=0 (NOP/HINT):
+    // Guaranteed no register write (rd=0), no exception, no mispredict, no RAS/GHR mutation ->
+    // completes immediately at ROB allocation without occupying IntIQ or execution ports!
+    wire uop0_autocomp = frontend_en_i && sub_uop0_valid && !be_uop0_exception &&
+                         !sub_uop0_is_fp && !sub_uop0_is_vec && (sub_uop0_rd == 5'd0) &&
+                         ((be_uop0_class == UOP_ALU_INT) ||
+                          ((be_uop0_class == UOP_JAL) && be_uop0_pred_taken && (be_uop0_br_type == BR_TYPE_JAL)));
+    wire uop1_autocomp = frontend_en_i && sub_uop1_valid && !be_uop1_exception &&
+                         !sub_uop1_is_fp && !sub_uop1_is_vec && (sub_uop1_rd == 5'd0) &&
+                         ((be_uop1_class == UOP_ALU_INT) ||
+                          ((be_uop1_class == UOP_JAL) && be_uop1_pred_taken && (be_uop1_br_type == BR_TYPE_JAL)));
+
     // =========================================================================
     // 1. Milestone 1 Architectural Substrate
     // =========================================================================
@@ -996,6 +1011,7 @@ module fursoy_s1_core
         .uop0_vec_dest_valid_i   (sub_uop0_vec_dest_valid),
         .uop0_prd_vec_i          (sub_uop0_prd_vec),
         .uop0_inst_i             (sub_uop0_inst),
+        .uop0_autocomp_i         (uop0_autocomp),
 
         .uop1_valid_i            (sub_uop1_valid),
         .uop1_rs1_i              (sub_uop1_rs1),
@@ -1011,6 +1027,7 @@ module fursoy_s1_core
         .uop1_vec_dest_valid_i   (sub_uop1_vec_dest_valid),
         .uop1_prd_vec_i          (sub_uop1_prd_vec),
         .uop1_inst_i             (sub_uop1_inst),
+        .uop1_autocomp_i         (uop1_autocomp),
 
         .dispatch_ready_i        (int_dispatch_ready & {2{~csr_wfi_sleep}}),
         .rename_ack_o            (int_rename_ack),
@@ -1072,6 +1089,9 @@ module fursoy_s1_core
         .p0_br_chk_rob_idx_i     (int_p0_br_chk_rob_idx),
         .p0_br_chk_epoch_i       (int_p0_br_chk_epoch),
         .p0_br_chk_ack_o         (int_p0_br_chk_ack),
+        .p1_br_chk_rob_idx_i     (int_p1_br_chk_rob_idx),
+        .p1_br_chk_epoch_i       (int_p1_br_chk_epoch),
+        .p1_br_chk_ack_o         (int_p1_br_chk_ack),
 
         .comp_fp_wb_valid_i      (int_comp_fp_wb_valid),
         .comp_fp_wb_preg_i       (int_comp_fp_wb_preg),
@@ -1224,6 +1244,7 @@ module fursoy_s1_core
         .uop0_prs3_fp_ready_i    (uop0_prs3_fp_ready_o),
         .uop0_frm_i              (sub_uop0_frm),
         .uop0_is_rvc_i           (frontend_en_i ? fe_uop0.is_rvc : 1'b0),
+        .uop0_autocomp_i         (uop0_autocomp),
 
         // Uop 1 Payload
         .uop1_valid_i            (be_uop1_valid),
@@ -1261,6 +1282,7 @@ module fursoy_s1_core
         .uop1_prs3_fp_ready_i    (uop1_prs3_fp_ready_o),
         .uop1_frm_i              (sub_uop1_frm),
         .uop1_is_rvc_i           (frontend_en_i ? fe_uop1.is_rvc : 1'b0),
+        .uop1_autocomp_i         (uop1_autocomp),
 
         .fcsr_frm_i              (fcsr_frm_o),
 
@@ -1278,6 +1300,9 @@ module fursoy_s1_core
         .p0_br_chk_rob_idx_o     (int_p0_br_chk_rob_idx),
         .p0_br_chk_epoch_o       (int_p0_br_chk_epoch),
         .p0_br_chk_ack_i         (int_p0_br_chk_ack),
+        .p1_br_chk_rob_idx_o     (int_p1_br_chk_rob_idx),
+        .p1_br_chk_epoch_o       (int_p1_br_chk_epoch),
+        .p1_br_chk_ack_i         (int_p1_br_chk_ack),
 
         .comp_fp_wb_valid_o      (be_comp_fp_wb_valid),
         .comp_fp_wb_preg_o       (be_comp_fp_wb_preg),
@@ -1358,7 +1383,7 @@ module fursoy_s1_core
         .dcache_clean_all_done_o (backend_dcache_clean_all_done),
         .sq_empty_o              (backend_sq_empty),
 
-        // Predictor Training Output (Port 0 Control-Flow Completion)
+        // Predictor Training Output (Port 0 & Port 1 Control-Flow Completion)
         .train_valid_o           (be_ctrl_comp_valid),
         .train_pc_o              (be_ctrl_comp_pc),
         .train_actual_taken_o    (be_ctrl_comp_actual_taken),
@@ -1366,6 +1391,14 @@ module fursoy_s1_core
         .train_br_type_o         (be_ctrl_comp_br_type),
         .train_ghr_o             (be_ctrl_comp_ghr),
         .train_is_rvc_o          (be_ctrl_comp_is_rvc),
+
+        .p1_train_valid_o        (be_p1_ctrl_comp_valid),
+        .p1_train_pc_o           (be_p1_ctrl_comp_pc),
+        .p1_train_actual_taken_o (be_p1_ctrl_comp_actual_taken),
+        .p1_train_actual_target_o(be_p1_ctrl_comp_actual_target),
+        .p1_train_br_type_o      (be_p1_ctrl_comp_br_type),
+        .p1_train_ghr_o          (be_p1_ctrl_comp_ghr),
+        .p1_train_is_rvc_o       (be_p1_ctrl_comp_is_rvc),
 
         // Privileged SYSTEM / CSR Execution Interface (Port 0)
         .p0_sys_valid_o          (backend_p0_sys_valid),
@@ -3005,12 +3038,20 @@ module fursoy_s1_core
     ghr_t              be_ctrl_comp_ghr;
     logic              be_ctrl_comp_is_rvc;
 
+    logic              be_p1_ctrl_comp_valid;
+    logic [63:0]       be_p1_ctrl_comp_pc;
+    logic              be_p1_ctrl_comp_actual_taken;
+    logic [63:0]       be_p1_ctrl_comp_actual_target;
+    branch_type_t      be_p1_ctrl_comp_br_type;
+    ghr_t              be_p1_ctrl_comp_ghr;
+    logic              be_p1_ctrl_comp_is_rvc;
+
     // -------------------------------------------------------------------------
     // Commit-Time BPU Architectural State & Delayed TAGE/BTB/IBP Training
     // -------------------------------------------------------------------------
-    // Port 0 resolves control-flow speculatively; buffer metadata by rob_idx
-    // until ROB commit (with same-cycle completion bypass) so BPU tables and
-    // architectural history never learn from wrong-path or trapping instructions.
+    // Port 0 & Port 1 resolve control-flow speculatively; buffer metadata by rob_idx
+    // until ROB commit (with same-cycle completion bypass + 1-entry P1 skid so
+    // ctrl_commit_meta_q keeps a single write port with zero LUT bloat).
     typedef struct packed {
         logic [63:0]  pc;
         logic         actual_taken;
@@ -3024,12 +3065,31 @@ module fursoy_s1_core
     rob_epoch_t         ctrl_commit_meta_epoch_q [ROB_NUM];
     ctrl_commit_meta_t  ctrl_commit_meta_q [ROB_NUM];
 
-    wire ctrl_comp_match0 = be_ctrl_comp_valid &&
-                            (int_comp_rob_idx[0] == int_retire_rob_idx[0]) &&
-                            (int_comp_epoch[0]   == int_retire_epoch[0]);
-    wire ctrl_comp_match1 = be_ctrl_comp_valid &&
-                            (int_comp_rob_idx[0] == int_retire_rob_idx[1]) &&
-                            (int_comp_epoch[0]   == int_retire_epoch[1]);
+    logic               ctrl_p1_skid_valid_q;
+    rob_idx_t           ctrl_p1_skid_rob_idx_q;
+    rob_epoch_t         ctrl_p1_skid_epoch_q;
+    ctrl_commit_meta_t  ctrl_p1_skid_meta_q;
+
+    wire ctrl_comp0_match0 = be_ctrl_comp_valid &&
+                             (int_comp_rob_idx[0] == int_retire_rob_idx[0]) &&
+                             (int_comp_epoch[0]   == int_retire_epoch[0]);
+    wire ctrl_comp0_match1 = be_ctrl_comp_valid &&
+                             (int_comp_rob_idx[0] == int_retire_rob_idx[1]) &&
+                             (int_comp_epoch[0]   == int_retire_epoch[1]);
+
+    wire ctrl_comp1_match0 = be_p1_ctrl_comp_valid &&
+                             (int_comp_rob_idx[1] == int_retire_rob_idx[0]) &&
+                             (int_comp_epoch[1]   == int_retire_epoch[0]);
+    wire ctrl_comp1_match1 = be_p1_ctrl_comp_valid &&
+                             (int_comp_rob_idx[1] == int_retire_rob_idx[1]) &&
+                             (int_comp_epoch[1]   == int_retire_epoch[1]);
+
+    wire ctrl_skid_match0  = ctrl_p1_skid_valid_q &&
+                             (ctrl_p1_skid_rob_idx_q == int_retire_rob_idx[0]) &&
+                             (ctrl_p1_skid_epoch_q   == int_retire_epoch[0]);
+    wire ctrl_skid_match1  = ctrl_p1_skid_valid_q &&
+                             (ctrl_p1_skid_rob_idx_q == int_retire_rob_idx[1]) &&
+                             (ctrl_p1_skid_epoch_q   == int_retire_epoch[1]);
 
     ctrl_commit_meta_t ctrl_meta_ret0;
     ctrl_commit_meta_t ctrl_meta_ret1;
@@ -3037,7 +3097,7 @@ module fursoy_s1_core
     logic              retire_commit_ctrl1;
 
     always_comb begin
-        ctrl_commit_meta_t tbl0, tbl1, comp_meta;
+        ctrl_commit_meta_t tbl0, tbl1, comp0_meta, comp1_meta;
         logic              tbl0_valid, tbl1_valid;
         rob_epoch_t        tbl0_epoch, tbl1_epoch;
 
@@ -3048,20 +3108,33 @@ module fursoy_s1_core
         tbl0 = ctrl_commit_meta_q[int_retire_rob_idx[0]];
         tbl1 = ctrl_commit_meta_q[int_retire_rob_idx[1]];
 
-        comp_meta.pc            = be_ctrl_comp_pc;
-        comp_meta.actual_taken  = be_ctrl_comp_actual_taken;
-        comp_meta.actual_target = be_ctrl_comp_actual_target;
-        comp_meta.br_type       = be_ctrl_comp_br_type;
-        comp_meta.ghr           = be_ctrl_comp_ghr;
-        comp_meta.is_rvc        = be_ctrl_comp_is_rvc;
+        comp0_meta.pc            = be_ctrl_comp_pc;
+        comp0_meta.actual_taken  = be_ctrl_comp_actual_taken;
+        comp0_meta.actual_target = be_ctrl_comp_actual_target;
+        comp0_meta.br_type       = be_ctrl_comp_br_type;
+        comp0_meta.ghr           = be_ctrl_comp_ghr;
+        comp0_meta.is_rvc        = be_ctrl_comp_is_rvc;
 
-        ctrl_meta_ret0 = ctrl_comp_match0 ? comp_meta : tbl0;
-        ctrl_meta_ret1 = ctrl_comp_match1 ? comp_meta : tbl1;
+        comp1_meta.pc            = be_p1_ctrl_comp_pc;
+        comp1_meta.actual_taken  = be_p1_ctrl_comp_actual_taken;
+        comp1_meta.actual_target = be_p1_ctrl_comp_actual_target;
+        comp1_meta.br_type       = be_p1_ctrl_comp_br_type;
+        comp1_meta.ghr           = be_p1_ctrl_comp_ghr;
+        comp1_meta.is_rvc        = be_p1_ctrl_comp_is_rvc;
+
+        ctrl_meta_ret0 = ctrl_comp0_match0 ? comp0_meta :
+                         ctrl_comp1_match0 ? comp1_meta :
+                         ctrl_skid_match0  ? ctrl_p1_skid_meta_q : tbl0;
+        ctrl_meta_ret1 = ctrl_comp0_match1 ? comp0_meta :
+                         ctrl_comp1_match1 ? comp1_meta :
+                         ctrl_skid_match1  ? ctrl_p1_skid_meta_q : tbl1;
 
         retire_commit_ctrl0 = retire_valid_o[0] &&
-                              (ctrl_comp_match0 || (tbl0_valid && (tbl0_epoch == int_retire_epoch[0])));
+                              (ctrl_comp0_match0 || ctrl_comp1_match0 || ctrl_skid_match0 ||
+                               (tbl0_valid && (tbl0_epoch == int_retire_epoch[0])));
         retire_commit_ctrl1 = retire_valid_o[1] &&
-                              (ctrl_comp_match1 || (tbl1_valid && (tbl1_epoch == int_retire_epoch[1])));
+                              (ctrl_comp0_match1 || ctrl_comp1_match1 || ctrl_skid_match1 ||
+                               (tbl1_valid && (tbl1_epoch == int_retire_epoch[1])));
     end
 
     localparam int COMMIT_TRAIN_FIFO_DEPTH = 16;
@@ -3090,6 +3163,10 @@ module fursoy_s1_core
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
             ctrl_commit_meta_valid_q <= '0;
+            ctrl_p1_skid_valid_q     <= 1'b0;
+            ctrl_p1_skid_rob_idx_q   <= '0;
+            ctrl_p1_skid_epoch_q     <= '0;
+            ctrl_p1_skid_meta_q      <= '0;
             commit_train_head_q      <= 4'd0;
             commit_train_tail_q      <= 4'd0;
             commit_train_count_q     <= 5'd0;
@@ -3098,18 +3175,71 @@ module fursoy_s1_core
             // since entries in it have already retired architecturally.
             if (core_flush_valid) begin
                 ctrl_commit_meta_valid_q <= '0;
+                ctrl_p1_skid_valid_q     <= 1'b0;
             end else begin
-                if (be_ctrl_comp_valid &&
-                    !(retire_valid_o[0] && ctrl_comp_match0) &&
-                    !(retire_valid_o[1] && ctrl_comp_match1)) begin
-                    ctrl_commit_meta_valid_q[int_comp_rob_idx[0]]     <= 1'b1;
-                    ctrl_commit_meta_epoch_q[int_comp_rob_idx[0]]     <= int_comp_epoch[0];
+                logic p0_need_wr, p1_need_wr, skid_need_wr;
+                p0_need_wr   = be_ctrl_comp_valid &&
+                               !(retire_valid_o[0] && ctrl_comp0_match0) &&
+                               !(retire_valid_o[1] && ctrl_comp0_match1);
+                p1_need_wr   = be_p1_ctrl_comp_valid &&
+                               !(retire_valid_o[0] && ctrl_comp1_match0) &&
+                               !(retire_valid_o[1] && ctrl_comp1_match1);
+                skid_need_wr = ctrl_p1_skid_valid_q &&
+                               !(retire_valid_o[0] && ctrl_skid_match0) &&
+                               !(retire_valid_o[1] && ctrl_skid_match1);
+
+                // Single write port into ctrl_commit_meta_q (priority: P0 > skid > P1)
+                if (p0_need_wr) begin
+                    ctrl_commit_meta_valid_q[int_comp_rob_idx[0]]         <= 1'b1;
+                    ctrl_commit_meta_epoch_q[int_comp_rob_idx[0]]         <= int_comp_epoch[0];
                     ctrl_commit_meta_q[int_comp_rob_idx[0]].pc            <= be_ctrl_comp_pc;
                     ctrl_commit_meta_q[int_comp_rob_idx[0]].actual_taken  <= be_ctrl_comp_actual_taken;
                     ctrl_commit_meta_q[int_comp_rob_idx[0]].actual_target <= be_ctrl_comp_actual_target;
                     ctrl_commit_meta_q[int_comp_rob_idx[0]].br_type       <= be_ctrl_comp_br_type;
                     ctrl_commit_meta_q[int_comp_rob_idx[0]].ghr           <= be_ctrl_comp_ghr;
                     ctrl_commit_meta_q[int_comp_rob_idx[0]].is_rvc        <= be_ctrl_comp_is_rvc;
+                    if (p1_need_wr) begin
+                        ctrl_p1_skid_valid_q            <= 1'b1;
+                        ctrl_p1_skid_rob_idx_q          <= int_comp_rob_idx[1];
+                        ctrl_p1_skid_epoch_q            <= int_comp_epoch[1];
+                        ctrl_p1_skid_meta_q.pc          <= be_p1_ctrl_comp_pc;
+                        ctrl_p1_skid_meta_q.actual_taken  <= be_p1_ctrl_comp_actual_taken;
+                        ctrl_p1_skid_meta_q.actual_target <= be_p1_ctrl_comp_actual_target;
+                        ctrl_p1_skid_meta_q.br_type     <= be_p1_ctrl_comp_br_type;
+                        ctrl_p1_skid_meta_q.ghr         <= be_p1_ctrl_comp_ghr;
+                        ctrl_p1_skid_meta_q.is_rvc      <= be_p1_ctrl_comp_is_rvc;
+                    end else if (!skid_need_wr) begin
+                        ctrl_p1_skid_valid_q            <= 1'b0;
+                    end
+                end else if (skid_need_wr) begin
+                    ctrl_commit_meta_valid_q[ctrl_p1_skid_rob_idx_q] <= 1'b1;
+                    ctrl_commit_meta_epoch_q[ctrl_p1_skid_rob_idx_q] <= ctrl_p1_skid_epoch_q;
+                    ctrl_commit_meta_q[ctrl_p1_skid_rob_idx_q]       <= ctrl_p1_skid_meta_q;
+                    if (p1_need_wr) begin
+                        ctrl_p1_skid_valid_q            <= 1'b1;
+                        ctrl_p1_skid_rob_idx_q          <= int_comp_rob_idx[1];
+                        ctrl_p1_skid_epoch_q            <= int_comp_epoch[1];
+                        ctrl_p1_skid_meta_q.pc          <= be_p1_ctrl_comp_pc;
+                        ctrl_p1_skid_meta_q.actual_taken  <= be_p1_ctrl_comp_actual_taken;
+                        ctrl_p1_skid_meta_q.actual_target <= be_p1_ctrl_comp_actual_target;
+                        ctrl_p1_skid_meta_q.br_type     <= be_p1_ctrl_comp_br_type;
+                        ctrl_p1_skid_meta_q.ghr         <= be_p1_ctrl_comp_ghr;
+                        ctrl_p1_skid_meta_q.is_rvc      <= be_p1_ctrl_comp_is_rvc;
+                    end else begin
+                        ctrl_p1_skid_valid_q            <= 1'b0;
+                    end
+                end else if (p1_need_wr) begin
+                    ctrl_commit_meta_valid_q[int_comp_rob_idx[1]]         <= 1'b1;
+                    ctrl_commit_meta_epoch_q[int_comp_rob_idx[1]]         <= int_comp_epoch[1];
+                    ctrl_commit_meta_q[int_comp_rob_idx[1]].pc            <= be_p1_ctrl_comp_pc;
+                    ctrl_commit_meta_q[int_comp_rob_idx[1]].actual_taken  <= be_p1_ctrl_comp_actual_taken;
+                    ctrl_commit_meta_q[int_comp_rob_idx[1]].actual_target <= be_p1_ctrl_comp_actual_target;
+                    ctrl_commit_meta_q[int_comp_rob_idx[1]].br_type       <= be_p1_ctrl_comp_br_type;
+                    ctrl_commit_meta_q[int_comp_rob_idx[1]].ghr           <= be_p1_ctrl_comp_ghr;
+                    ctrl_commit_meta_q[int_comp_rob_idx[1]].is_rvc        <= be_p1_ctrl_comp_is_rvc;
+                    ctrl_p1_skid_valid_q                                  <= 1'b0;
+                end else begin
+                    ctrl_p1_skid_valid_q <= 1'b0;
                 end
                 if (retire_valid_o[0]) ctrl_commit_meta_valid_q[int_retire_rob_idx[0]] <= 1'b0;
                 if (retire_valid_o[1]) ctrl_commit_meta_valid_q[int_retire_rob_idx[1]] <= 1'b0;

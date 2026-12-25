@@ -1,0 +1,626 @@
+{
+  "schema_version": "s4-m2-closeout-v1",
+  "milestone": "S4-M2",
+  "title": "Slice-4 M2 Single-Core IPC Uplift & RVC Frontend Penalty Elimination Closeout",
+  "status": "COMPLETE_LOCAL_VERIFIED",
+  "generated_utc": "2026-12-25T21:59:07Z",
+  "governing_spec": "docs/architecture/slice4-v1.md (v1.0-FROZEN @ 7ab68a7)",
+  "parent_git_head_pre_s4_m2_commit": "b320692",
+  "single_sha_verified": true,
+  "rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
+  "core_rtl_manifest_sha256": "792bad4cf0bbda00b9a9fe3b42b081c11c2000303bfa49a9f70bd9f758aa3a73",
+  "soc_rtl_manifest_sha256": "17f92a77824303fcbb8115883989f88d64d2b1c67a90a37f04060e8f7fa7da7b",
+  "cloud_spend_usd": 0.0,
+  "git_push_or_tag_performed": false,
+  "microarchitectural_changes": {
+    "phase_a": [
+      "RVC Frontend Streaming Aligner (fursoy_s1_frontend.sv): 8-halfword rotating/sliding parcel buffer (f3_buf_q) with 0-cycle cut-through, intra-64B-line straddle fix (f3_skip_hw0_q), and JAL prediction gating (j_ok); preserves Path #2 break (no combinational pop_i -> push_ack_o).",
+      "BPU 4-Halfword De-Aliasing & Capacity (fursoy_s1_bpu.sv, fursoy_s1_pkg.sv): 32-entry (16x2) uBTB, 4-halfword same-4B-half BTB de-aliasing, 1024-entry (512x2) Sync-SRAM BTB reusing existing fursoy_sram_1r1w_512x256 (0 new SRAMs), canonical Seznec TAGE ping-pong allocation + weak-provider T0 update, and isolated target-select fanout (s0/s1_tage_tgt + split sel_tgt_lo/hi).",
+      "Data PMP Dual-AGU Overlap & Fast Bypass (fursoy_s1_lsu_queues.sv): dedicated AGU1 1-cycle parallel Data PMP checker (pmp_cur1_q + u_pmp_chk1) plus M-mode bank_active==0 fast bypass \u2014 PASSED 500 MHz OpenSTA on Attempt 1 (WNS=+0.049 ns, 512.6 MHz) with zero speculative MMIO/PMP leaks.",
+      "Port-0 / Port-1 Execution Symmetry (fursoy_s1_int_iq.sv, fursoy_s1_backend.sv, fursoy_s1_rob.sv, fursoy_s1_substrate.sv, fursoy_s1_core.sv): symmetric P0/P1 BTB-hit UOP_JAL and conditional UOP_BRANCH execution (u_br_unit1, p1_br_wb_*_q, flop-only p1_br_chk_* in u_rob, oldest-first dual recovery, 1-entry ctrl_p1_skid_*_q for BPU training) + dispatch auto-complete (alloc_autocomp_i)."
+    ],
+    "phase_b_high_ipc_low_lut": [
+      "Deterministic 3-Cycle MUL Early Wakeup (fursoy_s1_multiplier.sv, fursoy_s1_port1_buffers.sv, fursoy_s1_backend.sv): stage1_valid/pnew -> IntIQ and stage2_valid/pnew -> MemIQ.",
+      "3-Cycle Speculative M1 Load-to-Int Wakeup (fursoy_s1_lsu_queues.sv, fursoy_s1_int_iq.sv, fursoy_s1_backend.sv): 2-generation speculative wakeup (prs*_spec_m2_q / prs*_spec_rf_q / spec_failed_q) with registered sys_head_ready_q and local entry_m2_dep deallocation.",
+      "2-Cycle Speculative M1 Load-to-AGU Pointer-Chase Wakeup (fursoy_s1_mem_iq.sv, fursoy_s1_lsu.sv): 1-cycle M1->M2 speculative load wakeup hit-verified against live wb2/wb3_match before issue_fire (zero changes to lsu_queues STA path).",
+      "Same-Cycle M2 Bypass Load Retirement & Urgent-Gated Load0-over-Store Priority (fursoy_s1_lsu_queues.sv, fursoy_s1_l1d.sv): allow ROB-head load retirement on byp0/1_elig cycle and yield L1D Tag P0 to Load0 when !store_drain_urgent_i."
+    ],
+    "explicitly_deferred_per_spec": [
+      "32 KiB L1I and 32 KiB L1D remain STRICTLY DEFERRED.",
+      "LQ_DEPTH remained at 16 (not bloated; lq_full dropped 50%+ via 2-cyc ld->ld wakeup & bypass retire).",
+      "SLF 0-cycle WB bypass and uBTB 2-bit hysteresis were tested and rejected/reverted for STA/area discipline."
+    ]
+  },
+  "exit_gates": {
+    "rvc_coremark_ge_99_0_pct": {
+      "target": ">= 99.0%",
+      "measured_pct": 101.0,
+      "pass": true
+    },
+    "rvc_embench19_ge_99_0_pct": {
+      "target": ">= 99.0%",
+      "measured_pct": 100.19,
+      "pass": true
+    },
+    "coremark_non_rvc_ge_4_95": {
+      "target_floor": 4.95,
+      "target_stretch": 5.1,
+      "measured": 5.0644,
+      "pass_floor": true
+    },
+    "embench19_non_rvc_ge_1_60": {
+      "target_floor": 1.6,
+      "target_stretch": 1.64,
+      "measured": 1.6017,
+      "pass_floor": true
+    },
+    "cpi_conservation_errors_zero": {
+      "measured": 0,
+      "pass": true
+    },
+    "u_core_calibrated_post_route_le_290k": {
+      "hard_cap": 290000,
+      "target": 285000,
+      "measured_post_route": 283240,
+      "bias_adjusted_range": [
+        270440,
+        276940
+      ],
+      "pass_cap": true,
+      "pass_target": true
+    },
+    "opensta_45_of_45_ge_500mhz": {
+      "measured_blocks_met": 45,
+      "w1216": 0,
+      "w441": 0,
+      "pass": true
+    },
+    "sim_speed_guardrail_le_1_05x": {
+      "baseline_s4_m0_s": 678.0,
+      "measured_s4_m2_s": 424.614,
+      "ratio_vs_s4_m0": 0.6263,
+      "pass": true
+    },
+    "zero_synthesized_rvv_vmem_cells": {
+      "rvv_vmem_cells_in_core": 0,
+      "pass": true
+    }
+  },
+  "benchmarks_s4_m0_to_s4_m2": {
+    "coremark_s1": {
+      "s4_m0_baseline": {
+        "non_rvc_o3_cm_mhz": 4.6495,
+        "rvc_o3_cm_mhz": 4.4336,
+        "rvc_vs_non_rvc_pct": 95.36,
+        "rvc_o2_cm_mhz": 4.4426,
+        "non_rvc_wall_s": 678.0
+      },
+      "s4_m1_baseline": {
+        "non_rvc_o3_cm_mhz": 4.648,
+        "non_rvc_cycles": 2151463,
+        "non_rvc_wall_s": 438.9
+      },
+      "s4_m2_final": {
+        "non_rvc_o3": {
+          "cm_mhz": 5.0644,
+          "cycles": 1974562,
+          "ipc": 1.5306,
+          "wall_seconds": 424.614,
+          "wall_ratio_vs_s4_m0": 0.6263,
+          "uplift_vs_s4_m1_pct": 8.96,
+          "cpi_conservation_errors": 0,
+          "cpi_breakdown": {
+            "C_serialize": 0,
+            "C_br_recover": 12532,
+            "C_productive": 1721276,
+            "C_mem_stall": 88561,
+            "C_be_rename": 37741,
+            "C_be_sched": 7642,
+            "C_fe_starve": 2053,
+            "C_idle_other": 104781
+          }
+        },
+        "rvc_o3": {
+          "cm_mhz": 5.1149,
+          "cycles": 1955079,
+          "ipc": 1.5459,
+          "wall_seconds": 418.064,
+          "rvc_vs_non_rvc_pct": 101.0,
+          "uplift_vs_s4_m0_pct": 15.37,
+          "cpi_conservation_errors": 0,
+          "rvc_f3_hold": 177348,
+          "rvc_split_solo": 15166,
+          "rvc_f3_phantom": 1174
+        },
+        "rvc_o2": {
+          "cm_mhz": 5.0932,
+          "cycles": 1963391,
+          "ipc": 1.6227,
+          "wall_seconds": 449.545,
+          "uplift_vs_s4_m0_pct": 14.64,
+          "cpi_conservation_errors": 0
+        }
+      }
+    },
+    "embench_19": {
+      "s4_m0_baseline": {
+        "non_rvc_geomean_ipc": 1.5251,
+        "rvc_geomean_ipc": 1.3925,
+        "rvc_vs_non_rvc_ratio_pct": 91.31,
+        "aggregate_rvc_f3_hold_pct": 22.52,
+        "aggregate_rvc_split_solo_pct": 3.73
+      },
+      "s4_m2_final": {
+        "count": 19,
+        "non_rvc_geomean_ipc": 1.6017,
+        "rvc_geomean_ipc": 1.6047,
+        "rvc_vs_non_rvc_ratio_pct": 100.19,
+        "non_rvc_uplift_vs_s4_m0_pct": 5.02,
+        "rvc_uplift_vs_s4_m0_pct": 15.24,
+        "aggregate_rvc_cycles": 33444874,
+        "aggregate_rvc_f3_hold_cycles": 3983971,
+        "aggregate_rvc_f3_hold_pct": 11.91,
+        "aggregate_rvc_split_solo_cycles": 329978,
+        "aggregate_rvc_split_solo_pct": 0.99,
+        "total_cpi_conservation_errors": 0,
+        "per_kernel_ipc": {
+          "aha-mont64": {
+            "non_rvc": 1.5657,
+            "rvc": 1.6331
+          },
+          "crc32": {
+            "non_rvc": 1.8449,
+            "rvc": 1.8449
+          },
+          "depthconv": {
+            "non_rvc": 1.7864,
+            "rvc": 1.788
+          },
+          "edn": {
+            "non_rvc": 1.7882,
+            "rvc": 1.8064
+          },
+          "huffbench": {
+            "non_rvc": 1.3289,
+            "rvc": 1.2516
+          },
+          "matmult-int": {
+            "non_rvc": 1.9378,
+            "rvc": 1.9573
+          },
+          "md5sum": {
+            "non_rvc": 1.8446,
+            "rvc": 1.9192
+          },
+          "nettle-aes": {
+            "non_rvc": 1.9596,
+            "rvc": 1.9551
+          },
+          "nettle-sha256": {
+            "non_rvc": 1.9331,
+            "rvc": 1.9534
+          },
+          "nsichneu": {
+            "non_rvc": 1.1832,
+            "rvc": 1.1206
+          },
+          "picojpeg": {
+            "non_rvc": 1.6708,
+            "rvc": 1.6963
+          },
+          "qrduino": {
+            "non_rvc": 1.2017,
+            "rvc": 1.1702
+          },
+          "sglib-combined": {
+            "non_rvc": 1.4076,
+            "rvc": 1.4739
+          },
+          "slre": {
+            "non_rvc": 1.6181,
+            "rvc": 1.5939
+          },
+          "statemate": {
+            "non_rvc": 1.7573,
+            "rvc": 1.7631
+          },
+          "tarfind": {
+            "non_rvc": 1.6239,
+            "rvc": 1.648
+          },
+          "ud": {
+            "non_rvc": 1.6986,
+            "rvc": 1.8164
+          },
+          "wikisort": {
+            "non_rvc": 1.6762,
+            "rvc": 1.581
+          },
+          "xgboost": {
+            "non_rvc": 1.0564,
+            "rvc": 1.049
+          }
+        }
+      }
+    },
+    "linux_6_6_50_boot_4_5m_cyc": {
+      "s4_m0_baseline": {
+        "total_boot_ipc": 1.4054,
+        "total_boot_minstret": 6324097,
+        "smode_window_cycles": 1102267,
+        "smode_priv_cycles_S": 736603,
+        "smode_ipc": 0.9039,
+        "smode_rvc_f3_hold_pct": 15.6,
+        "wall_seconds": 1043.36
+      },
+      "s4_m2_final": {
+        "total_boot_ipc": 1.4587,
+        "total_boot_minstret": 6563963,
+        "total_boot_rvc_f3_hold_pct": 12.52,
+        "smode_window_cycles": 1479236,
+        "smode_priv_cycles_S": 1044191,
+        "smode_ipc": 0.8357,
+        "smode_rvc_f3_hold_cycles": 51373,
+        "smode_rvc_f3_hold_pct": 3.47,
+        "smode_l1i_imshr_active_pct": 0.5827,
+        "smode_misalign_traps": 0,
+        "wall_seconds": 894.25,
+        "cpi_conservation_errors": 0,
+        "note": "In the same 4.5M-cycle window, S4-M2 retired +239,866 more instructions (+3.79% total boot IPC: 1.4054 -> 1.4587), finished OpenSBI 377k cycles faster, executed +41.8% more Linux kernel S-mode cycles (736.6k -> 1,044.2k, reaching deeper DTLB/memory-init phases), and collapsed Linux S-mode rvc_f3_hold from 15.6% to 3.47%."
+      }
+    }
+  },
+  "lut_proxy_s4_m1_to_s4_m2": {
+    "rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
+    "frontend_glue_explicitly_tracked": true,
+    "rvv_vmem_synthesized_cells_in_core": 0,
+    "s4_m1_projected_post_synth_u_core": 273917,
+    "s4_m1_projected_post_route_u_core": 270236,
+    "post_route_scale": 0.98656,
+    "modified_module_deltas": {
+      "fursoy_s1_frontend": {
+        "s4_m1_yosys_lut6": 25084,
+        "s4_m2_yosys_lut6": 35623,
+        "delta_yosys_lut6": 10539,
+        "s4_m2_yosys_dff": 7559,
+        "calibration_ratio": 0.7604,
+        "ratio_source": "agg_direct_cal_ratio_explicit_frontend_glue",
+        "est_vu47p_post_synth_delta": 8013.9
+      },
+      "fursoy_s1_bpu": {
+        "s4_m1_yosys_lut6": 34670,
+        "s4_m2_yosys_lut6": 38472,
+        "delta_yosys_lut6": 3802,
+        "s4_m2_yosys_dff": 19712,
+        "calibration_ratio": 0.6172,
+        "ratio_source": "s4_m0_direct_vu47p_ratio",
+        "est_vu47p_post_synth_delta": 2346.6
+      },
+      "fursoy_s1_lsu_queues": {
+        "s4_m1_yosys_lut6": 53989,
+        "s4_m2_yosys_lut6": 55045,
+        "delta_yosys_lut6": 1056,
+        "s4_m2_yosys_dff": 10151,
+        "calibration_ratio": 0.9082,
+        "ratio_source": "s4_m0_lsu_agg_ratio",
+        "est_vu47p_post_synth_delta": 959.1
+      },
+      "fursoy_s1_int_iq": {
+        "s4_m1_yosys_lut6": 31957,
+        "s4_m2_yosys_lut6": 33682,
+        "delta_yosys_lut6": 1725,
+        "s4_m2_yosys_dff": 13588,
+        "calibration_ratio": 0.5176,
+        "ratio_source": "s4_m0_direct_vu47p_ratio",
+        "est_vu47p_post_synth_delta": 892.9
+      },
+      "fursoy_s1_mem_iq": {
+        "s4_m1_yosys_lut6": 17280,
+        "s4_m2_yosys_lut6": 17913,
+        "delta_yosys_lut6": 633,
+        "s4_m2_yosys_dff": 7218,
+        "calibration_ratio": 0.9082,
+        "ratio_source": "s4_m0_lsu_agg_ratio",
+        "est_vu47p_post_synth_delta": 574.9
+      },
+      "fursoy_s1_rob": {
+        "s4_m1_yosys_lut6": 56434,
+        "s4_m2_yosys_lut6": 57243,
+        "delta_yosys_lut6": 809,
+        "s4_m2_yosys_dff": 19695,
+        "calibration_ratio": 0.4873,
+        "ratio_source": "s4_m0_direct_vu47p_ratio",
+        "est_vu47p_post_synth_delta": 394.2
+      },
+      "fursoy_s1_l1d": {
+        "s4_m1_yosys_lut6": 44633,
+        "s4_m2_yosys_lut6": 44634,
+        "delta_yosys_lut6": 1,
+        "s4_m2_yosys_dff": 11349,
+        "calibration_ratio": 0.9082,
+        "ratio_source": "s4_m0_lsu_agg_ratio",
+        "est_vu47p_post_synth_delta": 0.9
+      }
+    },
+    "total_s4_m1_to_s4_m2_post_synth_delta": 13182,
+    "total_s4_m1_to_s4_m2_post_route_delta": 13005,
+    "projected_u_core_post_synth": 287099,
+    "projected_u_core_post_route": 283240,
+    "hard_cap_post_route": 290000,
+    "target_post_route": 285000,
+    "headroom_below_target": 1760,
+    "headroom_below_hard_cap": 6760,
+    "bias_adjusted_vu47p_range": {
+      "carried_s4_m1_reviewer_offsets": {
+        "u_prf_lvt_lutram": "+1,500 .. +3,000",
+        "u_rob_ram64m8": "-2,300 .. -4,300",
+        "u_fconv": "-7,000 .. -10,000",
+        "net_offset_range": [
+          -12800,
+          -6300
+        ]
+      },
+      "low_luts": 270440,
+      "high_luts": 276940,
+      "unmodeled_backend_br_unit1_note": "Adding second branch comparator u_br_unit1 in fursoy_s1_backend adds ~400-500 LUTs (partially offset by -5.0 kGE logic reduction across u_multiplier and u_port1_buffers); even with +500 LUTs, post-route u_core remains ~283.7k (under 285k target) and bias-adjusted range remains ~270.9k-277.4k."
+    }
+  },
+  "opensta_45_of_45_rollup": {
+    "core_leaves_total": 38,
+    "core_leaves_active_rvv0": 33,
+    "core_leaves_pruned_rvv0": 5,
+    "uncore_blocks_unchanged_s3b_m3b": 7,
+    "blocks_meeting_500mhz": 45,
+    "all_45_blocks_met_500mhz": true,
+    "s4_m1_active_rvv0_38_leaf_logic_kge": 2813.46,
+    "s4_m2_active_rvv0_38_leaf_logic_kge": 2890.84,
+    "s4_m2_frontend_glue_logic_kge": 98.55,
+    "s4_m2_active_rvv0_incl_frontend_glue_logic_kge": 2989.39,
+    "uncore_reference": {
+      "fursoy_s0_uart_fresh": {
+        "mapping_mode": "abc_d800",
+        "cell_count": 1259,
+        "dff_count": 214,
+        "logic_kge": 2.81,
+        "wns_ns": 0.948,
+        "tns_ns": 0.0,
+        "est_fmax_mhz": 950.6,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "yosys_mul_cells": 0,
+        "yosys_div_cells": 0,
+        "yosys_mod_cells": 0,
+        "yosys_memwr_cells": 0,
+        "unexpected_blackboxes": [],
+        "peak_rss_mib": 33.4
+      },
+      "unchanged_uncore_baseline_s3b_m3a": {
+        "all_blocks_met_500mhz": true,
+        "blocks_passed": 4,
+        "blocks_total": 4,
+        "coherence_mgr_inclusive_logic_kge": 689.52,
+        "coherence_mgr_gate_kge": 950.0,
+        "coherence_mgr_meets_area_gate": true,
+        "virtio_blk_logic_kge": 48.62,
+        "mmio_xbar_logic_kge": 4.78,
+        "plic_logic_kge": 23.36,
+        "max_peak_rss_mib": 1739.1,
+        "total_warning_1216": 0,
+        "total_warning_441": 0,
+        "unexpected_blackboxes_total": 0
+      },
+      "soc_total_500mhz_blocks": "45/45 (38 unchanged core leaves + 6 unchanged uncore blocks + fursoy_s0_uart @ 950.6 MHz)",
+      "coherence_mgr_total_kge_incl_sram": 1442.65
+    },
+    "rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
+    "fresh_s4_m2_blocks": {
+      "fursoy_s1_port1_buffers": {
+        "wns_ns": 0.603,
+        "est_fmax_mhz": 715.8,
+        "logic_kge": 8.72,
+        "dff_count": 588,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_multiplier": {
+        "wns_ns": 0.549,
+        "est_fmax_mhz": 689.2,
+        "logic_kge": 37.99,
+        "dff_count": 1026,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_mem_iq": {
+        "wns_ns": 0.314,
+        "est_fmax_mhz": 593.1,
+        "logic_kge": 120.53,
+        "dff_count": 7186,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_rob": {
+        "wns_ns": 0.234,
+        "est_fmax_mhz": 566.3,
+        "logic_kge": 268.57,
+        "dff_count": 19695,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_lsu_queues": {
+        "wns_ns": 0.049,
+        "est_fmax_mhz": 512.6,
+        "logic_kge": 228.74,
+        "dff_count": 10133,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_int_iq": {
+        "wns_ns": 0.009,
+        "est_fmax_mhz": 502.3,
+        "logic_kge": 218.72,
+        "dff_count": 13588,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_bpu": {
+        "wns_ns": 0.007,
+        "est_fmax_mhz": 501.8,
+        "logic_kge": 329.13,
+        "dff_count": 19712,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_l1d": {
+        "wns_ns": 0.016,
+        "est_fmax_mhz": 504.0,
+        "logic_kge": 232.06,
+        "dff_count": 11339,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_frontend": {
+        "wns_ns": 0.305,
+        "est_fmax_mhz": 590.0,
+        "logic_kge": 98.55,
+        "dff_count": 7560,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "timing_met_500mhz": true
+      }
+    }
+  },
+  "single_sha_verification_matrix": {
+    "rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
+    "run_s1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "cl_fursoy_n1_n2_fpga_synth_lint": {
+      "status": "PASS",
+      "configs": [
+        "N=1 -DFPGA_SYNTH",
+        "N=2 -DFPGA_SYNTH"
+      ],
+      "warnings": 0,
+      "errors": 0
+    },
+    "fursoy_s1_soc_rvv_en1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "s4_rob_golden_55k": {
+      "status": "PASS",
+      "cycles": 55015,
+      "retires": 41120,
+      "traps": 5015,
+      "replays": 643,
+      "mismatches": 0
+    },
+    "s4_prf_tb_55k_x2": {
+      "status": "PASS",
+      "default_cycles": 55000,
+      "fpga_synth_cycles": 55000,
+      "checks_each": 551070,
+      "mismatches": 0
+    },
+    "run_s1_sail_cosim": {
+      "status": "PASS",
+      "suites_passed": 9,
+      "suites_total": 9,
+      "includes_guard_b_and_rvv1": true,
+      "mismatches": 0
+    },
+    "s4_rvc_stream_stress": {
+      "status": "PASS",
+      "suites_passed": 3,
+      "suites_total": 3,
+      "steps": 7578,
+      "mismatches": 0
+    },
+    "s3b_m1_rvc_01_to_04": {
+      "status": "PASS",
+      "suites": [
+        "rvc_01_all_ops_and_hints",
+        "rvc_02_parcel_alignment_and_crossline",
+        "rvc_03_crosspage_fault_and_traps",
+        "rvc_04_dual_slot_phantom_bpu"
+      ],
+      "steps": 2155,
+      "traps": 19,
+      "fetch_faults": 2,
+      "mismatches": 0
+    },
+    "s3b_m1_sail_fuzz_20seed": {
+      "status": "PASS",
+      "seeds": 20,
+      "retired_insts": 247465,
+      "rvc_insts": 129237,
+      "traps": 700,
+      "mismatches": 0
+    },
+    "s3b_m2a_pmp_units": {
+      "status": "PASS",
+      "directed": 106749,
+      "total_checks": 619481,
+      "mismatches": 0
+    },
+    "s3b_m2a_pmp_cosim": {
+      "status": "PASS",
+      "suites": 3,
+      "steps": 1352,
+      "traps": 42,
+      "fetch_faults": 6,
+      "mismatches": 0
+    },
+    "riscof_official_352": {
+      "status": "PASS",
+      "passed": 352,
+      "total": 352,
+      "failed": 0,
+      "elapsed_s": 202.95
+    },
+    "s35_e4_repros": {
+      "status": "PASS",
+      "passed": 12,
+      "total": 12,
+      "fuzz_50k_mismatches": 0
+    },
+    "s35_deadlock_repros": {
+      "status": "PASS",
+      "passed": 4,
+      "total": 4,
+      "trt_drops": 0,
+      "amo_evicts": 0
+    },
+    "rvwmo_litmus_n2_10k": {
+      "status": "PASS",
+      "patterns": "8/8 x 10,000",
+      "forbidden": 0,
+      "cycles": 34167976,
+      "aggregate_ipc": 1.6012,
+      "swmr_violations": 0,
+      "swmr_pct": 100.0
+    },
+    "rvwmo_litmus_n4_10k": {
+      "status": "PASS",
+      "patterns": "8/8 x 10,000",
+      "forbidden": 0,
+      "cycles": 39781249,
+      "aggregate_ipc": 1.9079,
+      "swmr_violations": 0,
+      "swmr_pct": 100.0,
+      "required_because": "fursoy_s1_l1d.sv modified"
+    }
+  }
+}

@@ -54,6 +54,7 @@ module fursoy_s1_substrate
     input  logic                   uop0_vec_dest_valid_i,
     input  vreg_t                  uop0_prd_vec_i,
     input  logic [31:0]            uop0_inst_i,
+    input  logic                   uop0_autocomp_i,
 
     input  logic                   uop1_valid_i,
     input  areg_t                  uop1_rs1_i,
@@ -71,6 +72,7 @@ module fursoy_s1_substrate
     input  logic                   uop1_vec_dest_valid_i,
     input  vreg_t                  uop1_prd_vec_i,
     input  logic [31:0]            uop1_inst_i,
+    input  logic                   uop1_autocomp_i,
 
     // Downstream backpressure (e.g. from Issue Queues)
     input  logic [1:0]             dispatch_ready_i,
@@ -138,6 +140,9 @@ module fursoy_s1_substrate
     input  rob_idx_t               p0_br_chk_rob_idx_i,
     input  rob_epoch_t             p0_br_chk_epoch_i,
     output logic                   p0_br_chk_ack_o,
+    input  rob_idx_t               p1_br_chk_rob_idx_i,
+    input  rob_epoch_t             p1_br_chk_epoch_i,
+    output logic                   p1_br_chk_ack_o,
 
     // Vector Execution Completion Interface
     input  logic                   vec_comp_valid_i,
@@ -796,6 +801,7 @@ module fursoy_s1_substrate
         .alloc_vec_dest_valid_i(rob_alloc_vec_dest_valid),
         .alloc_prd_vec_i      (rob_alloc_prd_vec),
         .alloc_inst_i         (rob_alloc_inst),
+        .alloc_autocomp_i     ({uop1_autocomp_i, uop0_autocomp_i}),
         .alloc_rob_idx_o      (rob_alloc_idx),
         .alloc_rob_epoch_o    (rob_alloc_epoch),
         .alloc_ready_o        (rob_alloc_ready),
@@ -811,6 +817,9 @@ module fursoy_s1_substrate
         .p0_br_chk_rob_idx_i  (p0_br_chk_rob_idx_i),
         .p0_br_chk_epoch_i    (p0_br_chk_epoch_i),
         .p0_br_chk_ack_o      (p0_br_chk_ack_o),
+        .p1_br_chk_rob_idx_i  (p1_br_chk_rob_idx_i),
+        .p1_br_chk_epoch_i    (p1_br_chk_epoch_i),
+        .p1_br_chk_ack_o      (p1_br_chk_ack_o),
         .vec_comp_valid_i     (vec_comp_valid_i),
         .vec_comp_rob_idx_i   (vec_comp_rob_idx_i),
         .vec_comp_epoch_i     (vec_comp_epoch_i),

@@ -57,6 +57,7 @@ MODULES: list[tuple[str, list[str], bool, str, int | None, str, int]] = [
     ("fursoy_s1_int_iq",      [], False, "", 16540, "s4_m2_watch",  180),
     ("fursoy_s1_bpu",         [], True,  "", 21398, "s4_m2_watch",  480),
     ("fursoy_s1_l1i",         ["rtl/core/fursoy_s1_pmp_check.sv"], True, "", 9919, "s4_m2_watch", 180),
+    ("fursoy_s1_frontend",    ["rtl/core/fursoy_s1_ks_adder.sv"], False, "chparam -set SMP_COHERENCE_EN 1 fursoy_s1_frontend;", None, "s4_m2_watch", 240),
     ("fursoy_s1_csr",         ["rtl/core/fursoy_s1_ks_adder.sv", "rtl/core/fursoy_s1_pmp.sv"], False, "", 4516, "s4_m3_watch", 180),
     ("fursoy_s1_hpm",         [], False, "", 3718,  "s4_m0_watch",  180),
     ("fursoy_s1_decode",      ["rtl/core/fursoy_s1_rvc_expand.sv"], False, "", None, "s4_m3_watch", 120),
@@ -167,22 +168,43 @@ def synth_one(entry: tuple[str, list[str], bool, str, int | None, str, int]) -> 
     log_file = mdir / f"{name}_lut6.log"
 
     sv2v_bin = shutil.which("sv2v") or "sv2v"
-    sv_inputs = [str(ROOT / "rtl/core/fursoy_s1_pkg.sv")]
-    if uses_sram_bb:
-        sv_inputs.append(str(ROOT / "rtl/core/fursoy_s3_sram_macros.sv"))
-    for rel in extra_svs:
-        sv_inputs.append(str(ROOT / rel))
-    sv_inputs.append(str(ROOT / "rtl/core" / f"{name}.sv"))
+    if name == "fursoy_s1_frontend":
+        # Blackbox the 7 already-tracked child leaves so fq_hist + F3 RVC aligner glue are measured directly!
+        import run_s3b_m1_sta as m1_sta  # noqa: E402
+        from run_s2_synth import normalize_comb_sensitivity  # noqa: E402
 
-    sv2v_cmd = [sv2v_bin, "-DSYNTHESIS", f"-I{ROOT / 'rtl/core'}"]
-    if uses_sram_bb:
-        sv2v_cmd.append("-DFURSOY_SYNTH_SRAM_BB")
-    sv2v_cmd.extend(sv_inputs)
+        sv2v_cmd = [
+            sv2v_bin, "-DSYNTHESIS", "-DFURSOY_SYNTH_SRAM_BB",
+            f"-I{ROOT / 'rtl/core'}", f"-I{ROOT / 'rtl/platform'}",
+            str(ROOT / "rtl/core/fursoy_s1_pkg.sv"),
+            str(ROOT / "rtl/core/fursoy_s1_ks_adder.sv"),
+            str(ROOT / "rtl/core/fursoy_s1_frontend.sv"),
+        ]
+        sv_res = subprocess.run(sv2v_cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180)
+        if sv_res.returncode != 0:
+            raise RuntimeError(f"sv2v failed for {name}:\n{sv_res.stderr[:1200]}")
+        raw_v = mdir / f"{name}_raw.v"
+        raw_v.write_text(normalize_comb_sensitivity(sv_res.stdout), encoding="utf-8")
+        child_set = set(m1_sta.FRONTEND_CHILD_LEAVES)
+        ports_map = m1_sta._extract_module_ports_from_verilog(raw_v, child_set)
+        m1_sta._build_frontend_glue_verilog(raw_v, ports_map, v_file)
+    else:
+        sv_inputs = [str(ROOT / "rtl/core/fursoy_s1_pkg.sv")]
+        if uses_sram_bb:
+            sv_inputs.append(str(ROOT / "rtl/core/fursoy_s3_sram_macros.sv"))
+        for rel in extra_svs:
+            sv_inputs.append(str(ROOT / rel))
+        sv_inputs.append(str(ROOT / "rtl/core" / f"{name}.sv"))
 
-    sv_res = subprocess.run(sv2v_cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180)
-    if sv_res.returncode != 0:
-        raise RuntimeError(f"sv2v failed for {name}:\n{sv_res.stderr[:1200]}")
-    v_file.write_text(sv_res.stdout, encoding="utf-8")
+        sv2v_cmd = [sv2v_bin, "-DSYNTHESIS", f"-I{ROOT / 'rtl/core'}"]
+        if uses_sram_bb:
+            sv2v_cmd.append("-DFURSOY_SYNTH_SRAM_BB")
+        sv2v_cmd.extend(sv_inputs)
+
+        sv_res = subprocess.run(sv2v_cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180)
+        if sv_res.returncode != 0:
+            raise RuntimeError(f"sv2v failed for {name}:\n{sv_res.stderr[:1200]}")
+        v_file.write_text(sv_res.stdout, encoding="utf-8")
 
     # Fast Yosys 0.33 LUT6 proxy (try -mem2reg first; fall back to synth -noabc if 2D array rejects -mem2reg)
     def _build_script(use_mem2reg: bool) -> str:

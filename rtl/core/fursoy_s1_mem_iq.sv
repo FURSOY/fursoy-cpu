@@ -95,6 +95,12 @@ module fursoy_s1_mem_iq
     input  logic              rf1_wake_valid_i,
     input  preg_t             rf1_wake_pnew_i,
 
+    // S4-M2: 2-Cycle Speculative M1 Load->AGU Pointer-Chase Wakeup (hit-verified at M2)
+    input  logic              ld_m1_wake0_valid_i,
+    input  preg_t             ld_m1_wake0_pnew_i,
+    input  logic              ld_m1_wake1_valid_i,
+    input  preg_t             ld_m1_wake1_pnew_i,
+
     // Port 2 & Port 3 AGU Stall / Hold
     input  logic              port2_busy_i,
     input  logic              port3_busy_i,
@@ -122,6 +128,11 @@ module fursoy_s1_mem_iq
     // -------------------------------------------------------------------------
     memiq_entry_t entries_q [MEM_IQ_DEPTH];
 
+    // S4-M2: 1-cycle M1->M2 speculative load wakeup metadata (hit-verified by wb2/wb3 before issue_fire!)
+    logic [1:0] prs1_spec_m2_q [MEM_IQ_DEPTH];
+    logic [1:0] spec_m2_valid_q;
+    preg_t      spec_m2_pnew_q [2];
+
     // -------------------------------------------------------------------------
     // Issue Readiness Evaluation (Section 4.3 & 7.3)
     // -------------------------------------------------------------------------
@@ -133,7 +144,7 @@ module fursoy_s1_mem_iq
     always_comb begin
         for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
             if (entries_q[i].valid && !entries_q[i].addr_issued) begin
-                can_issue[i] = entries_q[i].prs1_ready;
+                can_issue[i] = entries_q[i].prs1_ready || (|prs1_spec_m2_q[i]);
             end else begin
                 can_issue[i] = 1'b0;
             end
@@ -232,13 +243,39 @@ module fursoy_s1_mem_iq
     wire sel_p2_valid = |sel_p2_oh;
     wire sel_p3_valid = |sel_p3_oh;
 
-    // Squash checks (evaluated in parallel via precomputed entry_squashed)
+    // Squash & M2 speculative load-hit verification checks
+    wire wb0_match = wb0_valid_i && wb0_comp_ack_i && (wb0_pnew_i != preg_t'(0));
+    wire wb1_match = wb1_valid_i && wb1_comp_ack_i && (wb1_pnew_i != preg_t'(0));
+    // Faulting loads do NOT wake dependent uops (Section 3.2, 17.3)
+    wire wb2_match = wb2_valid_i && wb2_comp_ack_i && !wb2_comp_exception_i && (wb2_pnew_i != preg_t'(0));
+    wire wb3_match = wb3_valid_i && wb3_comp_ack_i && !wb3_comp_exception_i && (wb3_pnew_i != preg_t'(0));
+    wire rf0_match = rf0_wake_valid_i && (rf0_wake_pnew_i != preg_t'(0));
+    wire rf1_match = rf1_wake_valid_i && (rf1_wake_pnew_i != preg_t'(0));
+    wire ld_m1_w0  = ld_m1_wake0_valid_i && (ld_m1_wake0_pnew_i != preg_t'(0));
+    wire ld_m1_w1  = ld_m1_wake1_valid_i && (ld_m1_wake1_pnew_i != preg_t'(0));
+
+    wire [1:0] spec_m2_hit = {
+        spec_m2_valid_q[1] && ((wb2_match && (wb2_pnew_i == spec_m2_pnew_q[1])) ||
+                               (wb3_match && (wb3_pnew_i == spec_m2_pnew_q[1]))),
+        spec_m2_valid_q[0] && ((wb2_match && (wb2_pnew_i == spec_m2_pnew_q[0])) ||
+                               (wb3_match && (wb3_pnew_i == spec_m2_pnew_q[0])))
+    };
+
+    logic [MEM_IQ_DEPTH-1:0] entry_spec_ok;
+    always_comb begin
+        for (int i = 0; i < MEM_IQ_DEPTH; i++) begin
+            entry_spec_ok[i] = entries_q[i].prs1_ready || ((prs1_spec_m2_q[i] & ~spec_m2_hit) == 2'b00);
+        end
+    end
+
     wire p2_squashed = |(sel_p2_oh & entry_squashed);
     wire p3_squashed = |(sel_p3_oh & entry_squashed);
+    wire p2_spec_ok  = |(sel_p2_oh & entry_spec_ok);
+    wire p3_spec_ok  = |(sel_p3_oh & entry_spec_ok);
 
-    // Issue fires
-    wire issue0_fire = sel_p2_valid && !port2_busy_i && !flush_valid_i && !p2_squashed;
-    wire issue1_fire = sel_p3_valid && !port3_busy_i && !flush_valid_i && !p3_squashed;
+    // Issue fires (speculative M1-woken ops only fire if their M2 load hit & bypassed wb2/wb3_data!)
+    wire issue0_fire = sel_p2_valid && !port2_busy_i && !flush_valid_i && !p2_squashed && p2_spec_ok;
+    wire issue1_fire = sel_p3_valid && !port3_busy_i && !flush_valid_i && !p3_squashed && p3_spec_ok;
 
     // Balanced 32:1 one-hot OR-tree payload muxes (3 levels: 32 -> 8 -> 2 -> 1)
     memiq_entry_t issue0_uop_w, issue1_uop_w;
@@ -377,13 +414,17 @@ module fursoy_s1_mem_iq
     // -------------------------------------------------------------------------
     // Sequential State Update & Tag Wakeup Snooping (Per-Slot Generate)
     // -------------------------------------------------------------------------
-    wire wb0_match = wb0_valid_i && wb0_comp_ack_i && (wb0_pnew_i != preg_t'(0));
-    wire wb1_match = wb1_valid_i && wb1_comp_ack_i && (wb1_pnew_i != preg_t'(0));
-    // Faulting loads do NOT wake dependent uops (Section 3.2, 17.3)
-    wire wb2_match = wb2_valid_i && wb2_comp_ack_i && !wb2_comp_exception_i && (wb2_pnew_i != preg_t'(0));
-    wire wb3_match = wb3_valid_i && wb3_comp_ack_i && !wb3_comp_exception_i && (wb3_pnew_i != preg_t'(0));
-    wire rf0_match = rf0_wake_valid_i && (rf0_wake_pnew_i != preg_t'(0));
-    wire rf1_match = rf1_wake_valid_i && (rf1_wake_pnew_i != preg_t'(0));
+    always_ff @(posedge clk_i) begin
+        if (rst_i || flush_valid_i) begin
+            spec_m2_valid_q   <= 2'b00;
+            spec_m2_pnew_q[0] <= preg_t'(0);
+            spec_m2_pnew_q[1] <= preg_t'(0);
+        end else begin
+            spec_m2_valid_q   <= {ld_m1_w1, ld_m1_w0};
+            spec_m2_pnew_q[0] <= ld_m1_wake0_pnew_i;
+            spec_m2_pnew_q[1] <= ld_m1_wake1_pnew_i;
+        end
+    end
 
     wire uop0_init_prs1_ready = uop0_prs1_ready_i || (uop0_prs1_i == preg_t'(0)) ||
         (wb0_match && (wb0_pnew_i == uop0_prs1_i)) ||
@@ -413,6 +454,11 @@ module fursoy_s1_mem_iq
         (wb3_match && (wb3_pnew_i == uop1_prs2_i)) ||
         (rf0_match && (rf0_wake_pnew_i == uop1_prs2_i)) ||
         (rf1_match && (rf1_wake_pnew_i == uop1_prs2_i));
+
+    wire [1:0] uop0_init_p1_sm2 = uop0_init_prs1_ready ? 2'b00 :
+        {(ld_m1_w1 && (uop0_prs1_i == ld_m1_wake1_pnew_i)), (ld_m1_w0 && (uop0_prs1_i == ld_m1_wake0_pnew_i))};
+    wire [1:0] uop1_init_p1_sm2 = uop1_init_prs1_ready ? 2'b00 :
+        {(ld_m1_w1 && (uop1_prs1_i == ld_m1_wake1_pnew_i)), (ld_m1_w0 && (uop1_prs1_i == ld_m1_wake0_pnew_i))};
 
     // Surviving valid mask for age matrix updates
     logic [MEM_IQ_DEPTH-1:0] surv_valid_mask;
@@ -447,12 +493,18 @@ module fursoy_s1_mem_iq
                                 (rf0_match && (rf0_wake_pnew_i == entries_q[gi].prs2)) ||
                                 (rf1_match && (rf1_wake_pnew_i == entries_q[gi].prs2));
 
+            wire [1:0] slot_p1_sm2_n = (entries_q[gi].prs1_ready || slot_wake_p1) ? 2'b00 :
+                                       {(ld_m1_w1 && (entries_q[gi].prs1 == ld_m1_wake1_pnew_i)),
+                                        (ld_m1_w0 && (entries_q[gi].prs1 == ld_m1_wake0_pnew_i))};
+
             always_ff @(posedge clk_i) begin
                 if (rst_i || flush_valid_i) begin
-                    entries_q[gi] <= '0;
-                    age_col_q[gi] <= '0;
+                    entries_q[gi]      <= '0;
+                    age_col_q[gi]      <= '0;
+                    prs1_spec_m2_q[gi] <= 2'b00;
                 end else if (slot_alloc1) begin
                     age_col_q[gi]               <= surv_valid_mask | alloc0_oh_mask;
+                    prs1_spec_m2_q[gi]          <= uop1_init_p1_sm2;
                     entries_q[gi].valid         <= 1'b1;
                     entries_q[gi].uop_class     <= uop1_class_i;
                     entries_q[gi].sub_op        <= uop1_subop_i;
@@ -473,6 +525,7 @@ module fursoy_s1_mem_iq
                     entries_q[gi].replay_safe   <= uop1_replay_safe_i;
                 end else if (slot_alloc0) begin
                     age_col_q[gi]               <= surv_valid_mask;
+                    prs1_spec_m2_q[gi]          <= uop0_init_p1_sm2;
                     entries_q[gi].valid         <= 1'b1;
                     entries_q[gi].uop_class     <= uop0_class_i;
                     entries_q[gi].sub_op        <= uop0_subop_i;
@@ -495,9 +548,11 @@ module fursoy_s1_mem_iq
                     age_col_q[gi] <= age_col_q[gi] & surv_valid_mask;
                     if (slot_dealloc || entry_squashed[gi]) begin
                         entries_q[gi].valid <= 1'b0;
+                        prs1_spec_m2_q[gi]  <= 2'b00;
                     end else if (entries_q[gi].valid) begin
                         if (!entries_q[gi].prs1_ready && slot_wake_p1) entries_q[gi].prs1_ready <= 1'b1;
                         if (!entries_q[gi].prs2_ready && slot_wake_p2) entries_q[gi].prs2_ready <= 1'b1;
+                        prs1_spec_m2_q[gi] <= slot_p1_sm2_n;
                     end
                 end
             end

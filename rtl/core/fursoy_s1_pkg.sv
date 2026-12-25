@@ -1200,7 +1200,7 @@ package fursoy_s1_pkg;
     // -------------------------------------------------------------------------
     localparam int unsigned FETCH_QUEUE_DEPTH   = 16; // Decoupled Fetch Queue depth (Milestone 5 Phase B2)
     localparam int unsigned FETCH_QUEUE_IDX_W   = 4;  // $clog2(16) = 4 (0..15)
-    localparam int unsigned BTB_SETS            = 256;// BTB 256 sets
+    localparam int unsigned BTB_SETS            = 512;// S4-M2: 1024-entry BTB (512 sets x 2 ways, same 4 RAMB36s)
     localparam int unsigned BTB_WAYS            = 2;  // BTB 2 ways (512 entries total)
     localparam int unsigned GSHARE_ENTRIES      = 4096;// Gshare 4096 2-bit counters
     localparam int unsigned RAS_DEPTH           = 16; // 16-entry circular RAS

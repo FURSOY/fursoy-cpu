@@ -237,6 +237,12 @@ module fursoy_s1_lsu
     input  logic              rf1_wake_valid_i,
     input  preg_t             rf1_wake_pnew_i,
 
+    // S4-M2: Early M1 load-hit speculative wakeup to IntIQ
+    output logic              ld_m1_wake0_valid_o,
+    output preg_t             ld_m1_wake0_pnew_o,
+    output logic              ld_m1_wake1_valid_o,
+    output preg_t             ld_m1_wake1_pnew_o,
+
     // Observability & Telemetry (Milestone 5)
     output logic              event_load_issued_o,
     output logic              event_load_fwd_exact_o,
@@ -505,6 +511,11 @@ module fursoy_s1_lsu
         .rf0_wake_pnew_i    (rf0_wake_pnew_i),
         .rf1_wake_valid_i   (rf1_wake_valid_i),
         .rf1_wake_pnew_i    (rf1_wake_pnew_i),
+
+        .ld_m1_wake0_valid_i(ld_m1_wake0_valid_o),
+        .ld_m1_wake0_pnew_i (ld_m1_wake0_pnew_o),
+        .ld_m1_wake1_valid_i(ld_m1_wake1_valid_o),
+        .ld_m1_wake1_pnew_i (ld_m1_wake1_pnew_o),
 
         .port2_busy_i       (lsu_queues_port2_busy || vmem_active),
         .port3_busy_i       (lsu_queues_port3_busy || vmem_active),
@@ -802,6 +813,7 @@ module fursoy_s1_lsu
     logic [63:0] refill_comp_data;
 
     logic        l1d_store_drain_valid;
+    logic        l1d_store_drain_urgent;
     sq_idx_t     l1d_store_drain_sq_idx;
     logic [55:0] l1d_store_drain_pa;
     logic [7:0]  l1d_store_drain_mask;
@@ -873,6 +885,7 @@ module fursoy_s1_lsu
         .load1_rsp_retry_o          (l1d_load1_rsp_retry),
 
         .store_drain_valid_i        (vmem_active ? (vmem_state_q == VMEM_L1D_ST_WAIT) : l1d_store_drain_valid),
+        .store_drain_urgent_i       (vmem_active ? 1'b1 : l1d_store_drain_urgent),
         .store_drain_sq_idx_i       (vmem_active ? 4'd0       : l1d_store_drain_sq_idx),
         .store_drain_pa_i           (vmem_active ? vmem_pa_q  : l1d_store_drain_pa),
         .store_drain_mask_i         (vmem_active ? vmem_store_mask : l1d_store_drain_mask),
@@ -1139,6 +1152,7 @@ module fursoy_s1_lsu
         .mshr_refill_data_i         (refill_comp_data),
 
         .l1d_store_drain_valid_o    (l1d_store_drain_valid),
+        .l1d_store_drain_urgent_o   (l1d_store_drain_urgent),
         .l1d_store_drain_sq_idx_o   (l1d_store_drain_sq_idx),
         .l1d_store_drain_pa_o       (l1d_store_drain_pa),
         .l1d_store_drain_mask_o     (l1d_store_drain_mask),
@@ -1193,6 +1207,11 @@ module fursoy_s1_lsu
         .p3_fp_wb_valid_o           (p3_fp_wb_valid_o),
         .p3_fp_wb_paddr_o           (p3_fp_wb_paddr_o),
         .p3_fp_wb_data_o            (p3_fp_wb_data_o),
+
+        .ld_m1_wake0_valid_o        (ld_m1_wake0_valid_o),
+        .ld_m1_wake0_pnew_o         (ld_m1_wake0_pnew_o),
+        .ld_m1_wake1_valid_o        (ld_m1_wake1_valid_o),
+        .ld_m1_wake1_pnew_o         (ld_m1_wake1_pnew_o),
 
         .event_load_fwd_exact_o     (event_load_fwd_exact_o),
         .event_load_fwd_partial_o   (event_load_fwd_partial_o),

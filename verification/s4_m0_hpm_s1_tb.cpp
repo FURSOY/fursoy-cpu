@@ -542,7 +542,7 @@ static inline void sample_roi_cycle(const Vfursoy_s1_soc___024root *r, RoiStats 
   s.rvc_f3_hold             += r->fursoy_s1_soc__DOT__u_core__DOT__fe_event_rvc_f3_hold;
   s.rvc_split_solo          += r->fursoy_s1_soc__DOT__u_core__DOT__fe_event_rvc_split_solo;
   s.rvc_f3_phantom          += r->fursoy_s1_soc__DOT__u_core__DOT__fe_event_rvc_f3_phantom;
-  s.f3_step_active_cycles   += r->fursoy_s1_soc__DOT__u_core__DOT__u_frontend__DOT__f3_step_active_q;
+  s.f3_step_active_cycles   += r->fursoy_s1_soc__DOT__u_core__DOT__u_frontend__DOT__f3_buf_valid_q;
   if (r->fursoy_s1_soc__DOT__u_core__DOT__fe_event_l1i_imshr_occ != 0) s.l1i_imshr_active_cycles++;
   s.trap_misalign_ld        += r->fursoy_s1_soc__DOT__u_core__DOT__u_hpm__DOT__ev_trap_misalign_ld_q;
   s.trap_misalign_st        += r->fursoy_s1_soc__DOT__u_core__DOT__u_hpm__DOT__ev_trap_misalign_st_q;

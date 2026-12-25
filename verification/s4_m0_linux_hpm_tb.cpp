@@ -260,7 +260,7 @@ int main(int argc, char **argv) {
     p.rvc_f3_hold    += r->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__fe_event_rvc_f3_hold;
     p.rvc_split_solo += r->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__fe_event_rvc_split_solo;
     p.rvc_f3_phantom += r->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__fe_event_rvc_f3_phantom;
-    p.f3_step_active += r->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_frontend__DOT__f3_step_active_q;
+    p.f3_step_active += r->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__u_frontend__DOT__f3_buf_valid_q;
 
     p.stall_rob   += r->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__ev_stall_rob_full;
     p.stall_intiq += r->fursoy_s2_soc__DOT__gen_harts__BRA__0__KET____DOT__u_core__DOT__ev_stall_intiq_full;

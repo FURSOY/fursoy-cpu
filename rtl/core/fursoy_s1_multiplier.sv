@@ -48,6 +48,12 @@ module fursoy_s1_multiplier
     // Multiplier pipeline status for pre-issue credit reservation
     output logic [1:0]        in_flight_count_o, // 0..3 ops currently in pipeline
 
+    // S4-M2: Deterministic early wakeup metadata from Stage 1 (IntIQ) and Stage 2 (MemIQ)
+    output logic              stage1_valid_o,
+    output preg_t             stage1_pnew_o,
+    output logic              stage2_valid_o,
+    output preg_t             stage2_pnew_o,
+
     // Output from Stage 3 (to mul_fifo)
     output logic              out_valid_o,
     output logic [63:0]       out_data_o,
@@ -344,6 +350,12 @@ module fursoy_s1_multiplier
     assign out_rob_idx_o   = stage3_meta_q.rob_idx;
     assign out_rob_epoch_o = stage3_meta_q.rob_epoch;
     assign out_data_o      = s3_result_q;
+
+    // S4-M2: Stage 1 / Stage 2 early wakeup outputs (deterministic 3-cycle mul-to-use)
+    assign stage1_valid_o  = stage1_meta_q.valid && !s1_is_squashed && !flush_valid_i;
+    assign stage1_pnew_o   = stage1_meta_q.pnew;
+    assign stage2_valid_o  = stage2_meta_q.valid && !s2_is_squashed && !flush_valid_i;
+    assign stage2_pnew_o   = stage2_meta_q.pnew;
 
     // -------------------------------------------------------------------------
     // In-Flight Accounting (for Pre-Issue Credit Gating)

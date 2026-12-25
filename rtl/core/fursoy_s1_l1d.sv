@@ -95,6 +95,7 @@ module fursoy_s1_l1d
     // Core Committed Store Drain Request Interface
     // -------------------------------------------------------------------------
     input  logic              store_drain_valid_i,
+    input  logic              store_drain_urgent_i,
     input  sq_idx_t           store_drain_sq_idx_i,
     input  logic [55:0]       store_drain_pa_i,
     input  logic [7:0]        store_drain_mask_i,
@@ -901,7 +902,13 @@ module fursoy_s1_l1d
     wire        store_req_snoop_haz   = SMP_COHERENCE_EN && snoop_rsp_valid_q &&
                                         eq50_tree(snoop_rsp_addr_q, store_req_line);
 
-    wire store_m1_launch = store_drain_valid_i && !store_m2_valid_q && !store_m2_retry_backoff_q &&
+    // S4-M2: Yield Tag P0 to a ready Load0 when SQ drain is not urgent (zero starvation:
+    // store_drain_urgent_i asserts on sq_occ >= 8, SLF-blocked load, fence/AMO/SC/cbo.zero, or clean)
+    wire load0_preempts_store = !store_drain_urgent_i && !dcache_clean_all_req_i &&
+                                load0_req_valid_i && !flush_valid_i && !recover_valid_i &&
+                                !(m2_l0_q.valid && m2_l0_q.is_amo);
+    wire store_m1_launch = store_drain_valid_i && !load0_preempts_store &&
+                           !store_m2_valid_q && !store_m2_retry_backoff_q &&
                            !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
                            !clean_active && !sc_m2_valid_q && !ptw_m2_valid_q && !pf_m2_valid_q &&
                            !store_req_mshr_match && !store_req_wbb_draining && !store_req_snoop_haz;

@@ -50,6 +50,7 @@ module fursoy_s1_rob
     input  logic [1:0]             alloc_vec_dest_valid_i,
     input  vreg_t                  alloc_prd_vec_i    [1:0],
     input  logic [31:0]            alloc_inst_i       [1:0],
+    input  logic [1:0]             alloc_autocomp_i,
 
     output rob_idx_t               alloc_rob_idx_o    [1:0],
     output rob_epoch_t             alloc_rob_epoch_o  [1:0],
@@ -67,10 +68,13 @@ module fursoy_s1_rob
     input  logic [63:0]            comp_val_i         [4:0],
     input  logic [4:0]             comp_fflags_i      [4:0],
     output logic [4:0]             comp_ack_o,
-    // Dedicated Port 0 Branch Recovery ROB Qualification (avoids F2I mux loop)
+    // Dedicated Port 0 & Port 1 Branch Recovery ROB Qualification (avoids F2I / P1-buf mux loops)
     input  rob_idx_t               p0_br_chk_rob_idx_i,
     input  rob_epoch_t             p0_br_chk_epoch_i,
     output logic                   p0_br_chk_ack_o,
+    input  rob_idx_t               p1_br_chk_rob_idx_i,
+    input  rob_epoch_t             p1_br_chk_epoch_i,
+    output logic                   p1_br_chk_ack_o,
 
     // Vector Execution Completion Interface (non-speculative ROB-head completion)
     input  logic                   vec_comp_valid_i,
@@ -361,6 +365,9 @@ module fursoy_s1_rob
     assign p0_br_chk_ack_o = entries_q[p0_br_chk_rob_idx_i].valid &&
                              !entries_q[p0_br_chk_rob_idx_i].completed &&
                              (entries_q[p0_br_chk_rob_idx_i].epoch == p0_br_chk_epoch_i);
+    assign p1_br_chk_ack_o = entries_q[p1_br_chk_rob_idx_i].valid &&
+                             !entries_q[p1_br_chk_rob_idx_i].completed &&
+                             (entries_q[p1_br_chk_rob_idx_i].epoch == p1_br_chk_epoch_i);
 
     wire vec_comp_match = RVV_EN && vec_comp_valid_i &&
                           entries_q[vec_comp_rob_idx_i].valid &&
@@ -919,7 +926,7 @@ module fursoy_s1_rob
                     entries_q[tail_q].pnew          <= alloc_pnew_i[0];
                     entries_q[tail_q].epoch         <= slot_epoch_q[tail_q];
                     slot_epoch_q[tail_q]            <= slot_epoch_q[tail_q] + 4'd1;
-                    entries_q[tail_q].completed     <= 1'b0;
+                    entries_q[tail_q].completed     <= alloc_autocomp_i[0];
                     entries_q[tail_q].exception     <= 1'b0;
                     entries_q[tail_q].is_branch     <= alloc_is_branch_i[0];
                     entries_q[tail_q].mem_violation <= 1'b0;
@@ -934,7 +941,7 @@ module fursoy_s1_rob
                     entries_q[tail1_comb].pnew          <= alloc_pnew_i[1];
                     entries_q[tail1_comb].epoch         <= slot_epoch_q[tail1_comb];
                     slot_epoch_q[tail1_comb]            <= slot_epoch_q[tail1_comb] + 4'd1;
-                    entries_q[tail1_comb].completed     <= 1'b0;
+                    entries_q[tail1_comb].completed     <= alloc_autocomp_i[1];
                     entries_q[tail1_comb].exception     <= 1'b0;
                     entries_q[tail1_comb].is_branch     <= alloc_is_branch_i[1];
                     entries_q[tail1_comb].mem_violation <= 1'b0;
