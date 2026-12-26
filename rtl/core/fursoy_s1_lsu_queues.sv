@@ -663,7 +663,7 @@ module fursoy_s1_lsu_queues
     logic [63:0]         sq_alloc0_data, sq_alloc1_data;
     logic                sq_hd_valid, sq_hd_committed, sq_hd_completed, sq_hd_drained;
     logic                sq_hd_exc_pend, sq_hd_is_sc, sq_hd_is_amo, sq_hd_is_cbo_zero;
-    logic                sq_hd_is_mmio, sq_hd_pa_valid, sq_hd_pmp_done, sq_hd_data_valid, sq_hd_is_fp;
+    logic                sq_hd_is_mmio, sq_hd_pa_valid, sq_hd_pmp_done, sq_hd_data_valid;
     logic                sq_hd_head_match;
     logic [55:0]         sq_hd_pa;
     logic [7:0]          sq_hd_mask;
@@ -1567,7 +1567,8 @@ module fursoy_s1_lsu_queues
     wire mem_size_t  mmio_cand_size      = mmio_st_cand ? sq_hd_size       : hd0_size;
     wire uop_subop_t mmio_cand_subop     = mmio_st_cand ? sq_hd_sub_op     : hd0_sub_op;
     wire preg_t      mmio_cand_pnew      = mmio_st_cand ? sq_hd_pnew       : hd0_pnew;
-    wire             mmio_cand_is_fp     = mmio_st_cand ? sq_hd_is_fp      : hd0_is_fp;
+    // Issue #12: MMIO stores never write back an FP destination register
+    wire             mmio_cand_is_fp     = mmio_st_cand ? 1'b0             : hd0_is_fp;
     wire fpreg_t     mmio_cand_prd_fp    = mmio_st_cand ? '0               : hd0_prd_fp;
     wire [63:0]      mmio_cand_wdata     = mmio_st_cand ? sq_drain_payload : 64'd0;
     wire [7:0]       mmio_cand_wstrb     = mmio_st_cand ? sq_hd_mask       : 8'd0;
@@ -2184,7 +2185,6 @@ module fursoy_s1_lsu_queues
         .sq_hd_pa_valid_o           (sq_hd_pa_valid),
         .sq_hd_pmp_done_o           (sq_hd_pmp_done),
         .sq_hd_data_valid_o         (sq_hd_data_valid),
-        .sq_hd_is_fp_o              (sq_hd_is_fp),
         .sq_hd_head_match_o         (sq_hd_head_match),
         .sq_hd_pa_o                 (sq_hd_pa),
         .sq_hd_mask_o               (sq_hd_mask),

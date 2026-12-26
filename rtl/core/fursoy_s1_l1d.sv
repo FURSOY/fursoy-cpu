@@ -869,9 +869,21 @@ module fursoy_s1_l1d
     wire sram_m1_global_stall = refill_busy_q || refill_pending || wbb_any_data_pend || wbb_vic_capt_q;
 
     // 1. Snoop M1 Launch (S0)
+    // Issue #14: Block snoop acceptance while any MSHR is draining buffered load waiters
+    // (pure flop OR — zero address compare or Tag-SRAM load on the tight +16 ps cone).
+    logic any_mshr_draining;
+    always_comb begin
+        any_mshr_draining = 1'b0;
+        for (int m = 0; m < MSHR_DEPTH; m++) begin
+            if (mshr_q[m].valid && (mshr_q[m].state == MSHR_DRAIN_WAITERS)) begin
+                any_mshr_draining = 1'b1;
+            end
+        end
+    end
     wire snoop_s1_blocking = SMP_COHERENCE_EN && snoop_rsp_valid_q && !snoop_rsp_ready_i;
     wire snoop_rsp_consume = !SMP_COHERENCE_EN || snoop_rsp_ready_i;
-    assign snoop_req_ready_o = !sram_m1_global_stall && !snoop_s0_valid_q && !snoop_s1_blocking &&
+    assign snoop_req_ready_o = !sram_m1_global_stall && !any_mshr_draining &&
+                               !snoop_s0_valid_q && !snoop_s1_blocking &&
                                !amo_line_lock_q && !(m2_l0_q.valid && m2_l0_q.is_amo) &&
                                !store_m2_valid_q && !sc_m2_valid_q && !clean_m2_valid_q && !ptw_m2_valid_q &&
                                !pf_m2_valid_q;

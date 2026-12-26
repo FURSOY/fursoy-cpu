@@ -1300,9 +1300,14 @@ module fursoy_s1_csr
                                 end
 
                                 12'h320, 12'hB00, 12'hB02: begin
-                                    hpm_we_o    <= 1'b1;
-                                    hpm_waddr_o <= pending_sys_q.csr_addr;
-                                    hpm_wdata_o <= pending_sys_q.write_val;
+                                    // Issue #10: Serialize HPM control/counter writes so subsequent
+                                    // instructions observe updated mcountinhibit/mcycle/minstret.
+                                    hpm_we_o              <= 1'b1;
+                                    hpm_waddr_o           <= pending_sys_q.csr_addr;
+                                    hpm_wdata_o           <= pending_sys_q.write_val;
+                                    sys_redirect_valid_o  <= 1'b1;
+                                    sys_redirect_target_o <= pending_sys_q.pc_p4;
+                                    sys_flush_valid_o     <= 1'b1;
                                 end
 
                                 default: begin
@@ -1317,9 +1322,13 @@ module fursoy_s1_csr
                                         sys_flush_valid_o     <= 1'b1;
                                     end else if ((pending_sys_q.csr_addr >= 12'hB03 && pending_sys_q.csr_addr <= 12'hB1F) ||
                                         (pending_sys_q.csr_addr >= 12'h323 && pending_sys_q.csr_addr <= 12'h33F)) begin
-                                        hpm_we_o    <= 1'b1;
-                                        hpm_waddr_o <= pending_sys_q.csr_addr;
-                                        hpm_wdata_o <= pending_sys_q.write_val;
+                                        // Issue #10: Serialize mhpmcounter*/mhpmevent* writes
+                                        hpm_we_o              <= 1'b1;
+                                        hpm_waddr_o           <= pending_sys_q.csr_addr;
+                                        hpm_wdata_o           <= pending_sys_q.write_val;
+                                        sys_redirect_valid_o  <= 1'b1;
+                                        sys_redirect_target_o <= pending_sys_q.pc_p4;
+                                        sys_flush_valid_o     <= 1'b1;
                                     end
                                 end
                             endcase

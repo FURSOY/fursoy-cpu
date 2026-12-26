@@ -154,7 +154,7 @@ module fursoy_s1_fma
         return res;
     endfunction
 
-    function automatic logic [6:0] lzc79(input logic [78:0] x);
+    function automatic logic [6:0] lzc80(input logic [79:0] x);
         logic [127:0] v;
         logic [31:0]  v4;
         logic [1:0]   z4  [32];
@@ -166,7 +166,7 @@ module fursoy_s1_fma
         logic [4:0]   z32 [4];
         logic         v64_0;
         logic [5:0]   z64 [2];
-        v = {x, 1'b1, 48'd0};
+        v = {x, 1'b1, 47'd0};
         for (int i = 0; i < 32; i++) begin
             logic [3:0] nib;
             nib   = v[127 - i*4 -: 4];
@@ -195,8 +195,8 @@ module fursoy_s1_fma
         return v64_0 ? {1'b0, z64[0]} : {1'b1, z64[1]};
     endfunction
 
-    function automatic logic [7:0] lzc163(input logic [162:0] x);
-        return lzc256({x, 1'b1, 92'd0});
+    function automatic logic [7:0] lzc164(input logic [163:0] x);
+        return lzc256({x, 1'b1, 91'd0});
     endfunction
 
     function automatic void unpack_dp(
@@ -376,7 +376,8 @@ module fursoy_s1_fma
                 if (nan_a || nan_b || nan_c) begin
                     s1_meta_next.special_valid = 1'b1;
                     s1_meta_next.special_res   = {32'hFFFF_FFFF, FP32_QNAN};
-                    s1_meta_next.special_flags = (snan_a || snan_b || snan_c) ? 5'b10000 : 5'b00000;
+                    // Issue #11B: IEEE-754-2008 §7.2(c) / RISC-V F: Inf*0 + qNaN signals NV
+                    s1_meta_next.special_flags = (snan_a || snan_b || snan_c || (inf_a && zero_b) || (zero_a && inf_b)) ? 5'b10000 : 5'b00000;
                 end else if ((inf_a && zero_b) || (zero_a && inf_b)) begin
                     s1_meta_next.special_valid = 1'b1;
                     s1_meta_next.special_res   = {32'hFFFF_FFFF, FP32_QNAN};
@@ -465,7 +466,8 @@ module fursoy_s1_fma
                 if (nan_a || nan_b || nan_c) begin
                     s1_meta_next.special_valid = 1'b1;
                     s1_meta_next.special_res   = FP64_QNAN;
-                    s1_meta_next.special_flags = (snan_a || snan_b || snan_c) ? 5'b10000 : 5'b00000;
+                    // Issue #11B: IEEE-754-2008 §7.2(c) / RISC-V D: Inf*0 + qNaN signals NV
+                    s1_meta_next.special_flags = (snan_a || snan_b || snan_c || (inf_a && zero_b) || (zero_a && inf_b)) ? 5'b10000 : 5'b00000;
                 end else if ((inf_a && zero_b) || (zero_a && inf_b)) begin
                     s1_meta_next.special_valid = 1'b1;
                     s1_meta_next.special_res   = FP64_QNAN;
@@ -925,8 +927,9 @@ module fursoy_s1_fma
         logic [163:0] nm_dp;
         /* verilator lint_on UNUSEDSIGNAL */
 
-        lzc_sp = lzc79(s4_sum_q.sum_mant[78:0]);
-        lzc_dp = lzc163(s4_sum_q.sum_mant[162:0]);
+        // Issue #11A: Scan full 80-bit SP / 164-bit DP sum including carry-out MSB
+        lzc_sp = lzc80(s4_sum_q.sum_mant[79:0]);
+        lzc_dp = lzc164(s4_sum_q.sum_mant[163:0]);
         nm_sp  = 80'd0;
         nm_dp  = 164'd0;
 
@@ -952,9 +955,9 @@ module fursoy_s1_fma
                     s5_norm_next.sticky   = 1'b1;
                 end else begin
                     nm_sp = s4_sum_q.sum_mant[79:0] << lzc_sp;
-                    s5_norm_next.exp_norm  = s4_sum_q.exp_res + 14'sd1 - signed'({7'd0, lzc_sp});
-                    s5_norm_next.mant_norm = {29'd0, nm_sp[78:53]}; // [25:2]=24b, [1]=G, [0]=R
-                    s5_norm_next.sticky    = (nm_sp[52:0] != 53'd0) || s4_sum_q.sticky;
+                    s5_norm_next.exp_norm  = s4_sum_q.exp_res + 14'sd2 - signed'({7'd0, lzc_sp});
+                    s5_norm_next.mant_norm = {29'd0, nm_sp[79:54]}; // [25:2]=24b, [1]=G, [0]=R
+                    s5_norm_next.sticky    = (nm_sp[53:0] != 54'd0) || s4_sum_q.sticky;
                 end
             end else begin
                 if (s4_sum_q.sum_mant == 164'd0 && !s4_sum_q.sticky) begin
@@ -965,9 +968,9 @@ module fursoy_s1_fma
                     s5_norm_next.sticky   = 1'b1;
                 end else begin
                     nm_dp = s4_sum_q.sum_mant << lzc_dp;
-                    s5_norm_next.exp_norm  = s4_sum_q.exp_res + 14'sd1 - signed'({6'd0, lzc_dp});
-                    s5_norm_next.mant_norm = nm_dp[162:108]; // [54:2]=53b, [1]=G, [0]=R
-                    s5_norm_next.sticky    = (nm_dp[107:0] != 108'd0) || s4_sum_q.sticky;
+                    s5_norm_next.exp_norm  = s4_sum_q.exp_res + 14'sd2 - signed'({6'd0, lzc_dp});
+                    s5_norm_next.mant_norm = nm_dp[163:109]; // [54:2]=53b, [1]=G, [0]=R
+                    s5_norm_next.sticky    = (nm_dp[108:0] != 109'd0) || s4_sum_q.sticky;
                 end
             end
         end
@@ -988,7 +991,7 @@ module fursoy_s1_fma
         logic [24:0]        final_mant_sp;
         logic [7:0]         final_exp_sp;
         logic signed [13:0] norm_exp_sp, rshift_sp;
-        logic [47:0]        temp_sp;
+        logic [51:0]        temp_sp;
         logic               tiny_after_rnd_sp, unb_all1_sp, unb_inexact_sp, unb_inc_sp;
 
         logic [53:0]        final_mant_dp;
@@ -1010,7 +1013,7 @@ module fursoy_s1_fma
         final_exp_sp      = 8'd0;
         norm_exp_sp       = 14'sd0;
         rshift_sp         = 14'sd0;
-        temp_sp           = 48'd0;
+        temp_sp           = 52'd0;
         tiny_after_rnd_sp = 1'b0;
         unb_all1_sp       = 1'b0;
         unb_inexact_sp    = 1'b0;
@@ -1070,11 +1073,12 @@ module fursoy_s1_fma
                             guard         = 1'b0;
                             round_bit     = 1'b0;
                         end else begin
-                            temp_sp       = {final_mant_sp[23:0], guard, round_bit, 22'd0} >> rshift_sp[4:0];
-                            final_mant_sp = {1'b0, temp_sp[47:24]};
-                            guard         = temp_sp[23];
-                            round_bit     = temp_sp[22];
-                            sticky_bit    = sticky_bit || (temp_sp[21:0] != 22'd0);
+                            // Issue #11C: 52-bit shift window retains all 26 sticky bits for rshift_sp <= 26
+                            temp_sp       = {final_mant_sp[23:0], guard, round_bit, 26'd0} >> rshift_sp[4:0];
+                            final_mant_sp = {1'b0, temp_sp[51:28]};
+                            guard         = temp_sp[27];
+                            round_bit     = temp_sp[26];
+                            sticky_bit    = sticky_bit || (temp_sp[25:0] != 26'd0);
                         end
                         norm_exp_sp = 14'sd0;
                     end

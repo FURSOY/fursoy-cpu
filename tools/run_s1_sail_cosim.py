@@ -272,6 +272,75 @@ _start:
     fcvt.w.s a2, f26, dyn      # 1.5 -> 1 (RDN)
     csrw     frm, 0            # Restore RNE
 
+    # Issue #11 directed vectors:
+    # 11A: Carry-out sum crossing 4*2^exp_prod (SP & DP): 7*7+15, 7*7+16, 1.5*1.5+4.0
+    li       t3, 0x40e00000    # 7.0f
+    fmv.w.x  f1, t3
+    li       t3, 0x41700000    # 15.0f
+    fmv.w.x  f2, t3
+    li       t3, 0x41800000    # 16.0f
+    fmv.w.x  f3, t3
+    fmadd.s  f4, f1, f1, f2    # 7*7+15 = 64.0f (carry into bit 79)
+    fmadd.s  f5, f1, f1, f3    # 7*7+16 = 65.0f (carry into bit 79)
+    li       t3, 0x3fc00000    # 1.5f
+    fmv.w.x  f6, t3
+    li       t3, 0x40800000    # 4.0f
+    fmv.w.x  f7, t3
+    fmadd.s  f8, f6, f6, f7    # 1.5*1.5+4.0 = 6.25f (exp_diff < 0)
+    fcvt.d.s f9, f1            # 7.0
+    fcvt.d.s f10, f2           # 15.0
+    fcvt.d.s f11, f3           # 16.0
+    fmadd.d  f12, f9, f9, f10  # 7*7+15 = 64.0 (carry into bit 163)
+    fmadd.d  f13, f9, f9, f11  # 7*7+16 = 65.0 (carry into bit 163)
+    fcvt.d.s f14, f6           # 1.5
+    fcvt.d.s f15, f7           # 4.0
+    fmadd.d  f16, f14, f14, f15 # 1.5*1.5+4.0 = 6.25
+
+    # 11B: Inf*0 + qNaN (SP & DP), Inf*0 + non-boxed SP (NV=1), Inf * non-boxed SP + c (NV=0)
+    li       t3, 0x7f800000    # +Inf.s
+    fmv.w.x  f1, t3
+    fmv.w.x  f2, zero          # +0.0f
+    li       t3, 0x7fc00000    # qNaN.s
+    fmv.w.x  f3, t3
+    csrw     fflags, zero
+    fmadd.s  f17, f1, f2, f3   # Inf*0 + qNaN -> NV=1
+    csrr     a4, fflags
+
+    li       t3, 0x000000003f800000 # Non-boxed SP (upper 32b != FFFF_FFFF -> treated as qNaN)
+    fmv.d.x  f4, t3
+    csrw     fflags, zero
+    fmadd.s  f18, f1, f2, f4   # Inf*0 + non-boxed-SP -> NV=1
+    csrr     a5, fflags
+    csrw     fflags, zero
+    fmadd.s  f19, f1, f4, f6   # Inf * non-boxed-SP + 1.5f -> NV=0
+    csrr     a6, fflags
+
+    li       t3, 0x7ff00000
+    slli     t3, t3, 32        # +Inf.d
+    fmv.d.x  f20, t3
+    fmv.d.x  f21, zero         # +0.0
+    li       t3, 0x7ff80000
+    slli     t3, t3, 32        # qNaN.d
+    fmv.d.x  f22, t3
+    csrw     fflags, zero
+    fmadd.d  f23, f20, f21, f22 # Inf*0 + qNaN (DP) -> NV=1
+    csrr     a7, fflags
+
+    # 11C: SP subnormal sticky preservation (0x14c2c200 * 0x1f284000, rshift_sp in [20..27])
+    li       t3, 0x14c2c200
+    fmv.w.x  f24, t3
+    li       t3, 0x1f284000
+    fmv.w.x  f25, t3
+    csrw     fflags, zero
+    fmul.s   f26, f24, f25, rne
+    csrr     s4, fflags
+    csrw     fflags, zero
+    fmul.s   f27, f24, f25, rmm
+    csrr     s5, fflags
+    csrw     fflags, zero
+    fmul.s   f28, f24, f25, rup
+    csrr     s6, fflags
+
     csrr   s9, fflags
     csrr   s10, mstatus
     HTIF_EXIT 0

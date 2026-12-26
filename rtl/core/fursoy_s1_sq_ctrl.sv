@@ -189,7 +189,6 @@ module fursoy_s1_sq_ctrl
     output logic                sq_hd_pa_valid_o,
     output logic                sq_hd_pmp_done_o,
     output logic                sq_hd_data_valid_o,
-    output logic                sq_hd_is_fp_o,
     output logic                sq_hd_head_match_o,
     output logic [55:0]         sq_hd_pa_o,
     output logic [7:0]          sq_hd_mask_o,
@@ -417,7 +416,7 @@ module fursoy_s1_sq_ctrl
     // -------------------------------------------------------------------------
     logic        sq_hd_valid, sq_hd_committed, sq_hd_completed, sq_hd_drained;
     logic        sq_hd_exc_pend, sq_hd_is_sc, sq_hd_sc_succ, sq_hd_is_amo;
-    logic        sq_hd_is_fence, sq_hd_is_mmio, sq_hd_is_cbo_zero, sq_hd_pa_valid, sq_hd_pmp_done, sq_hd_data_valid, sq_hd_is_fp;
+    logic        sq_hd_is_fence, sq_hd_is_mmio, sq_hd_is_cbo_zero, sq_hd_pa_valid, sq_hd_pmp_done, sq_hd_data_valid;
     logic        sq_hd_head_match;
     logic [55:0] sq_hd_pa;
     logic [7:0]  sq_hd_mask;
@@ -442,7 +441,6 @@ module fursoy_s1_sq_ctrl
         sq_hd_pa_valid   = |(sq_drain_head_oh_q & sq_pa_valid_q);
         sq_hd_pmp_done   = |(sq_drain_head_oh_q & sq_pmp_done_q);
         sq_hd_data_valid = |(sq_drain_head_oh_q & sq_data_valid_q);
-        sq_hd_is_fp      = |(sq_drain_head_oh_q & sq_is_fp_q);
         sq_hd_head_match = |(sq_drain_head_oh_q & sq_head_match_q);
 
         sq_hd_pa        = 56'd0;
@@ -480,7 +478,6 @@ module fursoy_s1_sq_ctrl
     assign sq_hd_pa_valid_o        = sq_hd_pa_valid;
     assign sq_hd_pmp_done_o        = sq_hd_pmp_done;
     assign sq_hd_data_valid_o      = sq_hd_data_valid;
-    assign sq_hd_is_fp_o           = sq_hd_is_fp;
     assign sq_hd_head_match_o      = sq_hd_head_match;
     assign sq_hd_pa_o              = sq_hd_pa;
     assign sq_hd_mask_o            = sq_hd_mask;
@@ -1025,6 +1022,15 @@ module fursoy_s1_sq_ctrl
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i) begin
         if (!rst_i) begin
+            // Issue #24: Catch any illegal AGU store delivery to an invalid/fence/committed/already-resolved SQ slot
+            if (agu_valid_i && !agu_store_squashed && agu_is_store_i) begin
+                if (!sq_valid_q[agu_sq_idx_i] || sq_is_fence_q[agu_sq_idx_i] ||
+                    sq_committed_q[agu_sq_idx_i] || sq_pa_valid_q[agu_sq_idx_i]) begin
+                    $fatal(1, "[LSU QUEUES ASSERTION FAILED] Illegal AGU store delivery to SQ[%0d]: valid=%0b fence=%0b comm=%0b pv=%0b",
+                           agu_sq_idx_i, sq_valid_q[agu_sq_idx_i], sq_is_fence_q[agu_sq_idx_i],
+                           sq_committed_q[agu_sq_idx_i], sq_pa_valid_q[agu_sq_idx_i]);
+                end
+            end
             for (int si = 0; si < SQ_DEPTH; si++) begin
                 if (sq_valid_q[si] && !sq_drained_q[si] && sq_is_sc_q[si] && sq_completed_q[si] && !sq_sc_success_q[si] &&
                     (!sq_pa_valid_q[si] || sq_is_fence_q[si] || sq_is_amo_q[si])) begin

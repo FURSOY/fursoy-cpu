@@ -757,14 +757,21 @@ module fursoy_s2_coherence_mgr
             wd.upd0_data_en   = w_wr_hit_upd || w_dma_wr_fast;
             wd.upd0_dirty     = (w_wr_hit_upd || w_dma_wr_fast) ? 1'b1 : w_dirty;
             wd.upd0_plru_en   = wd.upd0_en;
-            wd.upd0_dir_state = (w_wr_hit_upd || w_dma_wr_fast) ? DIR_I :
+            // Issue #9: Separate PutM (w_wr_hit_upd) from full/partial DMA write (w_dma_wr_fast).
+            // DMA write with no sharers stays DIR_I/'0/'0; PutM transitions DIR_M/E -> DIR_E
+            // while preserving w_sharers and w_owner so any pending LR/SC reservation or
+            // speculative CoRR load on the evicting hart continues receiving invalidating snoops.
+            wd.upd0_dir_state = w_dma_wr_fast                   ? DIR_I :
+                                w_wr_hit_upd                    ? DIR_E :
                                 w_getm_fast                     ? DIR_M :
                                 w_gets_fast_e                   ? DIR_E :
                                 w_gets_fast_s                   ? DIR_S : w_dir;
-            wd.upd0_sharers   = (w_wr_hit_upd || w_dma_wr_fast) ? '0 :
+            wd.upd0_sharers   = w_dma_wr_fast                   ? '0 :
+                                w_wr_hit_upd                    ? w_sharers :
                                 (w_getm_fast || w_gets_fast_e)  ? hart_bit :
                                 w_gets_fast_s                   ? (w_sharers | hart_bit) : w_sharers;
-            wd.upd0_owner     = (w_wr_hit_upd || w_dma_wr_fast) ? '0 :
+            wd.upd0_owner     = w_dma_wr_fast                   ? '0 :
+                                w_wr_hit_upd                    ? w_owner :
                                 (w_getm_fast || w_gets_fast_e)  ? c1_hart_q : w_owner;
 
             way_dec_masked[w] = l2_lu_hit_oh[w] ? wd : '0;
@@ -1215,6 +1222,10 @@ module fursoy_s2_coherence_mgr
                             end
                             if (!snoop_ch_q[h].is_victim) begin
                                 if (snoop_ch_q[h].op == SNOOP_GETS) begin
+                                    // Issue #9 Invariant: Even if SNOOP_GETS returns has_data == 0
+                                    // (silent clean E eviction or post-PutM DIR_E), cur_sharers[h] MUST
+                                    // remain 1 so future remote GetM/Upgrade snoops still reach hart h
+                                    // for conservative LR/SC reservation invalidation & RVWMO CoRR safety.
                                     dir_mshr_q[gm].cur_dir_state <= DIR_S;
                                 end else begin
                                     dir_mshr_q[gm].cur_sharers[h] <= 1'b0;

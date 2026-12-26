@@ -598,13 +598,19 @@ module fursoy_s1_lsu
     logic        agu0_align_fault;
     logic [4:0]  agu0_exc_cause;
 
+    // Issue #24: FENCE/FENCE.I resolve purely via SQ drain quiescence — never send
+    // UOP_FENCE through AGU0, DTLB p0, or u_lsu_queues.agu_valid_i (prevents bogus VA 0
+    // DTLB misses/PTWs and accidental SQ delivery).
+    wire memiq_issue0_agu_valid = memiq_issue0_valid && (memiq_issue0_uop.uop_class != UOP_FENCE);
+    wire memiq_issue0_is_store  = (memiq_issue0_uop.uop_class == UOP_STORE) || (memiq_issue0_uop.uop_class == UOP_AMO);
+
     fursoy_s1_agu u_agu0 (
-        .valid_i        (memiq_issue0_valid),
+        .valid_i        (memiq_issue0_agu_valid),
         .sub_op_i       (memiq_issue0_uop.sub_op),
         .size_i         (memiq_issue0_uop.size),
         .base_i         (agu0_base_operand),
         .imm_i          (memiq_issue0_uop.imm),
-        .is_store_i     ((memiq_issue0_uop.uop_class == UOP_STORE) || (memiq_issue0_uop.uop_class == UOP_AMO) || (memiq_issue0_uop.uop_class == UOP_FENCE)),
+        .is_store_i     (memiq_issue0_is_store),
         .ea_o           (agu0_ea),
         .byte_offset_o  (agu0_byte_offset),
         .line_offset_o  (agu0_line_offset),
@@ -735,9 +741,9 @@ module fursoy_s1_lsu
         .satp_i                     (satp_i),
         .mstatus_i                  (mstatus_i),
 
-        .p0_req_valid_i             (vmem_dtlb_chk ? 1'b1 : memiq_issue0_valid),
+        .p0_req_valid_i             (vmem_dtlb_chk ? 1'b1 : memiq_issue0_agu_valid),
         .p0_req_va_i                (vmem_dtlb_chk ? vec_mem_req_va_i : agu0_ea),
-        .p0_req_is_store_i          (vmem_dtlb_chk ? vec_mem_req_is_store_i : ((memiq_issue0_uop.uop_class == UOP_STORE) || (memiq_issue0_uop.uop_class == UOP_AMO) || (memiq_issue0_uop.uop_class == UOP_FENCE))),
+        .p0_req_is_store_i          (vmem_dtlb_chk ? vec_mem_req_is_store_i : memiq_issue0_is_store),
         .p0_req_is_amo_i            (vmem_dtlb_chk ? 1'b0 : (memiq_issue0_uop.uop_class == UOP_AMO)),
         .p0_rsp_hit_o               (dtlb0_hit),
         .p0_rsp_pa_o                (dtlb0_pa),
@@ -1031,8 +1037,8 @@ module fursoy_s1_lsu
         .uop1_prs2_fp_i             (uop1_prs2_fp_i),
         .uop1_prs2_fp_ready_i       (uop1_prs2_fp_ready_i),
 
-        .agu_valid_i                (memiq_issue0_valid),
-        .agu_is_store_i             ((memiq_issue0_uop.uop_class == UOP_STORE) || (memiq_issue0_uop.uop_class == UOP_AMO) || (memiq_issue0_uop.uop_class == UOP_FENCE)),
+        .agu_valid_i                (memiq_issue0_agu_valid),
+        .agu_is_store_i             (memiq_issue0_is_store),
         .agu_lq_idx_i               (memiq_issue0_uop.lq_idx),
         .agu_sq_idx_i               (memiq_issue0_uop.sq_idx),
         .agu_sub_op_i               (memiq_issue0_uop.sub_op),
@@ -1290,8 +1296,10 @@ module fursoy_s1_lsu
                                    (vec_mem_req_size_i == MEM_SIZE_WORD   && (vec_mem_req_va_i[1:0] != 2'b00)) ||
                                    (vec_mem_req_size_i == MEM_SIZE_DOUBLE && (vec_mem_req_va_i[2:0] != 3'b000));
 
+            // Issue #13: gen_vmem executes non-speculatively at ROB head, so younger-branch
+            // recover_valid_i must NEVER abort vmem_state_q (only rst_i || flush_valid_i).
             always_ff @(posedge clk_i) begin
-                if (rst_i || flush_valid_i || recover_valid_i) begin
+                if (rst_i || flush_valid_i) begin
                     vmem_state_q            <= VMEM_IDLE;
                     vmem_trt_alloc_q        <= 1'b0;
                     vmem_pa_q               <= 56'd0;
@@ -1302,6 +1310,15 @@ module fursoy_s1_lsu
                 end else begin
                     vec_mem_rsp_valid_o     <= 1'b0;
                     vec_mem_rsp_exception_o <= 1'b0;
+
+`ifndef SYNTHESIS
+                    if (vmem_state_q != VMEM_IDLE) begin
+                        if (!vec_mem_req_valid_i || (vec_mem_req_rob_idx_i != rob_head_i)) begin
+                            $fatal(1, "[VMEM ASSERTION FAILED] Active gen_vmem op (state=%0d) not at ROB head: valid=%0b req_rob=%0d rob_head=%0d",
+                                   vmem_state_q, vec_mem_req_valid_i, vec_mem_req_rob_idx_i, rob_head_i);
+                        end
+                    end
+`endif
 
                     case (vmem_state_q)
                         VMEM_IDLE: begin
@@ -1340,7 +1357,10 @@ module fursoy_s1_lsu
                                 if (trt_alloc_ready) begin
                                     vmem_trt_alloc_q <= 1'b0;
                                 end
-                            end else if (trt_delivery_valid) begin
+                            end else if (trt_delivery_valid &&
+                                         (trt_delivery_rob_idx == vec_mem_req_rob_idx_i) &&
+                                         (trt_delivery_rob_epoch == vec_mem_req_rob_epoch_i) &&
+                                         (trt_delivery_is_store == vec_mem_req_is_store_i)) begin
                                 logic [55:0] resolved_pa;
                                 resolved_pa = {trt_delivery_pa[55:12], vec_mem_req_va_i[11:0]};
                                 if (trt_delivery_page_fault || trt_delivery_access_fault || !is_dram_pa(resolved_pa)) begin
