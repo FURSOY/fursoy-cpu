@@ -266,9 +266,7 @@ module fursoy_s1_lsu_queues
     output logic [7:0]        l1d_store_drain_mask_o,
     output logic [63:0]       l1d_store_drain_data_o,
     output logic              l1d_store_drain_is_cbo_zero_o,
-    /* verilator lint_off UNUSEDSIGNAL */
     input  logic              l1d_store_drain_ready_i,
-    /* verilator lint_on UNUSEDSIGNAL */
     input  logic              l1d_store_drain_done_i,
     input  logic              l1d_quiescent_i,
     output logic              sq_empty_o,
@@ -1430,7 +1428,30 @@ module fursoy_s1_lsu_queues
     assign l1d_sc_acquire_data_o  = sq_drain_payload;
     assign l1d_sc_res_valid_o     = sc_local_res_ok;
 
-    // S4-M2: Signal L1D when SQ drain is urgent (>=8 entries, SLF-blocked load, or fence/AMO/SC/cbo.zero)
+    // S4-M2 P0 Fix: 4-bit saturating store-drain starvation watchdog (prevents indefinite
+    // load0_preempts_store starvation on tight release+spin-poll loops). Never reset on
+    // flush_valid_i / recover_valid_i while a committed cached store remains at SQ head.
+    logic [3:0] sq_drain_starve_cnt_q;
+    logic       sq_drain_starve_urgent_q;
+    always_ff @(posedge clk_i) begin
+        if (rst_i) begin
+            sq_drain_starve_cnt_q    <= 4'd0;
+            sq_drain_starve_urgent_q <= 1'b0;
+        end else if (!l1d_store_drain_valid_o || l1d_store_drain_ready_i) begin
+            sq_drain_starve_cnt_q    <= 4'd0;
+            sq_drain_starve_urgent_q <= 1'b0;
+        end else begin
+            if (sq_drain_starve_cnt_q != 4'hF) begin
+                sq_drain_starve_cnt_q <= sq_drain_starve_cnt_q + 4'd1;
+            end
+            if (sq_drain_starve_cnt_q >= 4'hE) begin
+                sq_drain_starve_urgent_q <= 1'b1;
+            end
+        end
+    end
+
+    // S4-M2: Signal L1D when SQ drain is urgent (>=8 entries, SLF-blocked load,
+    // starvation watchdog >=15 cyc, or live fence/AMO/SC/cbo.zero)
     logic [4:0] sq_occ_cnt;
     always_comb begin
         sq_occ_cnt = 5'd0;
@@ -1438,9 +1459,10 @@ module fursoy_s1_lsu_queues
             sq_occ_cnt = sq_occ_cnt + {4'd0, sq_valid_q[s]};
         end
     end
-    assign l1d_store_drain_urgent_o = (sq_occ_cnt >= 5'd8) || (|lq_fwd_blocked_q) ||
-                                      sq_hd_is_cbo_zero || (|sq_is_fence_q) ||
-                                      (|sq_is_amo_q) || (|sq_is_sc_q);
+    assign l1d_store_drain_urgent_o = sq_drain_starve_urgent_q ||
+                                      (sq_occ_cnt >= 5'd8) || (|lq_fwd_blocked_q) ||
+                                      (sq_hd_valid && sq_hd_is_cbo_zero) ||
+                                      (|(sq_valid_q & (sq_is_fence_q | sq_is_amo_q | sq_is_sc_q)));
 
     assign l1d_store_drain_sq_idx_o = sq_drain_head_q;
     assign l1d_store_drain_pa_o     = sq_hd_pa;
@@ -3093,19 +3115,18 @@ module fursoy_s1_lsu_queues
             // Single post-CAM recovery check on oldest viol_rob_idx is mathematically
             // identical to per-slot pre-CAM gating (since surviving loads are strictly
             // older than squashed loads in lq_age_col_q) and removes rob_head_i from u_lsu_disambig.
+            // Parallel pairwise distance comparisons avoid serial best_d muxing on l1d_snoop_s0_addr_i.
             if (flush_valid_i) begin
                 m2_valid_q        <= 1'b0;
                 m2_trt_valid_q    <= 1'b0;
                 m3_viol_valid_q   <= 1'b0;
                 snoop_replay_ev_q <= 1'b0;
             end else begin
-                logic       m2_viol_eff;
-                logic       snoop_match_eff;
-                logic       snoop_inflight_eff;
-                rob_idx_t   d_m2, d_sinf, d_smatch;
-                logic       best_v;
-                rob_idx_t   best_idx, best_d;
-                rob_epoch_t best_ep;
+                logic     m2_viol_eff;
+                logic     snoop_match_eff;
+                logic     snoop_inflight_eff;
+                rob_idx_t d_m2, d_sinf, d_smatch;
+                logic     pick_smatch, pick_sinf;
 
                 d_m2     = rob_dist(viol_rob_idx, rob_head_i);
                 d_sinf   = rob_dist(snoop_inflight_rob_idx, rob_head_i);
@@ -3119,28 +3140,17 @@ module fursoy_s1_lsu_queues
                                      !(recover_valid_i && (d_smatch > recover_dist_head));
                 snoop_replay_ev_q  <= snoop_match_eff;
 
-                best_v   = m2_viol_eff;
-                best_idx = viol_rob_idx;
-                best_ep  = viol_rob_epoch;
-                best_d   = d_m2;
-                if (snoop_inflight_eff && (!best_v || (d_sinf < best_d))) begin
-                    best_v   = 1'b1;
-                    best_idx = snoop_inflight_rob_idx;
-                    best_ep  = snoop_inflight_rob_epoch;
-                    best_d   = d_sinf;
-                end
-                if (snoop_match_eff && (!best_v || (d_smatch < best_d))) begin
-                    best_v   = 1'b1;
-                    best_idx = snoop_viol_rob_idx;
-                    best_ep  = snoop_viol_rob_epoch;
-                    best_d   = d_smatch;
-                end
+                pick_smatch = snoop_match_eff &&
+                              (!m2_viol_eff        || (d_smatch < d_m2)) &&
+                              (!snoop_inflight_eff || (d_smatch < d_sinf));
+                pick_sinf   = snoop_inflight_eff && !pick_smatch &&
+                              (!m2_viol_eff || (d_sinf < d_m2));
 
-                m3_viol_valid_q <= best_v;
-                if (best_v) begin
-                    m3_viol_rob_idx_q   <= best_idx;
-                    m3_viol_rob_epoch_q <= best_ep;
-                end
+                m3_viol_valid_q     <= m2_viol_eff || snoop_inflight_eff || snoop_match_eff;
+                m3_viol_rob_idx_q   <= pick_smatch ? snoop_viol_rob_idx :
+                                       (pick_sinf  ? snoop_inflight_rob_idx : viol_rob_idx);
+                m3_viol_rob_epoch_q <= pick_smatch ? snoop_viol_rob_epoch :
+                                       (pick_sinf  ? snoop_inflight_rob_epoch : viol_rob_epoch);
 
                 if (agu_store_resolve) begin
                     m2_valid_q     <= 1'b1;

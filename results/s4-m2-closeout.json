@@ -3,13 +3,13 @@
   "milestone": "S4-M2",
   "title": "Slice-4 M2 Single-Core IPC Uplift & RVC Frontend Penalty Elimination Closeout",
   "status": "COMPLETE_LOCAL_VERIFIED",
-  "generated_utc": "2026-12-25T21:59:07Z",
+  "generated_utc": "2026-12-26T09:24:11Z",
   "governing_spec": "docs/architecture/slice4-v1.md (v1.0-FROZEN @ 7ab68a7)",
   "parent_git_head_pre_s4_m2_commit": "b320692",
   "single_sha_verified": true,
-  "rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
-  "core_rtl_manifest_sha256": "792bad4cf0bbda00b9a9fe3b42b081c11c2000303bfa49a9f70bd9f758aa3a73",
-  "soc_rtl_manifest_sha256": "17f92a77824303fcbb8115883989f88d64d2b1c67a90a37f04060e8f7fa7da7b",
+  "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e",
+  "core_rtl_manifest_sha256": "68de6acb652fd5e99742ad750b70d4801927423472d36967424699c80e3fa25f",
+  "soc_rtl_manifest_sha256": "50a9115b46d6aeaf740764eab01334e6ce7ca956b035389f0bbbbd167d4d6eb3",
   "cloud_spend_usd": 0.0,
   "git_push_or_tag_performed": false,
   "microarchitectural_changes": {
@@ -29,6 +29,11 @@
       "32 KiB L1I and 32 KiB L1D remain STRICTLY DEFERRED.",
       "LQ_DEPTH remained at 16 (not bloated; lq_full dropped 50%+ via 2-cyc ld->ld wakeup & bypass retire).",
       "SLF 0-cycle WB bypass and uBTB 2-bit hysteresis were tested and rejected/reverted for STA/area discipline."
+    ],
+    "p0_closeout_fix": [
+      "Added 4-bit saturating store-drain starvation watchdog (sq_drain_starve_cnt_q + registered sq_drain_starve_urgent_q) in fursoy_s1_lsu_queues.sv; increments whenever l1d_store_drain_valid_o && !l1d_store_drain_ready_i, never resets on flush_valid_i/recover_valid_i, asserts l1d_store_drain_urgent_o after 15 consecutive suppressed drain cycles.",
+      "Qualified un-reset allocation-only SQ metadata flags (sq_is_fence_q | sq_is_amo_q | sq_is_sc_q) with sq_valid_q and sq_hd_is_cbo_zero with sq_hd_valid in l1d_store_drain_urgent_o.",
+      "Flattened serial 3-way violation distance selector into parallel pairwise comparisons driving m3_viol_*_q directly (improving fursoy_s1_lsu_queues OpenSTA from +0.049 ns -> +0.060 ns, 515.5 MHz, and reducing Yosys LUT6 by -170 LUTs)."
     ]
   },
   "exit_gates": {
@@ -61,10 +66,10 @@
     "u_core_calibrated_post_route_le_290k": {
       "hard_cap": 290000,
       "target": 285000,
-      "measured_post_route": 283240,
+      "measured_post_route": 283088,
       "bias_adjusted_range": [
-        270440,
-        276940
+        270288,
+        276788
       ],
       "pass_cap": true,
       "pass_target": true
@@ -77,8 +82,8 @@
     },
     "sim_speed_guardrail_le_1_05x": {
       "baseline_s4_m0_s": 678.0,
-      "measured_s4_m2_s": 424.614,
-      "ratio_vs_s4_m0": 0.6263,
+      "measured_s4_m2_s": 397.074,
+      "ratio_vs_s4_m0": 0.5857,
       "pass": true
     },
     "zero_synthesized_rvv_vmem_cells": {
@@ -105,26 +110,26 @@
           "cm_mhz": 5.0644,
           "cycles": 1974562,
           "ipc": 1.5306,
-          "wall_seconds": 424.614,
-          "wall_ratio_vs_s4_m0": 0.6263,
+          "wall_seconds": 397.074,
+          "wall_ratio_vs_s4_m0": 0.5857,
           "uplift_vs_s4_m1_pct": 8.96,
           "cpi_conservation_errors": 0,
           "cpi_breakdown": {
             "C_serialize": 0,
             "C_br_recover": 12532,
             "C_productive": 1721276,
-            "C_mem_stall": 88561,
+            "C_mem_stall": 88560,
             "C_be_rename": 37741,
             "C_be_sched": 7642,
             "C_fe_starve": 2053,
-            "C_idle_other": 104781
+            "C_idle_other": 104782
           }
         },
         "rvc_o3": {
           "cm_mhz": 5.1149,
           "cycles": 1955079,
           "ipc": 1.5459,
-          "wall_seconds": 418.064,
+          "wall_seconds": 405.19,
           "rvc_vs_non_rvc_pct": 101.0,
           "uplift_vs_s4_m0_pct": 15.37,
           "cpi_conservation_errors": 0,
@@ -134,12 +139,13 @@
         },
         "rvc_o2": {
           "cm_mhz": 5.0932,
-          "cycles": 1963391,
+          "cycles": 1963392,
           "ipc": 1.6227,
-          "wall_seconds": 449.545,
+          "wall_seconds": 419.397,
           "uplift_vs_s4_m0_pct": 14.64,
           "cpi_conservation_errors": 0
-        }
+        },
+        "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e"
       }
     },
     "embench_19": {
@@ -271,7 +277,7 @@
     }
   },
   "lut_proxy_s4_m1_to_s4_m2": {
-    "rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
+    "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e",
     "frontend_glue_explicitly_tracked": true,
     "rvv_vmem_synthesized_cells_in_core": 0,
     "s4_m1_projected_post_synth_u_core": 273917,
@@ -298,12 +304,12 @@
       },
       "fursoy_s1_lsu_queues": {
         "s4_m1_yosys_lut6": 53989,
-        "s4_m2_yosys_lut6": 55045,
-        "delta_yosys_lut6": 1056,
-        "s4_m2_yosys_dff": 10151,
+        "s4_m2_yosys_lut6": 54875,
+        "delta_yosys_lut6": 886,
+        "s4_m2_yosys_dff": 10156,
         "calibration_ratio": 0.9082,
         "ratio_source": "s4_m0_lsu_agg_ratio",
-        "est_vu47p_post_synth_delta": 959.1
+        "est_vu47p_post_synth_delta": 804.7
       },
       "fursoy_s1_int_iq": {
         "s4_m1_yosys_lut6": 31957,
@@ -342,14 +348,14 @@
         "est_vu47p_post_synth_delta": 0.9
       }
     },
-    "total_s4_m1_to_s4_m2_post_synth_delta": 13182,
-    "total_s4_m1_to_s4_m2_post_route_delta": 13005,
-    "projected_u_core_post_synth": 287099,
-    "projected_u_core_post_route": 283240,
+    "total_s4_m1_to_s4_m2_post_synth_delta": 13028,
+    "total_s4_m1_to_s4_m2_post_route_delta": 12853,
+    "projected_u_core_post_synth": 286945,
+    "projected_u_core_post_route": 283088,
     "hard_cap_post_route": 290000,
     "target_post_route": 285000,
-    "headroom_below_target": 1760,
-    "headroom_below_hard_cap": 6760,
+    "headroom_below_target": 1912,
+    "headroom_below_hard_cap": 6912,
     "bias_adjusted_vu47p_range": {
       "carried_s4_m1_reviewer_offsets": {
         "u_prf_lvt_lutram": "+1,500 .. +3,000",
@@ -360,8 +366,8 @@
           -6300
         ]
       },
-      "low_luts": 270440,
-      "high_luts": 276940,
+      "low_luts": 270288,
+      "high_luts": 276788,
       "unmodeled_backend_br_unit1_note": "Adding second branch comparator u_br_unit1 in fursoy_s1_backend adds ~400-500 LUTs (partially offset by -5.0 kGE logic reduction across u_multiplier and u_port1_buffers); even with +500 LUTs, post-route u_core remains ~283.7k (under 285k target) and bias-adjusted range remains ~270.9k-277.4k."
     }
   },
@@ -373,9 +379,9 @@
     "blocks_meeting_500mhz": 45,
     "all_45_blocks_met_500mhz": true,
     "s4_m1_active_rvv0_38_leaf_logic_kge": 2813.46,
-    "s4_m2_active_rvv0_38_leaf_logic_kge": 2890.84,
+    "s4_m2_active_rvv0_38_leaf_logic_kge": 2890.26,
     "s4_m2_frontend_glue_logic_kge": 98.55,
-    "s4_m2_active_rvv0_incl_frontend_glue_logic_kge": 2989.39,
+    "s4_m2_active_rvv0_incl_frontend_glue_logic_kge": 2988.81,
     "uncore_reference": {
       "fursoy_s0_uart_fresh": {
         "mapping_mode": "abc_d800",
@@ -413,7 +419,7 @@
       "soc_total_500mhz_blocks": "45/45 (38 unchanged core leaves + 6 unchanged uncore blocks + fursoy_s0_uart @ 950.6 MHz)",
       "coherence_mgr_total_kge_incl_sram": 1442.65
     },
-    "rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
+    "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e",
     "fresh_s4_m2_blocks": {
       "fursoy_s1_port1_buffers": {
         "wns_ns": 0.603,
@@ -452,13 +458,14 @@
         "timing_met_500mhz": true
       },
       "fursoy_s1_lsu_queues": {
-        "wns_ns": 0.049,
-        "est_fmax_mhz": 512.6,
-        "logic_kge": 228.74,
-        "dff_count": 10133,
+        "wns_ns": 0.06,
+        "est_fmax_mhz": 515.5,
+        "logic_kge": 228.16,
+        "dff_count": 10138,
         "warning_1216": 0,
         "warning_441": 0,
-        "timing_met_500mhz": true
+        "timing_met_500mhz": true,
+        "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e"
       },
       "fursoy_s1_int_iq": {
         "wns_ns": 0.009,
@@ -494,16 +501,18 @@
         "dff_count": 7560,
         "warning_1216": 0,
         "warning_441": 0,
-        "timing_met_500mhz": true
+        "timing_met_500mhz": true,
+        "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e"
       }
     }
   },
   "single_sha_verification_matrix": {
-    "rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
+    "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e",
     "run_s1_lint": {
       "status": "PASS",
       "warnings": 0,
-      "errors": 0
+      "errors": 0,
+      "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e"
     },
     "cl_fursoy_n1_n2_fpga_synth_lint": {
       "status": "PASS",
@@ -512,12 +521,14 @@
         "N=2 -DFPGA_SYNTH"
       ],
       "warnings": 0,
-      "errors": 0
+      "errors": 0,
+      "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e"
     },
     "fursoy_s1_soc_rvv_en1_lint": {
       "status": "PASS",
       "warnings": 0,
-      "errors": 0
+      "errors": 0,
+      "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e"
     },
     "s4_rob_golden_55k": {
       "status": "PASS",
@@ -525,28 +536,32 @@
       "retires": 41120,
       "traps": 5015,
       "replays": 643,
-      "mismatches": 0
+      "mismatches": 0,
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
     },
     "s4_prf_tb_55k_x2": {
       "status": "PASS",
       "default_cycles": 55000,
       "fpga_synth_cycles": 55000,
       "checks_each": 551070,
-      "mismatches": 0
+      "mismatches": 0,
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
     },
     "run_s1_sail_cosim": {
       "status": "PASS",
       "suites_passed": 9,
       "suites_total": 9,
       "includes_guard_b_and_rvv1": true,
-      "mismatches": 0
+      "mismatches": 0,
+      "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e"
     },
     "s4_rvc_stream_stress": {
       "status": "PASS",
       "suites_passed": 3,
       "suites_total": 3,
       "steps": 7578,
-      "mismatches": 0
+      "mismatches": 0,
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
     },
     "s3b_m1_rvc_01_to_04": {
       "status": "PASS",
@@ -559,7 +574,8 @@
       "steps": 2155,
       "traps": 19,
       "fetch_faults": 2,
-      "mismatches": 0
+      "mismatches": 0,
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
     },
     "s3b_m1_sail_fuzz_20seed": {
       "status": "PASS",
@@ -567,13 +583,15 @@
       "retired_insts": 247465,
       "rvc_insts": 129237,
       "traps": 700,
-      "mismatches": 0
+      "mismatches": 0,
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
     },
     "s3b_m2a_pmp_units": {
       "status": "PASS",
       "directed": 106749,
       "total_checks": 619481,
-      "mismatches": 0
+      "mismatches": 0,
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
     },
     "s3b_m2a_pmp_cosim": {
       "status": "PASS",
@@ -581,27 +599,31 @@
       "steps": 1352,
       "traps": 42,
       "fetch_faults": 6,
-      "mismatches": 0
+      "mismatches": 0,
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
     },
     "riscof_official_352": {
       "status": "PASS",
       "passed": 352,
       "total": 352,
       "failed": 0,
-      "elapsed_s": 202.95
+      "elapsed_s": 202.95,
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
     },
     "s35_e4_repros": {
       "status": "PASS",
       "passed": 12,
       "total": 12,
-      "fuzz_50k_mismatches": 0
+      "fuzz_50k_mismatches": 0,
+      "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e"
     },
     "s35_deadlock_repros": {
       "status": "PASS",
       "passed": 4,
       "total": 4,
       "trt_drops": 0,
-      "amo_evicts": 0
+      "amo_evicts": 0,
+      "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e"
     },
     "rvwmo_litmus_n2_10k": {
       "status": "PASS",
@@ -610,7 +632,8 @@
       "cycles": 34167976,
       "aggregate_ipc": 1.6012,
       "swmr_violations": 0,
-      "swmr_pct": 100.0
+      "swmr_pct": 100.0,
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
     },
     "rvwmo_litmus_n4_10k": {
       "status": "PASS",
@@ -620,7 +643,104 @@
       "aggregate_ipc": 1.9079,
       "swmr_violations": 0,
       "swmr_pct": 100.0,
-      "required_because": "fursoy_s1_l1d.sv modified"
+      "required_because": "fursoy_s1_l1d.sv modified",
+      "provenance": "inherited_from_a83b00e (f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98) per owner-approved targeted delta waiver"
+    },
+    "s4_m2_store_starve_2hart": {
+      "status": "PASS",
+      "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e",
+      "before_fix_a83b00e": "FAIL (timeout 200000/200000 cyc)",
+      "after_fix_final": "PASS (27862/200000 cyc, 96 ping-pong rounds, 0 SWMR/meta/incl/data violations)"
+    },
+    "rvwmo_litmus_n2_1k_final_sha": {
+      "status": "PASS",
+      "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e",
+      "patterns": "8/8 x 1,000",
+      "forbidden": 0,
+      "cycles": 3331856,
+      "aggregate_ipc": 1.4728,
+      "swmr_violations": 0,
+      "swmr_pct": 100.0,
+      "wall_seconds": 478.335
     }
+  },
+  "parent_git_head_pre_p0_fix": "a83b00e",
+  "p0_store_starve_fix": {
+    "reviewer_finding": "S4-M2 P0 (SMP store-drain starvation livelock under continuous bank-0 load preemption when !l1d_store_drain_urgent_o) + P3-1 (fursoy_s1_frontend glue STA SHA/timestamp refresh)",
+    "rtl_files_modified": [
+      "rtl/core/fursoy_s1_lsu_queues.sv"
+    ],
+    "zero_diff_guarded_files": [
+      "rtl/core/fursoy_s1_l1d.sv",
+      "rtl/core/fursoy_s1_bpu.sv",
+      "rtl/core/fursoy_s1_int_iq.sv"
+    ],
+    "summary": [
+      "Added 4-bit saturating store-drain starvation watchdog (sq_drain_starve_cnt_q + registered sq_drain_starve_urgent_q) in fursoy_s1_lsu_queues.sv; increments whenever l1d_store_drain_valid_o && !l1d_store_drain_ready_i, never resets on flush_valid_i/recover_valid_i, asserts l1d_store_drain_urgent_o after 15 consecutive suppressed drain cycles.",
+      "Qualified un-reset allocation-only SQ metadata flags (sq_is_fence_q | sq_is_amo_q | sq_is_sc_q) with sq_valid_q and sq_hd_is_cbo_zero with sq_hd_valid in l1d_store_drain_urgent_o.",
+      "Flattened serial 3-way violation distance selector into parallel pairwise comparisons driving m3_viol_*_q directly (improving fursoy_s1_lsu_queues OpenSTA from +0.049 ns -> +0.060 ns, 515.5 MHz, and reducing Yosys LUT6 by -170 LUTs)."
+    ],
+    "regression_test": {
+      "source": "software/baremetal/s4_m2_store_starve_test.S",
+      "runner": "tools/run_s4_m2_store_starve.py",
+      "topology": "2-hart fursoy_s2_soc + 100%-cycle S2SwmrScoreboard (3 phases x 32 ping-pong rounds = 96 rounds: H0 lead+fence, H1 lead+fence, H0 lead no-fence)",
+      "before_fix_red_a83b00e": {
+        "rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
+        "status": "FAIL",
+        "cycles": 200000,
+        "max_cycles": 200000,
+        "timed_out": true,
+        "tags_ok": false,
+        "sb_ok": true,
+        "per_hart_commits": [
+          266426,
+          199812
+        ],
+        "sim_seconds": 95.81
+      },
+      "after_fix_green_final": {
+        "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e",
+        "status": "PASS",
+        "cycles": 27862,
+        "max_cycles": 200000,
+        "timed_out": false,
+        "tags_ok": true,
+        "sb_ok": true,
+        "swmr_violations": 0,
+        "metadata_violations": 0,
+        "inclusion_violations": 0,
+        "data_coherence_violations": 0,
+        "sb_cycle_checks": 27862,
+        "per_hart_commits": [
+          24070,
+          20905
+        ],
+        "sim_seconds": 14.4
+      }
+    },
+    "p3_1_frontend_glue_sta_refresh": {
+      "rtl_sha256": "79765fef38fa436fcd2719e0f0f99ec7b280f1b56204ebac84dc86e4341b297e",
+      "wns_ns": 0.305,
+      "est_fmax_mhz": 590.0,
+      "logic_kge": 98.55,
+      "dff_count": 7560,
+      "unexpected_blackboxes": 0,
+      "warning_1216": 0,
+      "warning_441": 0,
+      "timing_met_500mhz": true
+    }
+  },
+  "owner_approved_targeted_delta_waiver": {
+    "waived_re_runs": [
+      "Embench-19 (non-RVC & RVC)",
+      "Linux 6.6.50 4.5M-cycle boot HPM",
+      "RISCOF 352/352",
+      "20-seed RVC Sail fuzz + RVC/PMP directed suites",
+      "ROB/PRF 55k standalone benches",
+      "N=4 10k-iter RVWMO SMP litmus"
+    ],
+    "inherited_from_commit": "a83b00e",
+    "inherited_from_rtl_sha256": "f56c84c9efb4b1990cf510c03277da6168dd57a7ee5e5ab73151d50ca1764d98",
+    "rationale": "Owner-approved targeted delta verification: fursoy_s1_l1d.sv, fursoy_s1_bpu.sv, fursoy_s1_int_iq.sv, fursoy_s1_frontend.sv, fursoy_s1_rob.sv, and fursoy_s1_prf.sv have 0-byte diff vs a83b00e; only fursoy_s1_lsu_queues.sv changed (15-cycle SQ drain starvation watchdog + bit-exact parallel violation selector). Verified on final SHA via lint (0W/0E incl. cl_fursoy N=1/N=2 & RVV_EN=1), before/after P0 store-starve repro, fresh lsu_queues & frontend 500 MHz OpenSTA, fresh lsu_queues LUT6 proxy, 9/9 Sail cosim, E4 12/12, deadlock 4/4, N=2 1k RVWMO litmus, and uncontended CoreMark A/B (bit-exact cycles on non-RVC -O3 & RVC -O3). Full SMP/Embench/Linux suites will re-run in the immediately-following Post-S4-M2 SMP issue patch."
   }
 }
