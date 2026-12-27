@@ -259,10 +259,13 @@ module fursoy_s1_alu
     end
 
     // -------------------------------------------------------------------------
-    // 6. Byte & Bitwise Helpers
+    // 6. Byte, Bitwise, Zbs (Single-Bit), and Zicond (Conditional Zero) Helpers
     // -------------------------------------------------------------------------
     logic [63:0] orcb_res;
     logic [63:0] rev8_res;
+    wire  [63:0] bmask       = 64'd1 << op_b_i[5:0];
+    wire         bext_bit    = op_a_i[op_b_i[5:0]];
+    wire         op_b_is_zero = ~(|op_b_i);
 
     always_comb begin
         for (int i = 0; i < 8; i++) begin
@@ -276,18 +279,26 @@ module fursoy_s1_alu
     // -------------------------------------------------------------------------
     always_comb begin
         case (sub_op_i)
-            ALU_AND:   result_o = op_a_i & op_b_i;
-            ALU_OR:    result_o = op_a_i | op_b_i;
-            ALU_XOR:   result_o = op_a_i ^ op_b_i;
-            ALU_ANDN:  result_o = op_a_i & ~op_b_i;
-            ALU_ORN:   result_o = op_a_i | ~op_b_i;
-            ALU_XNOR:  result_o = ~(op_a_i ^ op_b_i);
-            ALU_LUI:   result_o = op_b_i;
-            ALU_SEXTB: result_o = {{56{op_a_i[7]}},  op_a_i[7:0]};
-            ALU_SEXTH: result_o = {{48{op_a_i[15]}}, op_a_i[15:0]};
-            ALU_ZEXTH: result_o = {48'd0, op_a_i[15:0]};
-            ALU_ORC_B: result_o = orcb_res;
-            ALU_REV8:  result_o = rev8_res;
+            ALU_AND:       result_o = op_a_i & op_b_i;
+            ALU_OR:        result_o = op_a_i | op_b_i;
+            ALU_XOR:       result_o = op_a_i ^ op_b_i;
+            ALU_ANDN:      result_o = op_a_i & ~op_b_i;
+            ALU_ORN:       result_o = op_a_i | ~op_b_i;
+            ALU_XNOR:      result_o = ~(op_a_i ^ op_b_i);
+            ALU_LUI:       result_o = op_b_i;
+            ALU_SEXTB:     result_o = {{56{op_a_i[7]}},  op_a_i[7:0]};
+            ALU_SEXTH:     result_o = {{48{op_a_i[15]}}, op_a_i[15:0]};
+            ALU_ZEXTH:     result_o = {48'd0, op_a_i[15:0]};
+            ALU_ORC_B:     result_o = orcb_res;
+            ALU_REV8:      result_o = rev8_res;
+            // S4-M3 Zbs (symmetric P0 & P1)
+            ALU_BSET:      result_o = op_a_i | bmask;
+            ALU_BCLR:      result_o = op_a_i & ~bmask;
+            ALU_BINV:      result_o = op_a_i ^ bmask;
+            ALU_BEXT:      result_o = {63'd0, bext_bit};
+            // S4-M3 Zicond (symmetric P0 & P1)
+            ALU_CZERO_EQZ: result_o = op_b_is_zero ? 64'd0 : op_a_i;
+            ALU_CZERO_NEZ: result_o = op_b_is_zero ? op_a_i : 64'd0;
 
             ALU_SLT:   result_o = {63'd0, slt};
             ALU_SLTU:  result_o = {63'd0, ult};

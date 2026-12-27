@@ -47,6 +47,11 @@ module fursoy_s1_frontend
     input  logic [2:0]        fcsr_frm_i,
     input  logic              menvcfg_cbze_i,
     input  logic              senvcfg_cbze_i,
+    input  logic              menvcfg_pbmte_i,
+    input  logic              menvcfg_cbcfe_i,
+    input  logic [1:0]        menvcfg_cbie_i,
+    input  logic              senvcfg_cbcfe_i,
+    input  logic [1:0]        senvcfg_cbie_i,
     input  logic [63:0]       vtype_i,
     input  logic              pmp_allow_i,          // Legacy external PMP override (tied 1 in SoC)
     input  pmp_bus_t          pmp_bus_i,            // Pre-decoded 16-entry PMP bus (Invariant I5)
@@ -477,6 +482,7 @@ module fursoy_s1_frontend
         .rst_i                    (rst_i || !frontend_en_i),
         .priv_mode_i              (priv_mode_i),
         .satp_i                   (satp_i),
+        .menvcfg_pbmte_i          (menvcfg_pbmte_i),
         .pmp_allow_i              (pmp_allow_i),
 
         .trans_req_valid_i        (f1_fire),
@@ -525,6 +531,7 @@ module fursoy_s1_frontend
         .priv_mode_i              (priv_mode_i),
         .mstatus_i                (mstatus_i),
         .satp_i                   (satp_i),
+        .menvcfg_pbmte_i          (menvcfg_pbmte_i),
         .pmp_req_valid_o          (ptw_pmp_req_valid),
         .pmp_req_addr_o           (ptw_pmp_req_addr),
         .pmp_rsp_valid_i          (ptw_pmp_rsp_valid),
@@ -1751,6 +1758,10 @@ module fursoy_s1_frontend
         .mstatus_tw_i             (mstatus_i[21]),
         .menvcfg_cbze_i           (menvcfg_cbze_i),
         .senvcfg_cbze_i           (senvcfg_cbze_i),
+        .menvcfg_cbcfe_i          (menvcfg_cbcfe_i),
+        .menvcfg_cbie_i           (menvcfg_cbie_i),
+        .senvcfg_cbcfe_i          (senvcfg_cbcfe_i),
+        .senvcfg_cbie_i           (senvcfg_cbie_i),
         .vtype_i                  (vtype_i),
         .in0_valid_i              (fq_pop0_valid),
         .in0_entry_i              (fq_pop0_entry),

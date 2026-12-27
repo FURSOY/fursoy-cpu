@@ -162,6 +162,13 @@ module fursoy_s2_soc
     logic [NUM_HARTS-1:0] snoop_rsp_ready;
     logic [NUM_HARTS-1:0] snoop_rsp_ack_only;
 
+    // S4-M3 Zicbom Coherent Maintenance Channel (Per-Hart <-> Coherence Manager)
+    logic [NUM_HARTS-1:0] cbo_req_valid;
+    logic [NUM_HARTS-1:0] cbo_req_flush;
+    logic [49:0]          cbo_req_addr         [NUM_HARTS];
+    logic [NUM_HARTS-1:0] cbo_req_ready;
+    logic [NUM_HARTS-1:0] cbo_rsp_valid;
+
     logic                 l1i_inval_line_valid;
     logic [49:0]          l1i_inval_line_addr;
 
@@ -592,6 +599,12 @@ module fursoy_s2_soc
             .dma_rsp_rdata_o       (virtio_dma_rsp_rdata),
             .dma_rsp_error_o       (virtio_dma_rsp_error),
 
+            .cbo_req_valid_i       (cbo_req_valid),
+            .cbo_req_flush_i       (cbo_req_flush),
+            .cbo_req_addr_i        (cbo_req_addr),
+            .cbo_req_ready_o       (cbo_req_ready),
+            .cbo_rsp_valid_o       (cbo_rsp_valid),
+
             .dram_req_valid_o      (dram_req_valid_o),
             .dram_req_ready_i      (dram_req_ready_i),
             .dram_req_write_o      (dram_req_write_o),
@@ -625,7 +638,10 @@ module fursoy_s2_soc
             assign snoop_req_addr[u]      = 50'd0;
             assign snoop_req_type[u]      = 2'd0;
             assign snoop_rsp_ready[u]     = 1'b1;
+            assign cbo_req_ready[u]       = 1'b0;
+            assign cbo_rsp_valid[u]       = 1'b0;
         end
+        wire _unused_nc_cbo = &{1'b0, cbo_req_valid, cbo_req_flush, cbo_req_addr[0]};
         /* verilator lint_on UNUSEDSIGNAL */
         assign l1i_inval_line_valid = 1'b0;
         assign l1i_inval_line_addr  = 50'd0;
@@ -1121,6 +1137,11 @@ module fursoy_s2_soc
             .mmio_rsp_rdata_i         (mmio_rsp_rdata[h]),
             .mmio_rsp_error_i         (mmio_rsp_error[h]),
             .mmio_rsp_ready_o         (mmio_rsp_ready[h]),
+            .coh_cbo_req_valid_o      (cbo_req_valid[h]),
+            .coh_cbo_req_flush_o      (cbo_req_flush[h]),
+            .coh_cbo_req_addr_o       (cbo_req_addr[h]),
+            .coh_cbo_req_ready_i      (cbo_req_ready[h]),
+            .coh_cbo_rsp_valid_i      (cbo_rsp_valid[h]),
             .dbg_core_stat_o          (core_dbg_stat[h]),
             .dbg_core_mem_stat_o      (core_dbg_mem_stat[h])
         );

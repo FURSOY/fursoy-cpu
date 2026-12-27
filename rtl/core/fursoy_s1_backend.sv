@@ -235,6 +235,7 @@ module fursoy_s1_backend
     input  logic [1:0]        priv_mode_i,
     input  logic [63:0]       satp_i,
     input  logic [63:0]       mstatus_i,
+    input  logic              menvcfg_pbmte_i,
     input  pmp_bus_t          pmp_bus_i,
     input  logic              pmp_any_sub4k_i,
 
@@ -415,6 +416,13 @@ module fursoy_s1_backend
     // Slice-2 Non-Speculative IRQ Interlock for SC/AMO
     input  logic              irq_pending_i,
     output logic              atomic_irq_inhibit_o,
+
+    // S4-M3 Zicbom Coherent Maintenance Channel (to/from Coherence Manager)
+    output logic              coh_cbo_req_valid_o,
+    output logic              coh_cbo_req_flush_o,
+    output logic [49:0]       coh_cbo_req_addr_o,
+    input  logic              coh_cbo_req_ready_i,
+    input  logic              coh_cbo_rsp_valid_i,
 
     // Errata E3: Read-only debug-tap packed LSU/L1D/TRT status
     output logic [20:0]       dbg_lsu_stat_o
@@ -1661,6 +1669,7 @@ module fursoy_s1_backend
         .priv_mode_i             (priv_mode_i),
         .satp_i                  (satp_i),
         .mstatus_i               (mstatus_i),
+        .menvcfg_pbmte_i         (menvcfg_pbmte_i),
         .pmp_bus_i               (pmp_bus_i),
         .pmp_any_sub4k_i         (pmp_any_sub4k_i),
 
@@ -1758,6 +1767,11 @@ module fursoy_s1_backend
         .vec_mem_rsp_rdata_o     (vec_mem_rsp_rdata_o),
         .vec_mem_rsp_exception_o (vec_mem_rsp_exception_o),
         .vec_mem_rsp_cause_o     (vec_mem_rsp_cause_o),
+        .coh_cbo_req_valid_o     (coh_cbo_req_valid_o),
+        .coh_cbo_req_flush_o     (coh_cbo_req_flush_o),
+        .coh_cbo_req_addr_o      (coh_cbo_req_addr_o),
+        .coh_cbo_req_ready_i     (coh_cbo_req_ready_i),
+        .coh_cbo_rsp_valid_i     (coh_cbo_rsp_valid_i),
         .dbg_lsu_stat_o          (dbg_lsu_stat_o)
     );
 

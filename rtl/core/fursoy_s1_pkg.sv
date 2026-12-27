@@ -295,6 +295,13 @@ package fursoy_s1_pkg;
         return (pa[55:32] == 24'h0) && (pa[31:0] >= 32'h8000_0000) && (pa[31:0] <= 32'h8FFF_FFFF);
     endfunction
 
+    // S4-M3 Zicbom valid PMA regions (DRAM + valid MMIO/DTB apertures matching Sail config)
+    function automatic logic is_cbo_mgmt_valid_pa(input logic [55:0] pa);
+        return is_dram_pa(pa) ||
+               ((pa[55:32] == 24'h0) && (pa[31:0] >= 32'h0200_0000) && (pa[31:0] < 32'h1200_0000)) ||
+               ((pa[55:32] == 24'h0) && (pa[31:0] >= 32'h0000_1000) && (pa[31:0] < 32'h0000_2000));
+    endfunction
+
     // Type aliases for M3 queue indices
     typedef logic [MEM_IQ_IDX_W-1:0] memiq_idx_t;
     typedef logic [LQ_IDX_W-1:0]     lq_idx_t;
@@ -579,7 +586,18 @@ package fursoy_s1_pkg;
         VEC_VMIN      = 8'd213,
         VEC_VMAX      = 8'd214,
         // Slice-3B S3B-M2b Zicboz Cache-Block Zero
-        MEM_CBO_ZERO  = 8'd215
+        MEM_CBO_ZERO  = 8'd215,
+        // Slice-4 S4-M3 Scalar RVA22/23 Extensions (Zbs, Zicond, Svinval, Zicbom)
+        ALU_BSET         = 8'd216,
+        ALU_BCLR         = 8'd217,
+        ALU_BINV         = 8'd218,
+        ALU_BEXT         = 8'd219,
+        ALU_CZERO_EQZ    = 8'd220,
+        ALU_CZERO_NEZ    = 8'd221,
+        SYS_SFENCE_INVAL = 8'd222,
+        MEM_CBO_CLEAN    = 8'd223,
+        MEM_CBO_FLUSH    = 8'd224,
+        MEM_CBO_INVAL    = 8'd225
     } uop_subop_t;
 
     // -------------------------------------------------------------------------

@@ -127,8 +127,10 @@ module fursoy_s1_lsu_queues
     input  logic [55:0]       dtlb_pa_i,
     input  logic              dtlb_page_fault_i,
     input  logic              dtlb_access_fault_i,
+    input  logic [1:0]        dtlb_pbmt_i,
     output logic              dtlb_miss_alloc_o,
     output logic              dtlb_miss_is_store_o,
+    output logic              dtlb_miss_is_read_perm_o,
     output logic [3:0]        dtlb_miss_q_idx_o,
     output logic [26:0]       dtlb_miss_vpn_o,
     output rob_idx_t          dtlb_miss_rob_idx_o,
@@ -157,6 +159,7 @@ module fursoy_s1_lsu_queues
     input  logic [55:0]       dtlb1_pa_i,
     input  logic              dtlb1_page_fault_i,
     input  logic              dtlb1_access_fault_i,
+    input  logic [1:0]        dtlb1_pbmt_i,
     output logic              port2_busy_o,
     output logic              port3_busy_o,
 
@@ -169,6 +172,7 @@ module fursoy_s1_lsu_queues
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic              trt_delivery_page_fault_i,
     input  logic              trt_delivery_access_fault_i,
+    input  logic [1:0]        trt_delivery_pbmt_i,
     input  rob_idx_t          trt_delivery_rob_idx_i,
     input  rob_epoch_t        trt_delivery_rob_epoch_i,
 
@@ -270,6 +274,13 @@ module fursoy_s1_lsu_queues
     input  logic              l1d_store_drain_done_i,
     input  logic              l1d_quiescent_i,
     output logic              sq_empty_o,
+
+    // S4-M3 Zicbom & Svpbmt NC/IO Maintenance Interface (to/from L1D)
+    output logic              cbo_req_valid_o,
+    output logic [1:0]        cbo_req_op_o,
+    output logic [55:3]       cbo_req_pa_o,
+    input  logic              cbo_rsp_valid_i,
+    input  logic [63:0]       cbo_rsp_rdata_i,
 
     // Coherence-Point SC Acquire Channel & Non-Speculative IRQ Interlock (Slice-2)
     output logic              l1d_sc_acquire_valid_o,
@@ -590,6 +601,7 @@ module fursoy_s1_lsu_queues
     logic [LQ_DEPTH-1:0] lq_violated_q;
     logic [LQ_DEPTH-1:0] lq_wb_done_q;
     logic [LQ_DEPTH-1:0] lq_is_mmio_q;
+    logic [LQ_DEPTH-1:0] lq_is_nc_q;
     logic [LQ_DEPTH-1:0] lq_is_lr_q;
     logic [LQ_DEPTH-1:0] lq_align_fault_q;
     logic [LQ_DEPTH-1:0] lq_page_fault_q;
@@ -645,6 +657,10 @@ module fursoy_s1_lsu_queues
     logic [SQ_DEPTH-1:0]          sq_is_amo_q;
     logic [SQ_DEPTH-1:0]          sq_is_fence_q;
     logic [SQ_DEPTH-1:0]          sq_is_cbo_zero_q;
+    logic [SQ_DEPTH-1:0]          sq_is_cbo_mgmt_q;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [SQ_DEPTH-1:0]          sq_is_nc_q;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [SQ_DEPTH*2-1:0]        sq_size_flat;
     logic [SQ_DEPTH-1:0]          sq_completed_q;
     logic [SQ_DEPTH-1:0]          sq_sc_success_q;
@@ -663,6 +679,7 @@ module fursoy_s1_lsu_queues
     logic [63:0]         sq_alloc0_data, sq_alloc1_data;
     logic                sq_hd_valid, sq_hd_committed, sq_hd_completed, sq_hd_drained;
     logic                sq_hd_exc_pend, sq_hd_is_sc, sq_hd_is_amo, sq_hd_is_cbo_zero;
+    logic                sq_hd_is_cbo_mgmt, sq_hd_is_nc;
     logic                sq_hd_is_mmio, sq_hd_pa_valid, sq_hd_pmp_done, sq_hd_data_valid;
     logic                sq_hd_head_match;
     logic [55:0]         sq_hd_pa;
@@ -769,6 +786,7 @@ module fursoy_s1_lsu_queues
         logic        is_store;
         logic        is_amo;
         logic        is_cbo_zero;
+        logic        is_cbo_mgmt;
         logic        is_vmem;
         logic        from_pend;
         logic [3:0]  q_idx;
@@ -1102,12 +1120,14 @@ module fursoy_s1_lsu_queues
     logic [11:0] lq_trt_va_low;
 
     // Shared PMA checks (computed once, fed into u_sq_ctrl & gen_lq_ctrl)
-    wire [55:0] trt_sq_full_pa = {trt_delivery_pa_i[55:12], sq_trt_va_low};
-    wire [55:0] trt_lq_full_pa = {trt_delivery_pa_i[55:12], lq_trt_va_low};
-    wire        agu0_is_dram   = is_dram_pa(dtlb_pa_i);
-    wire        agu1_is_dram   = is_dram_pa(dtlb1_pa_i);
-    wire        trt_lq_is_dram = is_dram_pa(trt_lq_full_pa);
-    wire        trt_sq_is_dram = is_dram_pa(trt_sq_full_pa);
+    wire [55:0] trt_sq_full_pa          = {trt_delivery_pa_i[55:12], sq_trt_va_low};
+    wire [55:0] trt_lq_full_pa          = {trt_delivery_pa_i[55:12], lq_trt_va_low};
+    wire        agu0_is_dram            = is_dram_pa(dtlb_pa_i);
+    wire        agu1_is_dram            = is_dram_pa(dtlb1_pa_i);
+    wire        trt_lq_is_dram          = is_dram_pa(trt_lq_full_pa);
+    wire        trt_sq_is_dram          = is_dram_pa(trt_sq_full_pa);
+    wire        agu0_is_cbo_valid_pa    = is_cbo_mgmt_valid_pa(dtlb_pa_i);
+    wire        trt_sq_is_cbo_valid_pa  = is_cbo_mgmt_valid_pa(trt_sq_full_pa);
 
     // =========================================================================
     // 4b. Slice-3B S3B-M2a Shared 4-Bank Pre-Decoded Data PMP Checker (I5)
@@ -1140,8 +1160,8 @@ module fursoy_s1_lsu_queues
     wire       pmp_bypass_all = !pmp_check_en_i || ((data_eff_priv == 2'b11) && (pmp_bus_i.bank_active == 4'b0000));
 
     wire       pmp_fast_1cyc  = (pmp_bus_i.bank_active[3:1] == 3'b000);
-    wire [1:0] pmp_cur_op     = pmp_cur_q.is_amo   ? PMP_OP_AMO   :
-                                pmp_cur_q.is_store ? PMP_OP_STORE : PMP_OP_LOAD;
+    wire [1:0] pmp_cur_op     = pmp_cur_q.is_amo                              ? PMP_OP_AMO   :
+                                (pmp_cur_q.is_store && !pmp_cur_q.is_cbo_mgmt) ? PMP_OP_STORE : PMP_OP_LOAD;
 
     logic pmp_chk_any_ov, pmp_chk_allow;
     logic pmp_chk_last_lt_s, pmp_chk_last_lt_e;
@@ -1156,7 +1176,7 @@ module fursoy_s1_lsu_queues
         .prev_lt_end_i   (pmp_prev_lt_e_q),
         .prev_lt_w2_i    (1'b0),
         .req_addr_i      (pmp_cur_q.pa),
-        .req_len_bytes_i (pmp_cur_q.is_cbo_zero ? 7'd64 : mem_size_to_len7(pmp_cur_q.size)),
+        .req_len_bytes_i ((pmp_cur_q.is_cbo_zero || pmp_cur_q.is_cbo_mgmt) ? 7'd64 : mem_size_to_len7(pmp_cur_q.size)),
         .req_op_i        (pmp_cur_op),
         .req_priv_i      (data_eff_priv),
         .any_ov_o        (pmp_chk_any_ov),
@@ -1235,15 +1255,31 @@ module fursoy_s1_lsu_queues
     // =========================================================================
     // 5. Decoupled Oldest-2 Load Select & 2 x SQ_DEPTH SLF CAM (Single-Cone)
     // =========================================================================
+    // Forward declaration of S4-M3 CBO / Svpbmt NC/IO maintenance controller state
+    typedef enum logic [1:0] {
+        CBO_IDLE      = 2'd0,
+        CBO_LAUNCH    = 2'd1,
+        CBO_WAIT_RSP  = 2'd2,
+        CBO_MMIO_NOOP = 2'd3
+    } cbo_state_t;
+
+    typedef enum logic [1:0] {
+        CBO_KIND_MGMT        = 2'd0,
+        CBO_KIND_NC_LD       = 2'd1,
+        CBO_KIND_NC_ST_FLUSH = 2'd2
+    } cbo_kind_t;
+
+    cbo_state_t cbo_state_q;
+
     // Non-speculative Indivisible AMO Read Trigger at ROB & SQ Head
-    wire amo_cand_ready = (amo_state_q == AMO_IDLE) && !flush_valid_i && !recover_valid_i &&
+    wire amo_cand_ready = (amo_state_q == AMO_IDLE) && (cbo_state_q == CBO_IDLE) && !flush_valid_i && !recover_valid_i &&
                           (!SMP_COHERENCE_EN || (!irq_pending_i && (sc_state_q == SC_IDLE))) &&
                           sq_hd_valid && !sq_hd_committed &&
                           !sq_hd_completed && !sq_hd_exc_pend &&
                           sq_hd_is_amo && !sq_hd_is_mmio &&
                           sq_hd_pa_valid && sq_hd_pmp_done && sq_hd_data_valid &&
                           sq_hd_head_match && l1d_quiescent_i;
-    wire amo_l1d_override = amo_cand_ready || (amo_state_q != AMO_IDLE);
+    wire amo_l1d_override = amo_cand_ready || (amo_state_q != AMO_IDLE) || (cbo_state_q != CBO_IDLE);
 
     // Suppress new load issue on the single cycle flush_valid_i or recover_valid_i asserts
     wire load_issue_en = !amo_l1d_override && !flush_valid_i && !recover_valid_i;
@@ -1461,8 +1497,8 @@ module fursoy_s1_lsu_queues
     end
     assign l1d_store_drain_urgent_o = sq_drain_starve_urgent_q ||
                                       (sq_occ_cnt >= 5'd8) || (|lq_fwd_blocked_q) ||
-                                      (sq_hd_valid && sq_hd_is_cbo_zero) ||
-                                      (|(sq_valid_q & (sq_is_fence_q | sq_is_amo_q | sq_is_sc_q)));
+                                      (sq_hd_valid && (sq_hd_is_cbo_zero || sq_hd_is_nc)) ||
+                                      (|(sq_valid_q & (sq_is_fence_q | sq_is_amo_q | sq_is_sc_q | sq_is_cbo_mgmt_q)));
 
     assign l1d_store_drain_sq_idx_o = sq_drain_head_q;
     assign l1d_store_drain_pa_o     = sq_hd_pa;
@@ -1529,8 +1565,33 @@ module fursoy_s1_lsu_queues
 
     assign mmio_rsp_ready_o = 1'b1;
 
+    // S4-M3 Zicbom (Guard C) & Svpbmt NC/IO Non-Speculative Controller
+    cbo_kind_t   cbo_kind_q;
+    logic [1:0]  cbo_op_q;
+    logic [55:0] cbo_pa_q;
+    lq_idx_t     cbo_lq_idx_q;
+    sq_idx_t     cbo_sq_idx_q;
+    rob_idx_t    cbo_rob_idx_q;
+    rob_epoch_t  cbo_rob_epoch_q;
+    mem_size_t   cbo_size_q;
+    uop_subop_t  cbo_subop_q;
+    preg_t       cbo_pnew_q;
+    logic        cbo_is_fp_q;
+    fpreg_t      cbo_prd_fp_q;
+
+    wire hd0_is_nc = lq_is_nc_q[head0_lq_idx];
+
+    wire cbo_store_done_uncommitted = sq_hd_valid && !sq_hd_committed &&
+                                      sq_hd_is_cbo_mgmt && sq_hd_drained &&
+                                      (sq_hd_rob_idx == rob_head_i);
+    wire nc_load_done_uncommitted   = head0_lq_found && hd0_is_nc &&
+                                      hd0_completed && hd0_wb_done && !hd0_any_fault;
+    wire cbo_irq_inhibit            = (cbo_state_q != CBO_IDLE) ||
+                                      cbo_store_done_uncommitted ||
+                                      nc_load_done_uncommitted;
+
     wire mmio_store_done_uncommitted = sq_hd_valid && !sq_hd_committed &&
-                                       sq_hd_is_mmio && !sq_hd_is_amo &&
+                                       sq_hd_is_mmio && !sq_hd_is_amo && !sq_hd_is_cbo_mgmt &&
                                        sq_hd_drained && (sq_hd_rob_idx == rob_head_i);
     wire mmio_load_done_uncommitted  = head0_lq_found && hd0_is_mmio &&
                                        hd0_completed && hd0_wb_done && !hd0_any_fault;
@@ -1540,9 +1601,10 @@ module fursoy_s1_lsu_queues
 
     assign atomic_irq_inhibit_o = (SMP_COHERENCE_EN &&
                                    ((sc_state_q != SC_IDLE) || sc_written_uncommitted || (amo_state_q != AMO_IDLE))) ||
-                                  mmio_irq_inhibit;
+                                  mmio_irq_inhibit || cbo_irq_inhibit;
 
     wire mmio_en_global = !flush_valid_i && !recover_valid_i && !irq_pending_i &&
+                          (cbo_state_q == CBO_IDLE) &&
                           (!SMP_COHERENCE_EN || ((sc_state_q == SC_IDLE) && (amo_state_q == AMO_IDLE)));
 
     wire mmio_ld_cand = mmio_en_global && head0_lq_found && hd0_is_mmio && hd0_pa_valid &&
@@ -1551,10 +1613,47 @@ module fursoy_s1_lsu_queues
                         (hd0_older_mask == 16'd0) && sq_empty_o;
 
     wire mmio_st_cand = mmio_en_global && sq_hd_valid && !sq_hd_committed &&
-                        sq_hd_is_mmio && !sq_hd_is_amo &&
+                        sq_hd_is_mmio && !sq_hd_is_amo && !sq_hd_is_cbo_mgmt &&
                         sq_hd_pa_valid && sq_hd_pmp_done && sq_hd_data_valid &&
                         !sq_hd_completed && !sq_hd_drained && !sq_hd_exc_pend &&
                         (sq_hd_rob_idx == rob_head_i);
+
+    // S4-M3 Non-Speculative CBO / NC Candidates (mutually exclusive with MMIO)
+    wire cbo_en_global    = !flush_valid_i && !recover_valid_i && !irq_pending_i &&
+                            (mmio_state_q == MMIO_IDLE) &&
+                            (!SMP_COHERENCE_EN || ((sc_state_q == SC_IDLE) && (amo_state_q == AMO_IDLE)));
+    wire nc_st_flush_cand = (cbo_state_q == CBO_IDLE) && (mmio_state_q == MMIO_IDLE) &&
+                            sq_hd_valid && sq_hd_committed && sq_hd_is_nc && sq_hd_drained && l1d_quiescent_i;
+    wire cbo_mgmt_cand    = (cbo_state_q == CBO_IDLE) && cbo_en_global &&
+                            sq_hd_valid && !sq_hd_committed && sq_hd_is_cbo_mgmt &&
+                            !sq_hd_completed && !sq_hd_drained && !sq_hd_exc_pend &&
+                            sq_hd_pa_valid && sq_hd_pmp_done && sq_hd_head_match && l1d_quiescent_i;
+    wire nc_ld_cand       = (cbo_state_q == CBO_IDLE) && cbo_en_global &&
+                            head0_lq_found && hd0_is_nc && hd0_pa_valid &&
+                            (pmp_bypass_all || lq_pmp_done_q[head0_lq_idx]) &&
+                            !hd0_completed && !hd0_any_fault &&
+                            (hd0_older_mask == 16'd0) && sq_empty_o && l1d_quiescent_i;
+
+    wire cbo_rsp_arrived    = ((cbo_state_q == CBO_WAIT_RSP) && cbo_rsp_valid_i) ||
+                              (cbo_state_q == CBO_MMIO_NOOP);
+    wire nc_post_flush_done = (cbo_state_q == CBO_WAIT_RSP) && cbo_rsp_valid_i &&
+                              (cbo_kind_q == CBO_KIND_NC_ST_FLUSH);
+    wire cbo_comp_valid     = cbo_rsp_arrived && !flush_valid_i &&
+                              (cbo_kind_q != CBO_KIND_NC_ST_FLUSH);
+    wire cbo_comp_is_store  = (cbo_kind_q == CBO_KIND_MGMT);
+    wire cbo_comp_is_load   = (cbo_kind_q == CBO_KIND_NC_LD);
+
+    logic [63:0] cbo_formatted_rdata;
+    always_comb begin
+        logic [63:0] raw_fmt;
+        logic sign_ext;
+        case (cbo_subop_q)
+            MEM_LB, MEM_LH, MEM_LW, MEM_LR_W: sign_ext = 1'b1;
+            default:                           sign_ext = 1'b0;
+        endcase
+        raw_fmt = format_load_fast(cbo_rsp_rdata_i, cbo_pa_q[2:0], cbo_size_q, sign_ext);
+        cbo_formatted_rdata = (cbo_subop_q == MEM_FLW) ? {32'hFFFF_FFFF, raw_fmt[31:0]} : raw_fmt;
+    end
 
     wire        mmio_cand_valid     = mmio_st_cand || mmio_ld_cand;
     wire        mmio_cand_is_store  = mmio_st_cand;
@@ -1604,6 +1703,7 @@ module fursoy_s1_lsu_queues
         if (head0_lq_found) begin
             if (!hd0_wb_done && !hd0_completed &&
                 !(mmio_comp_valid && !mmio_is_store_q && head0_lq_oh[mmio_lq_idx_q]) &&
+                !(cbo_comp_valid  && cbo_comp_is_load && head0_lq_oh[cbo_lq_idx_q]) &&
                 !(byp0_elig && head0_lq_oh[l1d_load0_rsp_lq_idx_i]) &&
                 !(byp1_elig && head0_lq_oh[l1d_load1_rsp_lq_idx_i])) begin
                 lsu_retire0_allow_o = 1'b0;
@@ -1628,7 +1728,7 @@ module fursoy_s1_lsu_queues
 
     always_comb begin
         lsu_retire1_allow_o = 1'b1;
-        if (mmio_comp_valid) begin
+        if (mmio_comp_valid || cbo_comp_valid) begin
             lsu_retire1_allow_o = 1'b0;
         end else if (head1_lq_found) begin
             if (!hd1_wb_done && !hd1_completed &&
@@ -1672,7 +1772,7 @@ module fursoy_s1_lsu_queues
     wire [LQ_DEPTH-1:0] l1d1_rsp_oh = dec16(l1d_load1_rsp_lq_idx_i);
 
     wire [LQ_DEPTH-1:0] lq_byp_ok_vec = lq_valid_q & ~lq_completed_q & ~lq_wb_done_q & ~lq_violated_q &
-                                        ~lq_is_lr_q & ~lq_is_mmio_q &
+                                        ~lq_is_lr_q & ~lq_is_mmio_q & ~lq_is_nc_q &
                                         ~lq_align_fault_q & ~lq_page_fault_q & ~lq_access_fault_q &
                                         ~snoop_lq_match & ~snoop_inflight_match &
                                         ~((m2_valid_q || m2_trt_valid_q) ? cam_match : 16'd0);
@@ -1781,7 +1881,25 @@ module fursoy_s1_lsu_queues
         p3_comp_pa        = 56'd0;
         p3_comp_size      = MEM_SIZE_BYTE;
 
-        if (mmio_comp_valid) begin
+        if (cbo_comp_valid) begin
+            p2_comp_valid     = 1'b1;
+            p2_comp_rob_idx   = cbo_rob_idx_q;
+            p2_comp_epoch     = cbo_rob_epoch_q;
+            p2_comp_preg      = cbo_comp_is_store ? preg_t'(0) : cbo_pnew_q;
+            p2_comp_exception = 1'b0;
+            p2_comp_cause     = 5'd0;
+            p2_comp_data      = cbo_comp_is_store ? 64'd0 : cbo_formatted_rdata;
+            p2_comp_is_fp     = cbo_comp_is_store ? 1'b0  : cbo_is_fp_q;
+            p2_comp_prd_fp    = cbo_comp_is_store ? '0    : cbo_prd_fp_q;
+            p2_comp_is_lr     = cbo_comp_is_load && ((cbo_subop_q == MEM_LR_W) || (cbo_subop_q == MEM_LR_D));
+            p2_comp_pa        = cbo_pa_q;
+            p2_comp_size      = cbo_size_q;
+            p2_clear_lq       = cbo_comp_is_load;
+            p2_cleared_lq_idx = cbo_lq_idx_q;
+            p2_clear_sq       = cbo_comp_is_store;
+            p2_cleared_sq_idx = cbo_sq_idx_q;
+            sc_ok             = 1'b0;
+        end else if (mmio_comp_valid) begin
             p2_comp_valid     = 1'b1;
             p2_comp_rob_idx   = mmio_rob_idx_q;
             p2_comp_epoch     = mmio_rob_epoch_q;
@@ -2078,7 +2196,9 @@ module fursoy_s1_lsu_queues
         .dtlb_pa_i                  (dtlb_pa_i),
         .dtlb_page_fault_i          (dtlb_page_fault_i),
         .dtlb_access_fault_i        (dtlb_access_fault_i),
+        .dtlb_pbmt_i                (dtlb_pbmt_i),
         .agu0_is_dram_i             (agu0_is_dram),
+        .agu0_is_cbo_valid_pa_i     (agu0_is_cbo_valid_pa),
 
         .trt_delivery_valid_i       (trt_delivery_valid_i),
         .trt_delivery_is_store_i    (trt_delivery_is_store_i),
@@ -2087,9 +2207,11 @@ module fursoy_s1_lsu_queues
         .trt_sq_full_pa_i           (trt_sq_full_pa),
         .trt_delivery_page_fault_i  (trt_delivery_page_fault_i),
         .trt_delivery_access_fault_i(trt_delivery_access_fault_i),
+        .trt_delivery_pbmt_i        (trt_delivery_pbmt_i),
         .trt_delivery_rob_idx_i     (trt_delivery_rob_idx_i),
         .trt_delivery_rob_epoch_i   (trt_delivery_rob_epoch_i),
         .trt_sq_is_dram_i           (trt_sq_is_dram),
+        .trt_sq_is_cbo_valid_pa_i   (trt_sq_is_cbo_valid_pa),
         .sq_pmp_done_set_i          (sq_pmp_done_set_oh),
         .sq_pmp_deny_set_i          (sq_pmp_deny_set_oh),
 
@@ -2145,6 +2267,9 @@ module fursoy_s1_lsu_queues
         .mmio_sq_idx_i              (mmio_sq_idx_q),
         .mmio_rob_idx_i             (mmio_rob_idx_q),
         .mmio_rob_epoch_i           (mmio_rob_epoch_q),
+        .cbo_comp_store_i           (cbo_comp_valid && cbo_comp_is_store),
+        .cbo_sq_idx_i               (cbo_sq_idx_q),
+        .nc_post_flush_done_i       (nc_post_flush_done),
 
         .sq_snoop_we_o              (sq_snoop_we),
         .sq_snoop_sel_flat_o        (sq_snoop_sel_flat),
@@ -2163,6 +2288,8 @@ module fursoy_s1_lsu_queues
         .sq_is_amo_o                (sq_is_amo_q),
         .sq_is_fence_o              (sq_is_fence_q),
         .sq_is_cbo_zero_o           (sq_is_cbo_zero_q),
+        .sq_is_cbo_mgmt_o           (sq_is_cbo_mgmt_q),
+        .sq_is_nc_o                 (sq_is_nc_q),
         .sq_size_flat_o             (sq_size_flat),
         .sq_completed_o             (sq_completed_q),
         .sq_sc_success_o            (sq_sc_success_q),
@@ -2182,6 +2309,8 @@ module fursoy_s1_lsu_queues
         .sq_hd_is_amo_o             (sq_hd_is_amo),
         .sq_hd_is_mmio_o            (sq_hd_is_mmio),
         .sq_hd_is_cbo_zero_o        (sq_hd_is_cbo_zero),
+        .sq_hd_is_cbo_mgmt_o        (sq_hd_is_cbo_mgmt),
+        .sq_hd_is_nc_o              (sq_hd_is_nc),
         .sq_hd_pa_valid_o           (sq_hd_pa_valid),
         .sq_hd_pmp_done_o           (sq_hd_pmp_done),
         .sq_hd_data_valid_o         (sq_hd_data_valid),
@@ -2295,9 +2424,9 @@ module fursoy_s1_lsu_queues
         .fwd1_idx_i         (fwd1_pend_lq_idx_q),
         .fwd1_data_i        (c1_fwd_data),
 
-        .mmio_we_i          (mmio_comp_valid && !mmio_is_store_q),
-        .mmio_idx_i         (mmio_lq_idx_q),
-        .mmio_data_i        (mmio_formatted_rdata),
+        .mmio_we_i          ((mmio_comp_valid && !mmio_is_store_q) || (cbo_comp_valid && cbo_comp_is_load)),
+        .mmio_idx_i         ((cbo_comp_valid && cbo_comp_is_load) ? cbo_lq_idx_q        : mmio_lq_idx_q),
+        .mmio_data_i        ((cbo_comp_valid && cbo_comp_is_load) ? cbo_formatted_rdata : mmio_formatted_rdata),
 
         .lq_is_flw_i        (lq_is_flw_vec),
 
@@ -2397,7 +2526,8 @@ module fursoy_s1_lsu_queues
     wire [LQ_DEPTH-1:0] lq_agu1_oh      = (agu1_valid_i && !flush_valid_i)                   ? dec16(agu1_lq_idx_i) : 16'd0;
     wire [LQ_DEPTH-1:0] lq_p3_retry_oh  = p3_retry_fire                                      ? dec16(p3_retry_lq_idx_q) : 16'd0;
     wire [LQ_DEPTH-1:0] lq_trt_oh       = (!trt_sq_match && trt_lq_match)                    ? dec16(trt_delivery_q_idx_i) : 16'd0;
-    wire [LQ_DEPTH-1:0] lq_mmio_comp_oh = (mmio_comp_valid && !mmio_is_store_q)              ? dec16(mmio_lq_idx_q) : 16'd0;
+    wire [LQ_DEPTH-1:0] lq_mmio_comp_oh = ((mmio_comp_valid && !mmio_is_store_q) ? dec16(mmio_lq_idx_q) : 16'd0) |
+                                          ((cbo_comp_valid  && cbo_comp_is_load) ? dec16(cbo_lq_idx_q)  : 16'd0);
 
     wire [LQ_DEPTH-1:0] lq_rsp_comp_oh =
         ((load0_rsp_normal_hit && !flush_valid_i) ? l1d0_rsp_oh : 16'd0) |
@@ -2447,6 +2577,7 @@ module fursoy_s1_lsu_queues
                          !agu_align_fault_i && dtlb_hit_i && !dtlb_page_fault_i && !dtlb_access_fault_i &&
                          !(agu_is_store_i && sq_is_fence_q[agu_sq_idx_i]) &&
                          !(agu_is_store_i && (sq_is_amo_q[agu_sq_idx_i] || sq_is_cbo_zero_q[agu_sq_idx_i]) && !agu0_is_dram) &&
+                         !(agu_is_store_i && sq_is_cbo_mgmt_q[agu_sq_idx_i] && !agu0_is_cbo_valid_pa) &&
                          !agu0_recover_squash;
     wire agu0_ld_need  = agu0_need_pmp && !agu_is_store_i;
     wire agu0_st_need  = agu0_need_pmp &&  agu_is_store_i;
@@ -2455,7 +2586,8 @@ module fursoy_s1_lsu_queues
                          !lq_recover_squash[agu1_lq_idx_i];
     wire trt_sq_need_pmp = !pmp_bypass_all && trt_sq_match && !sq_is_fence_q[trt_delivery_q_idx_i] &&
                            !trt_delivery_page_fault_i && !trt_delivery_access_fault_i &&
-                           !((sq_is_amo_q[trt_delivery_q_idx_i] || sq_is_cbo_zero_q[trt_delivery_q_idx_i]) && !trt_sq_is_dram);
+                           !((sq_is_amo_q[trt_delivery_q_idx_i] || sq_is_cbo_zero_q[trt_delivery_q_idx_i]) && !trt_sq_is_dram) &&
+                           !(sq_is_cbo_mgmt_q[trt_delivery_q_idx_i] && !trt_sq_is_cbo_valid_pa);
     wire trt_lq_need_pmp = !pmp_bypass_all && !trt_sq_match && trt_lq_match &&
                            !trt_delivery_page_fault_i && !trt_delivery_access_fault_i;
 
@@ -2626,17 +2758,21 @@ module fursoy_s1_lsu_queues
                               (lq_trt_oh[l]  ? !trt_lq_is_dram :
                                (l_agu1_hit   ? !agu1_is_dram :
                                 (l_agu0_hit  ? !agu0_is_dram : lq_is_mmio_q[l])));
+            wire l_nc_n     = lq_alloc_any_oh[l] ? 1'b0 :
+                              (lq_trt_oh[l]  ? (trt_lq_is_dram && (trt_delivery_pbmt_i != 2'b00)) :
+                               (l_agu1_hit   ? (agu1_is_dram   && (dtlb1_pbmt_i        != 2'b00)) :
+                                (l_agu0_hit  ? (agu0_is_dram   && (dtlb_pbmt_i         != 2'b00)) : lq_is_nc_q[l])));
             wire l_rob_head_eq = (lq_rob_idx_q[l] == rob_head_i);
             wire l_lr_hd_n     = !lq_alloc_any_oh[l] && lq_surviving_valid_mask[l] && lq_is_lr_q[l] && l_rob_head_eq;
             wire l_fnc_n       = lq_alloc_any_oh[l] || (|(lq_sq_older_mask_q[l] & sq_blocks_spec_q));
             wire l_unr_n       = lq_alloc_any_oh[l] || (|(lq_sq_older_mask_q[l] & sq_unres_pa_q));
-            wire l_can_spec_n  = !l_mm_n && !lq_is_lr_q[l] && !lq_replay_safe_q[l] && !l_pf_n && !l_ac_n && !l_af_n;
+            wire l_can_spec_n  = !l_mm_n && !l_nc_n && !lq_is_lr_q[l] && !lq_replay_safe_q[l] && !l_pf_n && !l_ac_n && !l_af_n;
             // Pre-SLF base readiness (zero SLF dependency -> feeds u_slf_cam.lq_pre_ready_q!)
             // On alloc l_pv_n == 0 so lq_base_ready_n_vec[l] == 0.
             // Faulting loads (!l_pf_n && !l_ac_n) and buffered TRT loads (!l_pmp_df_n) never issue to L1D/SLF;
             // non-speculative LR waits for l_pmp_dn_n so a PMP-denied LR never sets a reservation.
             assign lq_base_ready_n_vec[l] = !lq_kill_oh[l] && lq_valid_q[l] && l_pv_n && !l_cp_n && !(lq_issued_q[l] && !lq_l1d_retry_oh[l]) &&
-                                            !l_af_n && !l_pf_n && !l_ac_n && !l_mm_n && !l_pmp_df_n &&
+                                            !l_af_n && !l_pf_n && !l_ac_n && !l_mm_n && !l_nc_n && !l_pmp_df_n &&
                                             (sq_any_wakeup || !lq_fwd_blocked_q[l]) &&
                                             (!lq_is_lr_q[l] || (l_rob_head_eq && sc_backoff_ok_next && (pmp_bypass_all || l_pmp_dn_n))) &&
                                             !l_fnc_n && (l_can_spec_n || !l_unr_n);
@@ -2650,6 +2786,7 @@ module fursoy_s1_lsu_queues
                     lq_violated_q[l]        <= 1'b0;
                     lq_wb_done_q[l]         <= 1'b0;
                     lq_is_mmio_q[l]         <= 1'b0;
+                    lq_is_nc_q[l]           <= 1'b0;
                     lq_align_fault_q[l]     <= 1'b0;
                     lq_page_fault_q[l]      <= 1'b0;
                     lq_access_fault_q[l]    <= 1'b0;
@@ -2674,6 +2811,7 @@ module fursoy_s1_lsu_queues
                     lq_pmp_done_q[l]        <= l_pmp_dn_n;
                     lq_pmp_defer_q[l]       <= l_pmp_df_n;
                     lq_is_mmio_q[l]         <= l_mm_n;
+                    lq_is_nc_q[l]           <= l_nc_n;
                     lq_lr_head_ready_q[l]   <= l_lr_hd_n;
                     lq_has_older_fence_q[l] <= l_fnc_n;
                     lq_has_unres_pa_q[l]    <= l_unr_n;
@@ -2703,9 +2841,10 @@ module fursoy_s1_lsu_queues
     // =========================================================================
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
-            dtlb_miss_alloc_o   <= 1'b0;
-            dtlb_miss_is_store_o<= 1'b0;
-            dtlb_miss_q_idx_o   <= '0;
+            dtlb_miss_alloc_o        <= 1'b0;
+            dtlb_miss_is_store_o     <= 1'b0;
+            dtlb_miss_is_read_perm_o <= 1'b0;
+            dtlb_miss_q_idx_o        <= '0;
             dtlb_miss_vpn_o     <= '0;
             dtlb_miss_rob_idx_o <= '0;
             dtlb_miss_rob_epoch_o <= '0;
@@ -2794,8 +2933,25 @@ module fursoy_s1_lsu_queues
             vmem_pmp_allow_q         <= 1'b1;
             l1d_l0_m2_kill_q         <= 1'b0;
             l1d_l1_m2_kill_q         <= 1'b0;
+            cbo_state_q              <= CBO_IDLE;
+            cbo_req_valid_o          <= 1'b0;
+            cbo_req_op_o             <= 2'd0;
+            cbo_req_pa_o             <= 53'd0;
+            cbo_kind_q               <= CBO_KIND_MGMT;
+            cbo_op_q                 <= 2'd0;
+            cbo_pa_q                 <= 56'd0;
+            cbo_lq_idx_q             <= '0;
+            cbo_sq_idx_q             <= '0;
+            cbo_rob_idx_q            <= '0;
+            cbo_rob_epoch_q          <= '0;
+            cbo_size_q               <= MEM_SIZE_BYTE;
+            cbo_subop_q              <= MEM_LB;
+            cbo_pnew_q               <= '0;
+            cbo_is_fp_q              <= 1'b0;
+            cbo_prd_fp_q             <= '0;
         end else begin
             dtlb_miss_alloc_o <= 1'b0;
+            cbo_req_valid_o   <= 1'b0;
 
             // S3B-M2a Shared 4-Bank Data PMP Checker Pipeline & L1D M2 Kill Latch
             l1d_l0_m2_kill_q <= !flush_valid_i && l1d0_issue_fire && (|(cand0_oh & lq_pmp_deny_set_oh));
@@ -2845,6 +3001,7 @@ module fursoy_s1_lsu_queues
                     pmp_cur_q.is_store    <= 1'b0;
                     pmp_cur_q.is_amo      <= 1'b0;
                     pmp_cur_q.is_cbo_zero <= 1'b0;
+                    pmp_cur_q.is_cbo_mgmt <= 1'b0;
                     pmp_cur_q.is_vmem     <= 1'b0;
                     pmp_cur_q.from_pend   <= 1'b0;
                     pmp_cur_q.q_idx       <= agu_lq_idx_i;
@@ -2857,10 +3014,11 @@ module fursoy_s1_lsu_queues
                     pmp_cur_q.is_store    <= 1'b1;
                     pmp_cur_q.is_amo      <= sq_is_amo_q[agu_sq_idx_i];
                     pmp_cur_q.is_cbo_zero <= sq_is_cbo_zero_q[agu_sq_idx_i];
+                    pmp_cur_q.is_cbo_mgmt <= sq_is_cbo_mgmt_q[agu_sq_idx_i];
                     pmp_cur_q.is_vmem     <= 1'b0;
                     pmp_cur_q.from_pend   <= 1'b0;
                     pmp_cur_q.q_idx       <= agu_sq_idx_i;
-                    pmp_cur_q.pa          <= sq_is_cbo_zero_q[agu_sq_idx_i] ? {dtlb_pa_i[55:6], 6'd0} : dtlb_pa_i;
+                    pmp_cur_q.pa          <= (sq_is_cbo_zero_q[agu_sq_idx_i] || sq_is_cbo_mgmt_q[agu_sq_idx_i]) ? {dtlb_pa_i[55:6], 6'd0} : dtlb_pa_i;
                     pmp_cur_q.size        <= agu_size_i;
                     pmp_cur_q.rob_idx     <= agu_sq_rob_idx;
                     pmp_cur_q.rob_epoch   <= agu_sq_rob_epoch;
@@ -2869,6 +3027,7 @@ module fursoy_s1_lsu_queues
                     pmp_cur_q.is_store    <= 1'b0;
                     pmp_cur_q.is_amo      <= 1'b0;
                     pmp_cur_q.is_cbo_zero <= 1'b0;
+                    pmp_cur_q.is_cbo_mgmt <= 1'b0;
                     pmp_cur_q.is_vmem     <= 1'b0;
                     pmp_cur_q.from_pend   <= 1'b1;
                     pmp_cur_q.q_idx       <= lq_pend_idx;
@@ -2881,10 +3040,11 @@ module fursoy_s1_lsu_queues
                     pmp_cur_q.is_store    <= 1'b1;
                     pmp_cur_q.is_amo      <= sq_is_amo_q[sq_pend_idx];
                     pmp_cur_q.is_cbo_zero <= sq_is_cbo_zero_q[sq_pend_idx];
+                    pmp_cur_q.is_cbo_mgmt <= sq_is_cbo_mgmt_q[sq_pend_idx];
                     pmp_cur_q.is_vmem     <= 1'b0;
                     pmp_cur_q.from_pend   <= 1'b1;
                     pmp_cur_q.q_idx       <= sq_pend_idx;
-                    pmp_cur_q.pa          <= sq_is_cbo_zero_q[sq_pend_idx] ? {sq_pend_pa56[55:6], 6'd0} : sq_pend_pa56;
+                    pmp_cur_q.pa          <= (sq_is_cbo_zero_q[sq_pend_idx] || sq_is_cbo_mgmt_q[sq_pend_idx]) ? {sq_pend_pa56[55:6], 6'd0} : sq_pend_pa56;
                     pmp_cur_q.size        <= sq_pend_sz;
                     pmp_cur_q.rob_idx     <= '0;
                     pmp_cur_q.rob_epoch   <= '0;
@@ -2893,6 +3053,7 @@ module fursoy_s1_lsu_queues
                     pmp_cur_q.is_store    <= vmem_pmp_req_is_store_i;
                     pmp_cur_q.is_amo      <= 1'b0;
                     pmp_cur_q.is_cbo_zero <= 1'b0;
+                    pmp_cur_q.is_cbo_mgmt <= 1'b0;
                     pmp_cur_q.is_vmem     <= 1'b1;
                     pmp_cur_q.from_pend   <= 1'b0;
                     pmp_cur_q.q_idx       <= 4'd0;
@@ -2940,12 +3101,13 @@ module fursoy_s1_lsu_queues
 
             // DTLB Miss Allocation & P3 Retry Tracking
             if (agu0_dtlb_miss) begin
-                dtlb_miss_alloc_o     <= 1'b1;
-                dtlb_miss_is_store_o  <= agu_is_store_i;
-                dtlb_miss_q_idx_o     <= agu_is_store_i ? agu_sq_idx_i : agu_lq_idx_i;
-                dtlb_miss_vpn_o       <= agu_va_i[38:12];
-                dtlb_miss_rob_idx_o   <= agu_is_store_i ? agu_sq_rob_idx   : lq_rob_idx_q[agu_lq_idx_i];
-                dtlb_miss_rob_epoch_o <= agu_is_store_i ? agu_sq_rob_epoch : lq_rob_epoch_q[agu_lq_idx_i];
+                dtlb_miss_alloc_o        <= 1'b1;
+                dtlb_miss_is_store_o     <= agu_is_store_i;
+                dtlb_miss_is_read_perm_o <= agu_is_store_i && sq_is_cbo_mgmt_q[agu_sq_idx_i];
+                dtlb_miss_q_idx_o        <= agu_is_store_i ? agu_sq_idx_i : agu_lq_idx_i;
+                dtlb_miss_vpn_o          <= agu_va_i[38:12];
+                dtlb_miss_rob_idx_o      <= agu_is_store_i ? agu_sq_rob_idx   : lq_rob_idx_q[agu_lq_idx_i];
+                dtlb_miss_rob_epoch_o    <= agu_is_store_i ? agu_sq_rob_epoch : lq_rob_epoch_q[agu_lq_idx_i];
             end
 
             if (agu1_dtlb_miss) begin
@@ -2955,21 +3117,23 @@ module fursoy_s1_lsu_queues
                     p3_retry_va_q        <= agu1_va_i;
                     p3_retry_byte_mask_q <= agu1_byte_mask_i;
                 end else begin
-                    dtlb_miss_alloc_o     <= 1'b1;
-                    dtlb_miss_is_store_o  <= 1'b0;
-                    dtlb_miss_q_idx_o     <= agu1_lq_idx_i;
-                    dtlb_miss_vpn_o       <= agu1_va_i[38:12];
-                    dtlb_miss_rob_idx_o   <= lq_rob_idx_q[agu1_lq_idx_i];
-                    dtlb_miss_rob_epoch_o <= lq_rob_epoch_q[agu1_lq_idx_i];
+                    dtlb_miss_alloc_o        <= 1'b1;
+                    dtlb_miss_is_store_o     <= 1'b0;
+                    dtlb_miss_is_read_perm_o <= 1'b0;
+                    dtlb_miss_q_idx_o        <= agu1_lq_idx_i;
+                    dtlb_miss_vpn_o          <= agu1_va_i[38:12];
+                    dtlb_miss_rob_idx_o      <= lq_rob_idx_q[agu1_lq_idx_i];
+                    dtlb_miss_rob_epoch_o    <= lq_rob_epoch_q[agu1_lq_idx_i];
                 end
             end else if (p3_retry_fire) begin
-                dtlb_miss_alloc_o     <= 1'b1;
-                dtlb_miss_is_store_o  <= 1'b0;
-                dtlb_miss_q_idx_o     <= p3_retry_lq_idx_q;
-                dtlb_miss_vpn_o       <= p3_retry_va_q[38:12];
-                dtlb_miss_rob_idx_o   <= lq_rob_idx_q[p3_retry_lq_idx_q];
-                dtlb_miss_rob_epoch_o <= lq_rob_epoch_q[p3_retry_lq_idx_q];
-                p3_dtlb_retry_q       <= 1'b0;
+                dtlb_miss_alloc_o        <= 1'b1;
+                dtlb_miss_is_store_o     <= 1'b0;
+                dtlb_miss_is_read_perm_o <= 1'b0;
+                dtlb_miss_q_idx_o        <= p3_retry_lq_idx_q;
+                dtlb_miss_vpn_o          <= p3_retry_va_q[38:12];
+                dtlb_miss_rob_idx_o      <= lq_rob_idx_q[p3_retry_lq_idx_q];
+                dtlb_miss_rob_epoch_o    <= lq_rob_epoch_q[p3_retry_lq_idx_q];
+                p3_dtlb_retry_q          <= 1'b0;
             end
 
             if (flush_valid_i || (p3_dtlb_retry_q && lq_recover_squash[p3_retry_lq_idx_q])) begin
@@ -3093,6 +3257,7 @@ module fursoy_s1_lsu_queues
                     end
                 end else if ((store0_retiring && (retire0_sq_line == res_pa_q[55:6])) ||
                              (store1_retiring && (retire1_sq_line == res_pa_q[55:6])) ||
+                             (cbo_req_valid_o && (cbo_req_op_o == 2'd1) && (cbo_req_pa_o[55:6] == res_pa_q[55:6])) ||
                              (SMP_COHERENCE_EN && res_valid_q && matches_inv_snoop(res_pa_q[55:6])) ||
                              (SMP_COHERENCE_EN && l1d_sc_acquire_done_i) ||
                              (p2_comp_valid && comp_ack_i && p2_clear_sq && p2_comp_is_sc)) begin
@@ -3231,6 +3396,64 @@ module fursoy_s1_lsu_queues
                     mmio_req_valid_o <= 1'b0;
                 end
             endcase
+
+            // S4-M3 Zicbom (Guard C) & Svpbmt NC/IO Maintenance FSM
+            case (cbo_state_q)
+                CBO_IDLE: begin
+                    if (nc_st_flush_cand) begin
+                        cbo_kind_q   <= CBO_KIND_NC_ST_FLUSH;
+                        cbo_op_q     <= 2'd1;
+                        cbo_pa_q     <= {sq_hd_pa[55:6], 6'd0};
+                        cbo_sq_idx_q <= sq_drain_head_q;
+                        cbo_state_q  <= CBO_LAUNCH;
+                    end else if (cbo_mgmt_cand) begin
+                        cbo_kind_q      <= CBO_KIND_MGMT;
+                        cbo_op_q        <= (sq_hd_sub_op == MEM_CBO_CLEAN) ? 2'd0 : 2'd1;
+                        cbo_pa_q        <= {sq_hd_pa[55:6], 6'd0};
+                        cbo_sq_idx_q    <= sq_drain_head_q;
+                        cbo_rob_idx_q   <= sq_hd_rob_idx;
+                        cbo_rob_epoch_q <= sq_hd_rob_epoch;
+                        cbo_subop_q     <= sq_hd_sub_op;
+                        cbo_state_q     <= sq_hd_is_mmio ? CBO_MMIO_NOOP : CBO_LAUNCH;
+                    end else if (nc_ld_cand) begin
+                        cbo_kind_q      <= CBO_KIND_NC_LD;
+                        cbo_op_q        <= 2'd2;
+                        cbo_pa_q        <= hd0_pa;
+                        cbo_lq_idx_q    <= head0_lq_idx;
+                        cbo_rob_idx_q   <= rob_head_i;
+                        cbo_rob_epoch_q <= hd0_rob_epoch;
+                        cbo_size_q      <= hd0_size;
+                        cbo_subop_q     <= hd0_sub_op;
+                        cbo_pnew_q      <= hd0_pnew;
+                        cbo_is_fp_q     <= hd0_is_fp;
+                        cbo_prd_fp_q    <= hd0_prd_fp;
+                        cbo_state_q     <= CBO_LAUNCH;
+                    end
+                end
+
+                CBO_LAUNCH: begin
+                    if (flush_valid_i && (cbo_kind_q != CBO_KIND_NC_ST_FLUSH)) begin
+                        cbo_state_q <= CBO_IDLE;
+                    end else if (l1d_quiescent_i) begin
+                        cbo_req_valid_o <= 1'b1;
+                        cbo_req_op_o    <= cbo_op_q;
+                        cbo_req_pa_o    <= cbo_pa_q[55:3];
+                        cbo_state_q     <= CBO_WAIT_RSP;
+                    end
+                end
+
+                CBO_WAIT_RSP: begin
+                    if (cbo_rsp_valid_i) begin
+                        cbo_state_q <= CBO_IDLE;
+                    end
+                end
+
+                CBO_MMIO_NOOP: begin
+                    cbo_state_q <= CBO_IDLE;
+                end
+
+                default: cbo_state_q <= CBO_IDLE;
+            endcase
         end
     end
 
@@ -3254,11 +3477,11 @@ module fursoy_s1_lsu_queues
                 if (lq_valid_q[i] && !lq_has_unres_pa_q[i] && (|(lq_sq_older_mask_q[i] & sq_unres_pa_q))) begin
                     $fatal(1, "[LSU QUEUES ASSERTION FAILED] lq_has_unres_pa_q[%0d]=0 while older store PA unresolved!", i);
                 end
-                ref_can_spec = !lq_is_mmio_q[i] && !lq_is_lr_q[i] && !lq_replay_safe_q[i] &&
+                ref_can_spec = !lq_is_mmio_q[i] && !lq_is_nc_q[i] && !lq_is_lr_q[i] && !lq_replay_safe_q[i] &&
                                !lq_page_fault_q[i] && !lq_access_fault_q[i] && !lq_align_fault_q[i];
                 ref_elig = lq_valid_q[i] && lq_pa_valid_q[i] && !lq_completed_q[i] &&
                            !lq_issued_q[i] && !lq_align_fault_q[i] && !lq_page_fault_q[i] &&
-                           !lq_access_fault_q[i] && !lq_is_mmio_q[i] && !lq_pmp_defer_q[i] &&
+                           !lq_access_fault_q[i] && !lq_is_mmio_q[i] && !lq_is_nc_q[i] && !lq_pmp_defer_q[i] &&
                            !lq_fwd_blocked_q[i] &&
                            (!lq_is_lr_q[i] || (lq_lr_head_ready_q[i] && (!SMP_COHERENCE_EN || (sc_backoff_cnt_q == 4'd0)) && (pmp_bypass_all || lq_pmp_done_q[i]))) &&
                            !lq_has_older_fence_q[i] && (ref_can_spec || !lq_has_unres_pa_q[i]);

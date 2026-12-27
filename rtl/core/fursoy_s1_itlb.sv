@@ -25,6 +25,7 @@ module fursoy_s1_itlb
     // Architectural System State
     input  logic [1:0]        priv_mode_i,       // 00=U, 01=S, 11=M
     input  logic [63:0]       satp_i,
+    input  logic              menvcfg_pbmte_i,
     input  logic              pmp_allow_i,       // PMP execution permission for physical address
 
     // Frontend Translation Request (from Stage F1)
@@ -88,6 +89,7 @@ module fursoy_s1_itlb
         logic        global_map;
         logic        perm_x;
         logic        perm_u;
+        logic [1:0]  pbmt;
     } base_tlb_entry_t;
 
     base_tlb_entry_t base_tlb [BASE_SETS][BASE_WAYS];
@@ -159,6 +161,7 @@ module fursoy_s1_itlb
         logic        global_map;
         logic        perm_x;
         logic        perm_u;
+        logic [1:0]  pbmt;
     } super_tlb_entry_t;
 
     super_tlb_entry_t super_tlb [SUPER_ENTRIES];
@@ -213,11 +216,13 @@ module fursoy_s1_itlb
             if (priv_mode_i == 2'b00 && !super_hit_entry.perm_u) hit_perm_ok = 1'b0;
             if (priv_mode_i == 2'b01 && super_hit_entry.perm_u)  hit_perm_ok = 1'b0;
             if (!super_hit_entry.perm_x)                         hit_perm_ok = 1'b0;
+            if (!menvcfg_pbmte_i && (super_hit_entry.pbmt != 2'b00)) hit_perm_ok = 1'b0;
         end else if (base_hit) begin
             hit_pa = {base_hit_entry.ppn, trans_req_va_i[11:0]};
             if (priv_mode_i == 2'b00 && !base_hit_entry.perm_u) hit_perm_ok = 1'b0;
             if (priv_mode_i == 2'b01 && base_hit_entry.perm_u)  hit_perm_ok = 1'b0;
             if (!base_hit_entry.perm_x)                         hit_perm_ok = 1'b0;
+            if (!menvcfg_pbmte_i && (base_hit_entry.pbmt != 2'b00)) hit_perm_ok = 1'b0;
         end
     end
 
@@ -386,6 +391,7 @@ module fursoy_s1_itlb
                         super_tlb[super_round_robin].global_map <= ptw_rsp_pte_i[5]; // G bit
                         super_tlb[super_round_robin].perm_x     <= ptw_rsp_pte_i[3]; // X bit
                         super_tlb[super_round_robin].perm_u     <= ptw_rsp_pte_i[4]; // U bit
+                        super_tlb[super_round_robin].pbmt       <= ptw_rsp_pte_i[62:61];
                         super_round_robin                       <= super_round_robin + 3'd1;
                     end else begin
                         // 4 KiB base page installed into Base TLB using 3-bit Tree-PLRU
@@ -401,6 +407,7 @@ module fursoy_s1_itlb
                         base_tlb[itrt_q.vpn[3:0]][victim_way].global_map <= ptw_rsp_pte_i[5]; // G bit
                         base_tlb[itrt_q.vpn[3:0]][victim_way].perm_x     <= ptw_rsp_pte_i[3]; // X bit
                         base_tlb[itrt_q.vpn[3:0]][victim_way].perm_u     <= ptw_rsp_pte_i[4]; // U bit
+                        base_tlb[itrt_q.vpn[3:0]][victim_way].pbmt       <= ptw_rsp_pte_i[62:61];
 
                         base_plru[itrt_q.vpn[3:0]] <= plru_update(base_plru[itrt_q.vpn[3:0]], victim_way);
                     end

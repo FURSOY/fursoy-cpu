@@ -67,6 +67,7 @@ module fursoy_s1_trt
     output logic [55:0]       trt_delivery_pa_o,
     output logic              trt_delivery_page_fault_o,
     output logic              trt_delivery_access_fault_o,
+    output logic [1:0]        trt_delivery_pbmt_o,
     output rob_idx_t          trt_delivery_rob_idx_o,
     output rob_epoch_t        trt_delivery_rob_epoch_o,
     // Errata E3: Read-only debug-tap
@@ -157,6 +158,7 @@ module fursoy_s1_trt
     assign trt_delivery_pa_o           = ptw_rsp_pa_i;
     assign trt_delivery_page_fault_o   = ptw_rsp_page_fault_i;
     assign trt_delivery_access_fault_o = ptw_rsp_access_fault_i;
+    assign trt_delivery_pbmt_o         = ptw_rsp_pte_i[62:61];
     assign trt_delivery_rob_idx_o      = entries_q[ptw_rsp_tr_id_i].rob_idx;
     assign trt_delivery_rob_epoch_o    = entries_q[ptw_rsp_tr_id_i].rob_epoch;
 

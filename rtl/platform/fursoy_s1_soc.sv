@@ -1037,6 +1037,11 @@ module fursoy_s1_soc
         .mmio_rsp_rdata_i         (mmio_rsp_rdata),
         .mmio_rsp_error_i         (mmio_rsp_error),
         .mmio_rsp_ready_o         (mmio_rsp_ready),
+        .coh_cbo_req_valid_o      (),
+        .coh_cbo_req_flush_o      (),
+        .coh_cbo_req_addr_o       (),
+        .coh_cbo_req_ready_i      (1'b0),
+        .coh_cbo_rsp_valid_i      (1'b0),
         .dbg_core_stat_o          (),
         .dbg_core_mem_stat_o      ()
     );

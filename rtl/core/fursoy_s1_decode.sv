@@ -30,6 +30,10 @@ module fursoy_s1_decode
     input  logic              mstatus_tw_i,
     input  logic              menvcfg_cbze_i,
     input  logic              senvcfg_cbze_i,
+    input  logic              menvcfg_cbcfe_i,
+    input  logic [1:0]        menvcfg_cbie_i,
+    input  logic              senvcfg_cbcfe_i,
+    input  logic [1:0]        senvcfg_cbie_i,
     input  logic [63:0]       vtype_i,
 
     // Input Channels (from Stage F4 Decoupled Fetch Queue)
@@ -62,6 +66,10 @@ module fursoy_s1_decode
         input logic               mstatus_tw,
         input logic               menvcfg_cbze,
         input logic               senvcfg_cbze,
+        input logic               menvcfg_cbcfe,
+        input logic [1:0]         menvcfg_cbie,
+        input logic               senvcfg_cbcfe,
+        input logic [1:0]         senvcfg_cbie,
         input logic [63:0]        vtype
     );
         uop_decoded_t uop;
@@ -222,6 +230,7 @@ module fursoy_s1_decode
                         uop.sub_op    = ALU_XOR;
                     end
                     3'b110: begin
+                        // ORI (and S4-M3 Zicbop prefetch.i/r/w HINTs when rd==x0: non-faulting NOP)
                         uop.uop_class = UOP_ALU_INT;
                         uop.sub_op    = ALU_OR;
                     end
@@ -233,6 +242,21 @@ module fursoy_s1_decode
                         if (funct7[6:1] == 6'b000000) begin
                             uop.uop_class = UOP_ALU_SHIFT;
                             uop.sub_op    = ALU_SLL;
+                            uop.imm       = {58'd0, inst[25:20]};
+                        end else if (funct7[6:1] == 6'b001010) begin
+                            // S4-M3 Zbs: BSETI
+                            uop.uop_class = UOP_ALU_ZBB;
+                            uop.sub_op    = ALU_BSET;
+                            uop.imm       = {58'd0, inst[25:20]};
+                        end else if (funct7[6:1] == 6'b010010) begin
+                            // S4-M3 Zbs: BCLRI
+                            uop.uop_class = UOP_ALU_ZBB;
+                            uop.sub_op    = ALU_BCLR;
+                            uop.imm       = {58'd0, inst[25:20]};
+                        end else if (funct7[6:1] == 6'b011010) begin
+                            // S4-M3 Zbs: BINVI
+                            uop.uop_class = UOP_ALU_ZBB;
+                            uop.sub_op    = ALU_BINV;
                             uop.imm       = {58'd0, inst[25:20]};
                         end else if (funct7 == 7'b0110000 && inst[24:20] == 5'b00000) begin
                             uop.uop_class = UOP_ALU_ZBB;
@@ -266,6 +290,11 @@ module fursoy_s1_decode
                         end else if (funct7[6:1] == 6'b011000) begin
                             uop.uop_class = UOP_ALU_ZBB;
                             uop.sub_op    = ALU_ROR;
+                            uop.imm       = {58'd0, inst[25:20]};
+                        end else if (funct7[6:1] == 6'b010010) begin
+                            // S4-M3 Zbs: BEXTI
+                            uop.uop_class = UOP_ALU_ZBB;
+                            uop.sub_op    = ALU_BEXT;
                             uop.imm       = {58'd0, inst[25:20]};
                         end else if (funct7 == 7'b0010100 && inst[24:20] == 5'b00111) begin
                             uop.uop_class = UOP_ALU_ZBB;
@@ -332,6 +361,28 @@ module fursoy_s1_decode
                         3'b111: begin uop.uop_class = UOP_ALU_ZBB; uop.sub_op = ALU_MAXU; end
                         default: begin uop.exception = 1'b1; uop.exc_cause = 5'd2; end
                     endcase
+                end else if (funct7 == 7'b0000111) begin
+                    // S4-M3 Zicond: CZERO.EQZ / CZERO.NEZ
+                    case (funct3)
+                        3'b101: begin uop.uop_class = UOP_ALU_INT; uop.sub_op = ALU_CZERO_EQZ; end
+                        3'b111: begin uop.uop_class = UOP_ALU_INT; uop.sub_op = ALU_CZERO_NEZ; end
+                        default: begin uop.exception = 1'b1; uop.exc_cause = 5'd2; end
+                    endcase
+                end else if (funct7 == 7'b0010100) begin
+                    // S4-M3 Zbs: BSET
+                    if (funct3 == 3'b001) begin uop.uop_class = UOP_ALU_ZBB; uop.sub_op = ALU_BSET; end
+                    else begin uop.exception = 1'b1; uop.exc_cause = 5'd2; end
+                end else if (funct7 == 7'b0100100) begin
+                    // S4-M3 Zbs: BCLR / BEXT
+                    case (funct3)
+                        3'b001: begin uop.uop_class = UOP_ALU_ZBB; uop.sub_op = ALU_BCLR; end
+                        3'b101: begin uop.uop_class = UOP_ALU_ZBB; uop.sub_op = ALU_BEXT; end
+                        default: begin uop.exception = 1'b1; uop.exc_cause = 5'd2; end
+                    endcase
+                end else if (funct7 == 7'b0110100) begin
+                    // S4-M3 Zbs: BINV
+                    if (funct3 == 3'b001) begin uop.uop_class = UOP_ALU_ZBB; uop.sub_op = ALU_BINV; end
+                    else begin uop.exception = 1'b1; uop.exc_cause = 5'd2; end
                 end else if (funct7 == 7'b0000000) begin
                     uop.uop_class = UOP_ALU_INT;
                     case (funct3)
@@ -928,12 +979,22 @@ module fursoy_s1_decode
                 end
             end
 
-            // MISC-MEM (FENCE, FENCE.I & Zicboz cbo.zero)
+            // MISC-MEM (FENCE, PAUSE, FENCE.I, Zicboz cbo.zero, Zicbom cbo.inval/clean/flush)
             7'b0001111: begin
                 uop.uop_class = UOP_FENCE;
                 uop.rd        = 5'd0;
                 if (funct3 == 3'b000) begin
-                    uop.sub_op = MEM_FENCE;
+                    if (inst == 32'h0100_000F) begin
+                        // S4-M3 Zihintpause (PAUSE): non-faulting lightweight hint (no SQ/DTLB stall)
+                        uop.uop_class = UOP_ALU_INT;
+                        uop.sub_op    = ALU_ADD;
+                        uop.rs1       = 5'd0;
+                        uop.rs2       = 5'd0;
+                        uop.use_imm   = 1'b1;
+                        uop.imm       = 64'd0;
+                    end else begin
+                        uop.sub_op = MEM_FENCE;
+                    end
                 end else if (funct3 == 3'b001) begin
                     uop.sub_op = MEM_FENCE_I;
                 end else if ((funct3 == 3'b010) && (rd == 5'd0) && (inst[31:20] == 12'h004)) begin
@@ -943,6 +1004,31 @@ module fursoy_s1_decode
                         ((priv_mode == 2'b00) && menvcfg_cbze && senvcfg_cbze)) begin
                         uop.uop_class = UOP_STORE;
                         uop.sub_op    = MEM_CBO_ZERO;
+                        uop.rs1       = rs1;
+                        uop.rs2       = 5'd0;
+                        uop.use_imm   = 1'b1;
+                        uop.imm       = 64'd0;
+                    end else begin
+                        uop.exception = 1'b1;
+                        uop.exc_cause = 5'd2;
+                    end
+                end else if ((funct3 == 3'b010) && (rd == 5'd0) &&
+                             ((inst[31:20] == 12'h000) || (inst[31:20] == 12'h001) || (inst[31:20] == 12'h002))) begin
+                    // S4-M3 Zicbom (Guard C): cbo.inval (000), cbo.clean (001), cbo.flush (002)
+                    logic cbo_allowed;
+                    if (inst[31:20] == 12'h000) begin
+                        cbo_allowed = (priv_mode == 2'b11) ||
+                                      ((priv_mode == 2'b01) && (menvcfg_cbie != 2'b00)) ||
+                                      ((priv_mode == 2'b00) && (menvcfg_cbie != 2'b00) && (senvcfg_cbie != 2'b00));
+                    end else begin
+                        cbo_allowed = (priv_mode == 2'b11) ||
+                                      ((priv_mode == 2'b01) && menvcfg_cbcfe) ||
+                                      ((priv_mode == 2'b00) && menvcfg_cbcfe && senvcfg_cbcfe);
+                    end
+                    if (cbo_allowed) begin
+                        uop.uop_class = UOP_STORE;
+                        uop.sub_op    = (inst[31:20] == 12'h000) ? MEM_CBO_INVAL :
+                                        (inst[31:20] == 12'h001) ? MEM_CBO_CLEAN : MEM_CBO_FLUSH;
                         uop.rs1       = rs1;
                         uop.rs2       = 5'd0;
                         uop.use_imm   = 1'b1;
@@ -1003,8 +1089,8 @@ module fursoy_s1_decode
                             uop.sub_op    = SYS_WFI;
                             uop.rd        = 5'd0;
                         end
-                    end else if (funct7 == 7'b0001001) begin
-                        // SFENCE.VMA: requires S-mode or higher
+                    end else if ((funct7 == 7'b0001001 || funct7 == 7'b0001011) && (rd == 5'd0)) begin
+                        // SFENCE.VMA (0001001) and S4-M3 Svinval SINVAL.VMA (0001011): requires S/M, TVM checked in CSR
                         if (priv_mode == 2'b00) begin
                             uop.exception = 1'b1;
                             uop.exc_cause = 5'd2; // Illegal Instruction
@@ -1013,6 +1099,19 @@ module fursoy_s1_decode
                             uop.sub_op    = SYS_SFENCE_VMA;
                             uop.rd        = 5'd0;
                             uop.imm       = {62'd0, (inst[24:20] == 5'd0), (inst[19:15] == 5'd0)};
+                        end
+                    end else if ((inst == 32'h1800_0073) || (inst == 32'h1810_0073)) begin
+                        // S4-M3 Svinval: SFENCE.W.INVAL (0x18000073) and SFENCE.INVAL.IR (0x18100073)
+                        // Illegal in U-mode; legal in S-mode regardless of mstatus.TVM and in M-mode
+                        if (priv_mode == 2'b00) begin
+                            uop.exception = 1'b1;
+                            uop.exc_cause = 5'd2; // Illegal Instruction
+                        end else begin
+                            uop.uop_class = UOP_SYSTEM;
+                            uop.sub_op    = SYS_SFENCE_INVAL;
+                            uop.rd        = 5'd0;
+                            uop.rs1       = 5'd0;
+                            uop.rs2       = 5'd0;
                         end
                     end else begin
                         uop.exception = 1'b1;
@@ -1112,12 +1211,14 @@ module fursoy_s1_decode
     assign uop0_valid_o = in0_valid_i;
     assign uop0_o       = decode_inst(in0_valid_i, in0_entry_i, eff_inst0, rvc0_ill_en,
                                       priv_mode_i, mstatus_fs_i, mstatus_vs_i,
-                                      fcsr_frm_i, mstatus_tw_i, menvcfg_cbze_i, senvcfg_cbze_i, vtype_i);
+                                      fcsr_frm_i, mstatus_tw_i, menvcfg_cbze_i, senvcfg_cbze_i,
+                                      menvcfg_cbcfe_i, menvcfg_cbie_i, senvcfg_cbcfe_i, senvcfg_cbie_i, vtype_i);
 
     assign uop1_valid_o = in1_valid_i;
     assign uop1_o       = decode_inst(in1_valid_i, in1_entry_i, eff_inst1, rvc1_ill_en,
                                       priv_mode_i, mstatus_fs_i, mstatus_vs_i,
-                                      fcsr_frm_i, mstatus_tw_i, menvcfg_cbze_i, senvcfg_cbze_i, vtype_i);
+                                      fcsr_frm_i, mstatus_tw_i, menvcfg_cbze_i, senvcfg_cbze_i,
+                                      menvcfg_cbcfe_i, menvcfg_cbie_i, senvcfg_cbcfe_i, senvcfg_cbie_i, vtype_i);
 
 endmodule
 

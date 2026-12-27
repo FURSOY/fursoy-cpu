@@ -110,6 +110,13 @@ module fursoy_s2_coherence_mgr
     output logic [511:0]           dma_rsp_rdata_o,
     output logic                   dma_rsp_error_o,
 
+    // S4-M3 Zicbom Coherent CBO Maintenance Channel (Clean / Flush / Inval)
+    input  logic [NUM_HARTS-1:0]   cbo_req_valid_i,
+    input  logic [NUM_HARTS-1:0]   cbo_req_flush_i,
+    input  logic [49:0]            cbo_req_addr_i        [NUM_HARTS],
+    output logic [NUM_HARTS-1:0]   cbo_req_ready_o,
+    output logic [NUM_HARTS-1:0]   cbo_rsp_valid_o,
+
     // External DRAM Backing Store Channel
     output logic                   dram_req_valid_o,
     input  logic                   dram_req_ready_i,
@@ -142,12 +149,14 @@ module fursoy_s2_coherence_mgr
     localparam logic [1:0] DIR_M = 2'd3;
 
     typedef enum logic [2:0] {
-        SRC_L1D_RD = 3'd0,
-        SRC_L1D_WR = 3'd1,
-        SRC_L1I_RD = 3'd2,
-        SRC_PTW_RD = 3'd3,
-        SRC_DMA_RD = 3'd4,
-        SRC_DMA_WR = 3'd5
+        SRC_L1D_RD    = 3'd0,
+        SRC_L1D_WR    = 3'd1,
+        SRC_L1I_RD    = 3'd2,
+        SRC_PTW_RD    = 3'd3,
+        SRC_DMA_RD    = 3'd4,
+        SRC_DMA_WR    = 3'd5,
+        SRC_CBO_CLEAN = 3'd6,
+        SRC_CBO_FLUSH = 3'd7
     } req_src_t;
 
     typedef enum logic [2:0] {
@@ -233,6 +242,7 @@ module fursoy_s2_coherence_mgr
     logic                   c2_fast_done_q;
     logic                   c2_fast_grant_rd_q;
     logic                   c2_fast_put_ack_q;
+    logic                   c2_fast_cbo_rsp_q;
     mesi_state_t            c2_fast_grant_state_q;
     logic                   c2_fast_grant_has_data_q;
     logic                   c2_fast_l1i_inval_q;
@@ -480,12 +490,15 @@ module fursoy_s2_coherence_mgr
 
     always_comb begin
         logic [NUM_HARTS-1:0] wr_elig;
+        logic [NUM_HARTS-1:0] cbo_elig;
         logic [NUM_HARTS-1:0] l1d_rd_elig;
         logic [NUM_HARTS-1:0] l1i_rd_elig;
         logic [NUM_HARTS-1:0] ptw_rd_elig;
         logic                 dma_elig;
         logic                 wr_win_valid;
         logic [HART_W-1:0]    wr_win_hart;
+        logic                 cbo_win_valid;
+        logic [HART_W-1:0]    cbo_win_hart;
         logic [3:0]           cls_win_valid;
         logic [HART_W-1:0]    cls_win_hart [4];
         logic                 rd_win_valid;
@@ -503,6 +516,8 @@ module fursoy_s2_coherence_mgr
         c0_grant_wdata = 512'd0;
         wr_win_valid   = 1'b0;
         wr_win_hart    = '0;
+        cbo_win_valid  = 1'b0;
+        cbo_win_hart   = '0;
         cls_win_valid  = 4'b0000;
         for (int c = 0; c < 4; c++)
             cls_win_hart[c] = '0;
@@ -514,6 +529,7 @@ module fursoy_s2_coherence_mgr
 
         for (int h = 0; h < NUM_HARTS; h++) begin
             wr_elig[h]     = l1d_wr_req_valid_i[h] && !addr_has_hazard(l1d_wr_req_addr_i[h]);
+            cbo_elig[h]    = cbo_req_valid_i[h]    && !addr_has_hazard(cbo_req_addr_i[h]);
             l1d_rd_elig[h] = l1d_rd_req_valid_i[h] && !addr_has_hazard(l1d_rd_req_addr_i[h]);
             l1i_rd_elig[h] = l1i_rd_req_valid_i[h] && !addr_has_hazard(l1i_rd_req_addr_i[h]);
             ptw_rd_elig[h] = ptw_rd_req_valid_i[h] && !addr_has_hazard(ptw_rd_req_addr_i[h]);
@@ -527,6 +543,10 @@ module fursoy_s2_coherence_mgr
                 wr_win_hart  = cand_h;
             end
             cand_h = wrap_hart(c0_rd_rr_q, (HART_W+1)'(off));
+            if (!cbo_win_valid && cbo_elig[cand_h]) begin
+                cbo_win_valid = 1'b1;
+                cbo_win_hart  = cand_h;
+            end
             if (!cls_win_valid[0] && l1d_rd_elig[cand_h]) begin
                 cls_win_valid[0] = 1'b1;
                 cls_win_hart[0]  = cand_h;
@@ -556,7 +576,7 @@ module fursoy_s2_coherence_mgr
 
         // Defer C0 admission only while a DIR_MSHR is committing DMSHR_GRANT
         if (!any_dmshr_grant) begin
-            // Strict VC0_WR (PutM) priority over VC0_RD / DMA
+            // Strict VC0_WR (PutM) priority over CBO and VC0_RD / DMA
             if (wr_win_valid) begin
                 c0_grant_valid = 1'b1;
                 c0_grant_src   = SRC_L1D_WR;
@@ -567,6 +587,18 @@ module fursoy_s2_coherence_mgr
                     if (wr_win_hart == HART_W'(h)) begin
                         c0_grant_addr  = l1d_wr_req_addr_i[h];
                         c0_grant_wdata = l1d_wr_req_data_i[h];
+                    end
+                end
+            end else if (c0_rd_mshr_avail && cbo_win_valid) begin
+                // S4-M3 Zicbom: ROB-head maintenance prioritized above normal reads (starvation-free)
+                c0_grant_valid = 1'b1;
+                c0_grant_hart  = cbo_win_hart;
+                c0_grant_tag   = 2'd0;
+                c0_grant_op    = COH_GETS_NC;
+                for (int h = 0; h < NUM_HARTS; h++) begin
+                    if (cbo_win_hart == HART_W'(h)) begin
+                        c0_grant_src  = cbo_req_flush_i[h] ? SRC_CBO_FLUSH : SRC_CBO_CLEAN;
+                        c0_grant_addr = cbo_req_addr_i[h];
                     end
                 end
             end else if (c0_rd_mshr_avail && rd_win_valid) begin
@@ -612,6 +644,7 @@ module fursoy_s2_coherence_mgr
 
         for (int h = 0; h < NUM_HARTS; h++) begin
             l1d_wr_req_ready_o[h] = c0_grant_valid && (c0_grant_src == SRC_L1D_WR) && (c0_grant_hart == HART_W'(h));
+            cbo_req_ready_o[h]    = c0_grant_valid && ((c0_grant_src == SRC_CBO_CLEAN) || (c0_grant_src == SRC_CBO_FLUSH)) && (c0_grant_hart == HART_W'(h));
             l1d_rd_req_ready_o[h] = c0_grant_valid && (c0_grant_src == SRC_L1D_RD) && (c0_grant_hart == HART_W'(h));
             l1i_rd_req_ready_o[h] = c0_grant_valid && (c0_grant_src == SRC_L1I_RD) && (c0_grant_hart == HART_W'(h));
             ptw_rd_req_ready_o[h] = c0_grant_valid && (c0_grant_src == SRC_PTW_RD) && (c0_grant_hart == HART_W'(h));
@@ -626,6 +659,7 @@ module fursoy_s2_coherence_mgr
     logic                   c1_fast_done;
     logic                   c1_fast_grant_rd;
     logic                   c1_fast_put_ack;
+    logic                   c1_fast_cbo_rsp;
     mesi_state_t            c1_fast_grant_state;
     logic                   c1_fast_grant_has_data;
     logic                   c1_fast_l1i_inval;
@@ -649,6 +683,8 @@ module fursoy_s2_coherence_mgr
         logic                 fast_done;
         logic                 fast_grant_rd;
         logic                 fast_put_ack;
+        logic                 fast_cbo_rsp;
+        logic                 fast_cbo_inval;
         mesi_state_t          fast_grant_state;
         logic                 fast_grant_has_data;
         logic                 fast_l1i_inval;
@@ -656,6 +692,7 @@ module fursoy_s2_coherence_mgr
         dir_mshr_state_t      alloc_state;
         coh_req_op_t          eff_op;
         logic                 alloc_grant_has_data;
+        logic                 alloc_vic_active;
         logic [1:0]           alloc_snoop_op;
         logic [NUM_HARTS-1:0] alloc_snoop_mask;
         logic                 upd0_en;
@@ -679,17 +716,21 @@ module fursoy_s2_coherence_mgr
 
     always_comb begin
         logic [NUM_HARTS-1:0] hart_bit;
-        logic                 c1_is_wr, c1_is_dma_wr, c1_is_nc, c1_is_gets, c1_is_getm_upg;
+        logic                 c1_is_wr, c1_is_dma_wr, c1_is_cbo_clean, c1_is_cbo_flush, c1_is_cbo;
+        logic                 c1_is_nc, c1_is_gets, c1_is_getm_upg;
         c1_hit_dec_t [L2_WAYS-1:0] way_dec_masked;
         c1_hit_dec_t               hit_dec;
 
         // Pre-decoded pure-flop C1 controls (ready at t ~ 0.1 ns)
-        hart_bit       = (NUM_HARTS'(1) << c1_hart_q);
-        c1_is_wr       = (c1_src_q == SRC_L1D_WR);
-        c1_is_dma_wr   = (c1_src_q == SRC_DMA_WR);
-        c1_is_nc       = !c1_is_wr && !c1_is_dma_wr && (c1_op_q == COH_GETS_NC);
-        c1_is_gets     = !c1_is_wr && !c1_is_dma_wr && (c1_op_q == COH_GETS);
-        c1_is_getm_upg = !c1_is_wr && !c1_is_dma_wr && !c1_is_nc && !c1_is_gets;
+        hart_bit        = (NUM_HARTS'(1) << c1_hart_q);
+        c1_is_wr        = (c1_src_q == SRC_L1D_WR);
+        c1_is_dma_wr    = (c1_src_q == SRC_DMA_WR);
+        c1_is_cbo_clean = (c1_src_q == SRC_CBO_CLEAN);
+        c1_is_cbo_flush = (c1_src_q == SRC_CBO_FLUSH);
+        c1_is_cbo       = c1_is_cbo_clean || c1_is_cbo_flush;
+        c1_is_nc        = !c1_is_wr && !c1_is_dma_wr && !c1_is_cbo && (c1_op_q == COH_GETS_NC);
+        c1_is_gets      = !c1_is_wr && !c1_is_dma_wr && !c1_is_cbo && (c1_op_q == COH_GETS);
+        c1_is_getm_upg  = !c1_is_wr && !c1_is_dma_wr && !c1_is_cbo && !c1_is_nc && !c1_is_gets;
 
         // Pre-decode C1 hit actions per way IN PARALLEL with L2 41-bit tag compare
         // (u_meta_sram arrives at t=1.000ns, so way_dec finishes ~0.15ns BEFORE l2_lu_hit_oh!)
@@ -704,6 +745,7 @@ module fursoy_s2_coherence_mgr
             logic                 w_dir_i, w_dir_s, w_dir_me;
             logic                 w_need_data, w_wr_hit_upd, w_dma_wr_fast;
             logic                 w_nc_fast, w_gets_fast_e, w_gets_fast_s, w_gets_fast, w_getm_fast;
+            logic                 w_cbo_clean_fast, w_cbo_flush_fast, w_cbo_wb_direct;
             c1_hit_dec_t          wd;
 
             w_dirty   = l2_lu_way_meta[w][8];
@@ -728,51 +770,64 @@ module fursoy_s2_coherence_mgr
             w_gets_fast_s      = c1_is_gets && w_dir_s;
             w_gets_fast        = w_gets_fast_e || w_gets_fast_s;
             w_getm_fast        = c1_is_getm_upg && (w_dir_i || (w_dir_s && w_no_other_sharers) || (w_dir_me && w_owner_eq_c1));
+            w_cbo_clean_fast   = c1_is_cbo_clean && !w_dirty && (w_dir_i || w_dir_s);
+            w_cbo_flush_fast   = c1_is_cbo_flush && !w_dirty && (w_sharers == '0);
+            w_cbo_wb_direct    = (c1_is_cbo_clean && w_dirty && (w_dir_i || w_dir_s)) ||
+                                 (c1_is_cbo_flush && w_dirty && (w_sharers == '0));
 
-            wd.fast_done            = c1_is_wr || w_nc_fast || w_gets_fast || w_getm_fast || w_dma_wr_fast;
+            wd.fast_done            = c1_is_wr || w_nc_fast || w_gets_fast || w_getm_fast || w_dma_wr_fast ||
+                                      w_cbo_clean_fast || w_cbo_flush_fast;
             wd.fast_put_ack         = c1_is_wr;
+            wd.fast_cbo_rsp         = w_cbo_clean_fast || w_cbo_flush_fast;
+            wd.fast_cbo_inval       = w_cbo_flush_fast;
             wd.fast_grant_rd        = w_nc_fast || w_gets_fast || w_getm_fast || w_dma_wr_fast;
             wd.fast_grant_state     = w_getm_fast ? MESI_M : (w_gets_fast_e ? MESI_E : MESI_S);
             wd.fast_grant_has_data  = w_getm_fast ? w_need_data : 1'b1;
-            wd.fast_l1i_inval       = w_wr_hit_upd || w_getm_fast || w_dma_wr_fast;
+            wd.fast_l1i_inval       = w_wr_hit_upd || w_getm_fast || w_dma_wr_fast || w_cbo_flush_fast;
 
             wd.alloc_mshr           = !c1_is_wr && !wd.fast_done;
-            wd.alloc_state          = wd.alloc_mshr ? DMSHR_LINE_SNOOP : DMSHR_IDLE;
+            wd.alloc_state          = wd.alloc_mshr ? (w_cbo_wb_direct ? DMSHR_VIC_WB : DMSHR_LINE_SNOOP) : DMSHR_IDLE;
+            wd.alloc_vic_active     = wd.alloc_mshr && w_cbo_wb_direct;
             wd.eff_op               = c1_is_getm_upg ? (w_need_data ? COH_GETM : COH_UPGRADE) : c1_op_q;
             wd.alloc_grant_has_data = (c1_is_getm_upg && w_dir_s) ? w_need_data : 1'b1;
             // Rule 2: partial DMA write hitting DIR_M/E MUST issue SNOOP_GETM (never SNOOP_INV);
             // SNOOP_INV permitted only for DIR_S or full-line (all-1 wstrb) DMA overwrite.
-            wd.alloc_snoop_op       = wd.alloc_mshr ? (
-                                          c1_is_dma_wr   ? ((w_dir_s || dma_full_line_q) ? SNOOP_INV : SNOOP_GETM) :
-                                          c1_is_getm_upg ? (w_dir_s ? SNOOP_INV : SNOOP_GETM) :
-                                                           SNOOP_GETS
+            // S4-M3 Zicbom: CLEAN uses SNOOP_GETS (downgrade M->S + collect dirty); FLUSH/INVAL uses SNOOP_GETM/INV.
+            wd.alloc_snoop_op       = (wd.alloc_mshr && !w_cbo_wb_direct) ? (
+                                          c1_is_cbo_clean ? SNOOP_GETS :
+                                          c1_is_cbo_flush ? (w_dir_me ? SNOOP_GETM : SNOOP_INV) :
+                                          c1_is_dma_wr    ? ((w_dir_s || dma_full_line_q) ? SNOOP_INV : SNOOP_GETM) :
+                                          c1_is_getm_upg  ? (w_dir_s ? SNOOP_INV : SNOOP_GETM) :
+                                                            SNOOP_GETS
                                       ) : SNOOP_INV;
-            wd.alloc_snoop_mask     = wd.alloc_mshr ? (
-                                          c1_is_dma_wr               ? (w_dir_s ? w_sharers : w_owner_bit) :
+            wd.alloc_snoop_mask     = (wd.alloc_mshr && !w_cbo_wb_direct) ? (
+                                          c1_is_cbo_clean             ? w_owner_bit :
+                                          c1_is_cbo_flush             ? (w_dir_me ? w_owner_bit : w_sharers) :
+                                          c1_is_dma_wr                ? (w_dir_s ? w_sharers : w_owner_bit) :
                                           (c1_is_getm_upg && w_dir_s) ? w_sv_others :
                                                                         w_owner_bit
                                       ) : '0;
 
-            wd.upd0_en        = w_wr_hit_upd || w_nc_fast || w_gets_fast || w_getm_fast || w_dma_wr_fast;
+            wd.upd0_en        = w_wr_hit_upd || w_nc_fast || w_gets_fast || w_getm_fast || w_dma_wr_fast || w_cbo_flush_fast;
             wd.upd0_data_en   = w_wr_hit_upd || w_dma_wr_fast;
-            wd.upd0_dirty     = (w_wr_hit_upd || w_dma_wr_fast) ? 1'b1 : w_dirty;
-            wd.upd0_plru_en   = wd.upd0_en;
+            wd.upd0_dirty     = w_cbo_flush_fast ? 1'b0 : ((w_wr_hit_upd || w_dma_wr_fast) ? 1'b1 : w_dirty);
+            wd.upd0_plru_en   = wd.upd0_en && !w_cbo_flush_fast;
             // Issue #9: Separate PutM (w_wr_hit_upd) from full/partial DMA write (w_dma_wr_fast).
             // DMA write with no sharers stays DIR_I/'0/'0; PutM transitions DIR_M/E -> DIR_E
             // while preserving w_sharers and w_owner so any pending LR/SC reservation or
             // speculative CoRR load on the evicting hart continues receiving invalidating snoops.
-            wd.upd0_dir_state = w_dma_wr_fast                   ? DIR_I :
-                                w_wr_hit_upd                    ? DIR_E :
-                                w_getm_fast                     ? DIR_M :
-                                w_gets_fast_e                   ? DIR_E :
-                                w_gets_fast_s                   ? DIR_S : w_dir;
-            wd.upd0_sharers   = w_dma_wr_fast                   ? '0 :
-                                w_wr_hit_upd                    ? w_sharers :
-                                (w_getm_fast || w_gets_fast_e)  ? hart_bit :
-                                w_gets_fast_s                   ? (w_sharers | hart_bit) : w_sharers;
-            wd.upd0_owner     = w_dma_wr_fast                   ? '0 :
-                                w_wr_hit_upd                    ? w_owner :
-                                (w_getm_fast || w_gets_fast_e)  ? c1_hart_q : w_owner;
+            wd.upd0_dir_state = (w_dma_wr_fast || w_cbo_flush_fast) ? DIR_I :
+                                w_wr_hit_upd                        ? DIR_E :
+                                w_getm_fast                         ? DIR_M :
+                                w_gets_fast_e                       ? DIR_E :
+                                w_gets_fast_s                       ? DIR_S : w_dir;
+            wd.upd0_sharers   = (w_dma_wr_fast || w_cbo_flush_fast) ? '0 :
+                                w_wr_hit_upd                        ? w_sharers :
+                                (w_getm_fast || w_gets_fast_e)      ? hart_bit :
+                                w_gets_fast_s                       ? (w_sharers | hart_bit) : w_sharers;
+            wd.upd0_owner     = (w_dma_wr_fast || w_cbo_flush_fast) ? '0 :
+                                w_wr_hit_upd                        ? w_owner :
+                                (w_getm_fast || w_gets_fast_e)      ? c1_hart_q : w_owner;
 
             way_dec_masked[w] = l2_lu_hit_oh[w] ? wd : '0;
         end
@@ -782,6 +837,7 @@ module fursoy_s2_coherence_mgr
         c1_fast_done            = 1'b0;
         c1_fast_grant_rd        = 1'b0;
         c1_fast_put_ack         = 1'b0;
+        c1_fast_cbo_rsp         = 1'b0;
         c1_fast_grant_state     = MESI_S;
         c1_fast_grant_has_data  = 1'b1;
         c1_fast_l1i_inval       = 1'b0;
@@ -818,6 +874,7 @@ module fursoy_s2_coherence_mgr
                 c1_fast_done            = hit_dec.fast_done;
                 c1_fast_grant_rd        = hit_dec.fast_grant_rd;
                 c1_fast_put_ack         = hit_dec.fast_put_ack;
+                c1_fast_cbo_rsp         = hit_dec.fast_cbo_rsp;
                 c1_fast_grant_state     = hit_dec.fast_grant_state;
                 c1_fast_grant_has_data  = hit_dec.fast_grant_has_data;
                 c1_fast_l1i_inval       = hit_dec.fast_l1i_inval;
@@ -825,17 +882,22 @@ module fursoy_s2_coherence_mgr
                 c1_alloc_state          = hit_dec.alloc_state;
                 c1_eff_op               = hit_dec.eff_op;
                 c1_alloc_grant_has_data = hit_dec.alloc_grant_has_data;
-                c1_alloc_vic_active     = 1'b0;
+                c1_alloc_vic_active     = hit_dec.alloc_vic_active;
                 c1_alloc_snoop_op       = hit_dec.alloc_snoop_op;
                 c1_alloc_snoop_mask     = hit_dec.alloc_snoop_mask;
                 c1_upd0_en              = hit_dec.upd0_en;
-                c1_upd0_valid           = 1'b1;
+                c1_upd0_valid           = !hit_dec.fast_cbo_inval;
                 c1_upd0_data_en         = hit_dec.upd0_data_en;
                 c1_upd0_dirty           = hit_dec.upd0_dirty;
                 c1_upd0_dir_state       = hit_dec.upd0_dir_state;
                 c1_upd0_sharers         = hit_dec.upd0_sharers;
                 c1_upd0_owner           = hit_dec.upd0_owner;
                 c1_upd0_plru_en         = hit_dec.upd0_plru_en;
+            end else if (c1_is_cbo) begin
+                // S4-M3 Zicbom L2 Miss: inclusive L2 guarantees no hart caches the line and DRAM is clean
+                c1_fast_done      = 1'b1;
+                c1_fast_cbo_rsp   = 1'b1;
+                c1_fast_l1i_inval = c1_is_cbo_flush;
             end else begin
                 // L2 Miss: Pin victim way (invalidate in L2 in C2; evict/back-inval if needed)
                 c1_alloc_mshr           = 1'b1;
@@ -917,7 +979,23 @@ module fursoy_s2_coherence_mgr
 
         if (grant_mshr_found) begin
             l2_upd1_en = 1'b1;
-            if (dir_mshr_q[grant_mshr_idx].req_src == SRC_DMA_WR) begin
+            if (dir_mshr_q[grant_mshr_idx].req_src == SRC_CBO_FLUSH) begin
+                // S4-M3 Zicbom FLUSH/INVAL: dirty data already written to DRAM, all L1Ds invalidated -> evict L2
+                l2_upd1_valid     = 1'b0;
+                l2_upd1_dirty     = 1'b0;
+                l2_upd1_dir_state = DIR_I;
+                l2_upd1_sharers   = '0;
+                l2_upd1_owner     = '0;
+                l2_upd1_plru_en   = 1'b0;
+            end else if (dir_mshr_q[grant_mshr_idx].req_src == SRC_CBO_CLEAN) begin
+                // S4-M3 Zicbom CLEAN: dirty data already written to DRAM -> leave L2 clean
+                l2_upd1_valid     = 1'b1;
+                l2_upd1_dirty     = 1'b0;
+                l2_upd1_dir_state = (dir_mshr_q[grant_mshr_idx].cur_sharers != '0) ? DIR_S : DIR_I;
+                l2_upd1_sharers   = dir_mshr_q[grant_mshr_idx].cur_sharers;
+                l2_upd1_owner     = '0;
+                l2_upd1_plru_en   = 1'b0;
+            end else if (dir_mshr_q[grant_mshr_idx].req_src == SRC_DMA_WR) begin
                 // Rules 1 & 2: Merge DMA write bytes into authoritative L2/snooped/DRAM line
                 l2_upd1_data      = merge_dma_line(dir_mshr_q[grant_mshr_idx].line_data, dma_wdata_q, dma_wstrb_q);
                 l2_upd1_dirty     = !dir_mshr_q[grant_mshr_idx].rd_error;
@@ -961,6 +1039,7 @@ module fursoy_s2_coherence_mgr
             l1d_rd_rsp_state_o[h]    = MESI_I;
             l1d_rd_rsp_has_data_o[h] = 1'b0;
             l1d_wr_rsp_valid_o[h]    = 1'b0;
+            cbo_rsp_valid_o[h]       = 1'b0;
 
             l1i_rd_rsp_valid_o[h]    = 1'b0;
             l1i_rd_rsp_tag_o[h]      = 2'd0;
@@ -983,6 +1062,16 @@ module fursoy_s2_coherence_mgr
             for (int h = 0; h < NUM_HARTS; h++) begin
                 if (c2_hart_q == HART_W'(h)) begin
                     l1d_wr_rsp_valid_o[h] = 1'b1;
+                end
+            end
+            if (c2_fast_l1i_inval_q) begin
+                l1i_inval_valid_o = 1'b1;
+                l1i_inval_addr_o  = c2_addr_q;
+            end
+        end else if (c2_valid_q && c2_fast_cbo_rsp_q) begin
+            for (int h = 0; h < NUM_HARTS; h++) begin
+                if (c2_hart_q == HART_W'(h)) begin
+                    cbo_rsp_valid_o[h] = 1'b1;
                 end
             end
             if (c2_fast_l1i_inval_q) begin
@@ -1050,6 +1139,9 @@ module fursoy_s2_coherence_mgr
                             ptw_rd_rsp_data_o[h]  = dir_mshr_q[grant_mshr_idx].line_data;
                             ptw_rd_rsp_error_o[h] = dir_mshr_q[grant_mshr_idx].rd_error;
                         end
+                        SRC_CBO_CLEAN, SRC_CBO_FLUSH: begin
+                            cbo_rsp_valid_o[h] = 1'b1;
+                        end
                         default: ;
                     endcase
                 end
@@ -1067,7 +1159,8 @@ module fursoy_s2_coherence_mgr
                  ((dir_mshr_q[grant_mshr_idx].req_op == COH_GETM) ||
                   (dir_mshr_q[grant_mshr_idx].req_op == COH_UPGRADE))) ||
                 ((dir_mshr_q[grant_mshr_idx].req_src == SRC_DMA_WR) &&
-                 !dir_mshr_q[grant_mshr_idx].rd_error)) begin
+                 !dir_mshr_q[grant_mshr_idx].rd_error) ||
+                (dir_mshr_q[grant_mshr_idx].req_src == SRC_CBO_FLUSH)) begin
                 l1i_inval_valid_o = 1'b1;
                 l1i_inval_addr_o  = dir_mshr_q[grant_mshr_idx].line_addr;
             end
@@ -1178,15 +1271,27 @@ module fursoy_s2_coherence_mgr
                 end else begin
                     // 1. DRAM Writeback Completion
                     if (dram_req_valid_o && dram_req_ready_i && dram_req_write_o && (dram_arb_mshr == MSHR_W'(gm))) begin
-                        dir_mshr_q[gm].state <= dram_wr_rsp_valid_i ? DMSHR_DRAM_RD : DMSHR_VIC_WB_WAIT;
                         if (dram_wr_rsp_valid_i) begin
                             dir_mshr_q[gm].victim_active <= 1'b0;
+                            if ((dir_mshr_q[gm].req_src == SRC_CBO_CLEAN) || (dir_mshr_q[gm].req_src == SRC_CBO_FLUSH)) begin
+                                dir_mshr_q[gm].line_dirty <= 1'b0;
+                                dir_mshr_q[gm].state      <= DMSHR_GRANT;
+                            end else begin
+                                dir_mshr_q[gm].state      <= DMSHR_DRAM_RD;
+                            end
+                        end else begin
+                            dir_mshr_q[gm].state <= DMSHR_VIC_WB_WAIT;
                         end
                     end else if (!(dram_req_valid_o && dram_req_ready_i && dram_req_write_o) &&
                                  dram_wr_busy_q && dram_wr_rsp_valid_i &&
                                  dir_mshr_q[gm].valid && (dir_mshr_q[gm].state == DMSHR_VIC_WB_WAIT)) begin
-                        dir_mshr_q[gm].state         <= DMSHR_DRAM_RD;
                         dir_mshr_q[gm].victim_active <= 1'b0;
+                        if ((dir_mshr_q[gm].req_src == SRC_CBO_CLEAN) || (dir_mshr_q[gm].req_src == SRC_CBO_FLUSH)) begin
+                            dir_mshr_q[gm].line_dirty <= 1'b0;
+                            dir_mshr_q[gm].state      <= DMSHR_GRANT;
+                        end else begin
+                            dir_mshr_q[gm].state      <= DMSHR_DRAM_RD;
+                        end
                     end
 
                     // 2. DRAM Read Request & Response
@@ -1244,7 +1349,17 @@ module fursoy_s2_coherence_mgr
                                 dir_mshr_q[gm].victim_active <= 1'b0;
                             end
                         end else if ((dir_mshr_q[gm].state == DMSHR_LINE_SNOOP) && (dir_mshr_q[gm].snoop_wait_mask == '0)) begin
-                            dir_mshr_q[gm].state <= DMSHR_GRANT;
+                            if (((dir_mshr_q[gm].req_src == SRC_CBO_CLEAN) || (dir_mshr_q[gm].req_src == SRC_CBO_FLUSH)) &&
+                                dir_mshr_q[gm].line_dirty) begin
+                                // S4-M3 Zicbom: Write back dirty line to backing DRAM before GRANT
+                                dir_mshr_q[gm].victim_active <= 1'b1;
+                                dir_mshr_q[gm].victim_dirty  <= 1'b1;
+                                dir_mshr_q[gm].victim_addr   <= dir_mshr_q[gm].line_addr;
+                                dir_mshr_q[gm].victim_data   <= dir_mshr_q[gm].line_data;
+                                dir_mshr_q[gm].state         <= DMSHR_VIC_WB;
+                            end else begin
+                                dir_mshr_q[gm].state <= DMSHR_GRANT;
+                            end
                         end
                     end
 
@@ -1274,9 +1389,9 @@ module fursoy_s2_coherence_mgr
                         dir_mshr_q[gm].cur_sharers     <= c2_l2_hit_q ? c2_hit_sharers_q   : '0;
                         dir_mshr_q[gm].cur_owner       <= c2_l2_hit_q ? c2_hit_owner_q     : '0;
                         dir_mshr_q[gm].victim_active   <= c2_vic_active_q;
-                        dir_mshr_q[gm].victim_dirty    <= c2_vic_dirty_q;
-                        dir_mshr_q[gm].victim_addr     <= c2_vic_addr_q;
-                        dir_mshr_q[gm].victim_data     <= c2_vic_data_q;
+                        dir_mshr_q[gm].victim_dirty    <= (c2_l2_hit_q && c2_vic_active_q) ? 1'b1          : c2_vic_dirty_q;
+                        dir_mshr_q[gm].victim_addr     <= (c2_l2_hit_q && c2_vic_active_q) ? c2_addr_q     : c2_vic_addr_q;
+                        dir_mshr_q[gm].victim_data     <= (c2_l2_hit_q && c2_vic_active_q) ? c2_hit_data_q : c2_vic_data_q;
                         dir_mshr_q[gm].snoop_op        <= c2_snoop_op_q;
                         dir_mshr_q[gm].snoop_to_send   <= c2_snoop_mask_q;
                         dir_mshr_q[gm].snoop_wait_mask <= c2_snoop_mask_q;
@@ -1342,6 +1457,7 @@ module fursoy_s2_coherence_mgr
             c2_fast_done_q            <= 1'b0;
             c2_fast_grant_rd_q        <= 1'b0;
             c2_fast_put_ack_q         <= 1'b0;
+            c2_fast_cbo_rsp_q         <= 1'b0;
             c2_fast_grant_state_q     <= MESI_S;
             c2_fast_grant_has_data_q  <= 1'b0;
             c2_fast_l1i_inval_q       <= 1'b0;
@@ -1408,6 +1524,7 @@ module fursoy_s2_coherence_mgr
                 c2_fast_done_q            <= c1_fast_done;
                 c2_fast_grant_rd_q        <= c1_fast_grant_rd;
                 c2_fast_put_ack_q         <= c1_fast_put_ack;
+                c2_fast_cbo_rsp_q         <= c1_fast_cbo_rsp;
                 c2_fast_grant_state_q     <= c1_fast_grant_state;
                 c2_fast_grant_has_data_q  <= c1_fast_grant_has_data;
                 c2_fast_l1i_inval_q       <= c1_fast_l1i_inval;
@@ -1426,11 +1543,12 @@ module fursoy_s2_coherence_mgr
                 c2_upd0_owner_q           <= c1_upd0_owner;
                 c2_upd0_plru_en_q         <= c1_upd0_plru_en;
             end else begin
-                c2_valid_q      <= 1'b0;
-                c2_fast_done_q  <= 1'b0;
-                c2_alloc_mshr_q <= 1'b0;
-                c2_vic_active_q <= 1'b0;
-                c2_upd0_en_q    <= 1'b0;
+                c2_valid_q        <= 1'b0;
+                c2_fast_done_q    <= 1'b0;
+                c2_fast_cbo_rsp_q <= 1'b0;
+                c2_alloc_mshr_q   <= 1'b0;
+                c2_vic_active_q   <= 1'b0;
+                c2_upd0_en_q      <= 1'b0;
             end
 
             if (c0_grant_valid) begin

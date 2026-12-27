@@ -36,6 +36,7 @@ module fursoy_s1_dtlb
     input  logic [1:0]        priv_mode_i,       // 00=U, 01=S, 11=M
     input  logic [63:0]       satp_i,
     input  logic [63:0]       mstatus_i,
+    input  logic              menvcfg_pbmte_i,
 
     // Port 0 Translation Request & Response (Port 2 AGU: Loads, Stores, AMOs)
     input  logic              p0_req_valid_i,
@@ -46,6 +47,7 @@ module fursoy_s1_dtlb
     output logic [55:0]       p0_rsp_pa_o,
     output logic              p0_rsp_page_fault_o,
     output logic              p0_rsp_access_fault_o,
+    output logic [1:0]        p0_rsp_pbmt_o,
 
     // Port 1 Translation Request & Response (Port 3 AGU: Loads strictly)
     input  logic              p1_req_valid_i,
@@ -54,6 +56,7 @@ module fursoy_s1_dtlb
     output logic [55:0]       p1_rsp_pa_o,
     output logic              p1_rsp_page_fault_o,
     output logic              p1_rsp_access_fault_o,
+    output logic [1:0]        p1_rsp_pbmt_o,
 
     // SFENCE.VMA Invalidation Interface
     input  logic              sfence_vma_valid_i,
@@ -142,6 +145,7 @@ module fursoy_s1_dtlb
         logic        perm_u;      // PTE.U
         logic        flag_a;      // PTE.A
         logic        flag_d;      // PTE.D
+        logic [1:0]  pbmt;        // S4-M3 Svpbmt PTE[62:61]
     } base_tlb_entry_t;
 
     base_tlb_entry_t base_tlb [BASE_SETS][BASE_WAYS];
@@ -186,6 +190,7 @@ module fursoy_s1_dtlb
         logic        perm_u;
         logic        flag_a;
         logic        flag_d;
+        logic [1:0]  pbmt;
     } super_tlb_entry_t;
 
     super_tlb_entry_t super_tlb [SUPER_ENTRIES];
@@ -249,10 +254,12 @@ module fursoy_s1_dtlb
 
     logic [55:0] p0_trans_pa;
     logic        p0_perm_ok;
+    logic [1:0]  p0_trans_pbmt;
 
     always_comb begin
-        p0_trans_pa = '0;
-        p0_perm_ok  = 1'b1;
+        p0_trans_pa   = '0;
+        p0_perm_ok    = 1'b1;
+        p0_trans_pbmt = 2'b00;
 
         if (p0_super_hit) begin
             if (p0_super_hit_entry.is_1g) begin
@@ -260,6 +267,7 @@ module fursoy_s1_dtlb
             end else begin
                 p0_trans_pa = {p0_super_hit_entry.ppn[43:9], p0_vpn[8:0], p0_req_va_i[11:0]};
             end
+            p0_trans_pbmt = p0_super_hit_entry.pbmt;
             p0_perm_ok = check_data_perm(
                 eff_priv, sstatus_sum, sstatus_mxr,
                 p0_req_is_store_i || p0_req_is_amo_i,
@@ -269,9 +277,10 @@ module fursoy_s1_dtlb
                 p0_super_hit_entry.perm_u,
                 p0_super_hit_entry.flag_a,
                 p0_super_hit_entry.flag_d
-            );
+            ) && (menvcfg_pbmte_i || (p0_super_hit_entry.pbmt == 2'b00));
         end else if (p0_base_hit) begin
-            p0_trans_pa = {p0_base_hit_entry.ppn, p0_req_va_i[11:0]};
+            p0_trans_pa   = {p0_base_hit_entry.ppn, p0_req_va_i[11:0]};
+            p0_trans_pbmt = p0_base_hit_entry.pbmt;
             p0_perm_ok = check_data_perm(
                 eff_priv, sstatus_sum, sstatus_mxr,
                 p0_req_is_store_i || p0_req_is_amo_i,
@@ -281,7 +290,7 @@ module fursoy_s1_dtlb
                 p0_base_hit_entry.perm_u,
                 p0_base_hit_entry.flag_a,
                 p0_base_hit_entry.flag_d
-            );
+            ) && (menvcfg_pbmte_i || (p0_base_hit_entry.pbmt == 2'b00));
         end
     end
 
@@ -290,6 +299,7 @@ module fursoy_s1_dtlb
         p0_rsp_pa_o           = 56'd0;
         p0_rsp_page_fault_o   = 1'b0;
         p0_rsp_access_fault_o = 1'b0;
+        p0_rsp_pbmt_o         = 2'b00;
 
         if (!satp_mode_sv39) begin
             // Bare Mode: Identity mapping (PA = VA[55:0]); addresses exceeding 56-bit PA fault
@@ -305,6 +315,7 @@ module fursoy_s1_dtlb
             p0_rsp_hit_o        = 1'b1;
             p0_rsp_pa_o         = p0_trans_pa;
             p0_rsp_page_fault_o = !p0_perm_ok;
+            p0_rsp_pbmt_o       = p0_trans_pbmt;
         end else begin
             // TLB Miss: PTW walk required
             p0_rsp_hit_o = 1'b0;
@@ -369,10 +380,12 @@ module fursoy_s1_dtlb
 
     logic [55:0] p1_trans_pa;
     logic        p1_perm_ok;
+    logic [1:0]  p1_trans_pbmt;
 
     always_comb begin
-        p1_trans_pa = '0;
-        p1_perm_ok  = 1'b1;
+        p1_trans_pa   = '0;
+        p1_perm_ok    = 1'b1;
+        p1_trans_pbmt = 2'b00;
 
         if (p1_super_hit) begin
             if (p1_super_hit_entry.is_1g) begin
@@ -380,6 +393,7 @@ module fursoy_s1_dtlb
             end else begin
                 p1_trans_pa = {p1_super_hit_entry.ppn[43:9], p1_vpn[8:0], p1_req_va_i[11:0]};
             end
+            p1_trans_pbmt = p1_super_hit_entry.pbmt;
             p1_perm_ok = check_data_perm(
                 eff_priv, sstatus_sum, sstatus_mxr,
                 1'b0, // Port 3 is loads strictly
@@ -389,9 +403,10 @@ module fursoy_s1_dtlb
                 p1_super_hit_entry.perm_u,
                 p1_super_hit_entry.flag_a,
                 p1_super_hit_entry.flag_d
-            );
+            ) && (menvcfg_pbmte_i || (p1_super_hit_entry.pbmt == 2'b00));
         end else if (p1_base_hit) begin
-            p1_trans_pa = {p1_base_hit_entry.ppn, p1_req_va_i[11:0]};
+            p1_trans_pa   = {p1_base_hit_entry.ppn, p1_req_va_i[11:0]};
+            p1_trans_pbmt = p1_base_hit_entry.pbmt;
             p1_perm_ok = check_data_perm(
                 eff_priv, sstatus_sum, sstatus_mxr,
                 1'b0, // Port 3 is loads strictly
@@ -401,7 +416,7 @@ module fursoy_s1_dtlb
                 p1_base_hit_entry.perm_u,
                 p1_base_hit_entry.flag_a,
                 p1_base_hit_entry.flag_d
-            );
+            ) && (menvcfg_pbmte_i || (p1_base_hit_entry.pbmt == 2'b00));
         end
     end
 
@@ -410,6 +425,7 @@ module fursoy_s1_dtlb
         p1_rsp_pa_o           = 56'd0;
         p1_rsp_page_fault_o   = 1'b0;
         p1_rsp_access_fault_o = 1'b0;
+        p1_rsp_pbmt_o         = 2'b00;
 
         if (!satp_mode_sv39) begin
             // Bare Mode: Identity mapping; addresses exceeding 56-bit PA fault
@@ -425,6 +441,7 @@ module fursoy_s1_dtlb
             p1_rsp_hit_o        = 1'b1;
             p1_rsp_pa_o         = p1_trans_pa;
             p1_rsp_page_fault_o = !p1_perm_ok;
+            p1_rsp_pbmt_o       = p1_trans_pbmt;
         end else begin
             // TLB Miss: PTW walk required
             p1_rsp_hit_o = 1'b0;
@@ -591,6 +608,7 @@ module fursoy_s1_dtlb
                     base_tlb[refill_set][base_victim_way].perm_u     <= refill_pte_i[4];
                     base_tlb[refill_set][base_victim_way].flag_a     <= refill_pte_i[6];
                     base_tlb[refill_set][base_victim_way].flag_d     <= refill_pte_i[7];
+                    base_tlb[refill_set][base_victim_way].pbmt       <= refill_pte_i[62:61];
 
                     base_plru[refill_set] <= plru_update(base_plru[refill_set], base_victim_way);
                 end else begin
@@ -607,6 +625,7 @@ module fursoy_s1_dtlb
                     super_tlb[super_install_idx].perm_u     <= refill_pte_i[4];
                     super_tlb[super_install_idx].flag_a     <= refill_pte_i[6];
                     super_tlb[super_install_idx].flag_d     <= refill_pte_i[7];
+                    super_tlb[super_install_idx].pbmt       <= refill_pte_i[62:61];
 
                     if (!refill_super_dup_hit) begin
                         super_round_robin <= super_round_robin + 1'b1;

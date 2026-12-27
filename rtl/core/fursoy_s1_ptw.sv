@@ -29,6 +29,7 @@ module fursoy_s1_ptw
     input  logic [1:0]        priv_mode_i,       // 00=U, 01=S, 11=M
     input  logic [63:0]       mstatus_i,
     input  logic [63:0]       satp_i,
+    input  logic              menvcfg_pbmte_i,
 
     // Shared Frontend PMP Check Interface (routed to fursoy_s1_l1i.u_pmp_chk, Invariant I5)
     output logic              pmp_req_valid_o,
@@ -192,32 +193,40 @@ module fursoy_s1_ptw
         input logic [1:0]  priv,
         input logic        sum,
         input logic        mxr,
+        input logic        pbmte,
         output logic       is_page_fault
     );
         logic v, r, w, x, u, a, d;
+        logic [1:0] pbmt;
         begin
-            v = pte[0];
-            r = pte[1];
-            w = pte[2];
-            x = pte[3];
-            u = pte[4];
-            a = pte[6];
-            d = pte[7];
+            v    = pte[0];
+            r    = pte[1];
+            w    = pte[2];
+            x    = pte[3];
+            u    = pte[4];
+            a    = pte[6];
+            d    = pte[7];
+            pbmt = pte[62:61];
 
             is_page_fault = 1'b0;
 
-            // V==0, (R==0 and W==1), or reserved Sv39 bits [63:54] != 0 -> Page Fault
-            if (!v || (!r && w) || (pte[63:54] != 10'd0)) begin
+            // V==0, (R==0 and W==1), or reserved Sv39 bits [63], [60:54] != 0 -> Page Fault
+            if (!v || (!r && w) || pte[63] || (pte[60:54] != 7'd0)) begin
                 is_page_fault = 1'b1;
                 return 1'b0;
             end
 
-            // Non-leaf pointer: R==0 && X==0 (and W==0). D/A/U must be 0 per Sv39 §4.4.1
+            // Non-leaf pointer: R==0 && X==0 (and W==0). D/A/U and PBMT[62:61] must be 0 per Sv39/Svpbmt
             if (!r && !x) begin
-                if (u || a || d) begin
+                if (u || a || d || (pbmt != 2'b00)) begin
                     is_page_fault = 1'b1;
                 end
                 return 1'b0; // Pointer (or faulting non-leaf)
+            end
+
+            // S4-M3 Svpbmt leaf check: PBMTE=0 forbids any PBMT!=00; PBMTE=1 forbids reserved PBMT==11
+            if ((!pbmte && (pbmt != 2'b00)) || (pbmt == 2'b11)) begin
+                is_page_fault = 1'b1;
             end
 
             // Superpage alignment check
@@ -414,6 +423,7 @@ module fursoy_s1_ptw
                                 walk_priv,
                                 sstatus_sum,
                                 sstatus_mxr,
+                                menvcfg_pbmte_i,
                                 is_fault
                             );
 

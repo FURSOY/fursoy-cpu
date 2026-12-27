@@ -485,6 +485,13 @@ module fursoy_s1_core
     input  logic                   mmio_rsp_error_i,
     output logic                   mmio_rsp_ready_o,
 
+    // S4-M3 Zicbom Coherent Maintenance Channel (Core -> Coherence Manager)
+    output logic                   coh_cbo_req_valid_o,
+    output logic                   coh_cbo_req_flush_o,
+    output logic [49:0]            coh_cbo_req_addr_o,
+    input  logic                   coh_cbo_req_ready_i,
+    input  logic                   coh_cbo_rsp_valid_i,
+
     // Errata E3: Read-only debug-tap exports (BAR0 0x48/0x4C)
     output logic [31:0]            dbg_core_stat_o,
     output logic [14:0]            dbg_core_mem_stat_o
@@ -627,6 +634,11 @@ module fursoy_s1_core
     logic              csr_pmp_any_sub4k;
     logic              csr_menvcfg_cbze;
     logic              csr_senvcfg_cbze;
+    logic              csr_menvcfg_pbmte;
+    logic              csr_menvcfg_cbcfe;
+    logic [1:0]        csr_menvcfg_cbie;
+    logic              csr_senvcfg_cbcfe;
+    logic [1:0]        csr_senvcfg_cbie;
     logic              csr_redirect_valid;
     logic [63:0]       csr_redirect_target;
     logic              csr_flush_valid;
@@ -1375,6 +1387,7 @@ module fursoy_s1_core
         .priv_mode_i             (eff_priv_mode),
         .satp_i                  (eff_satp),
         .mstatus_i               (eff_mstatus),
+        .menvcfg_pbmte_i         (csr_menvcfg_pbmte),
         .pmp_bus_i               (csr_pmp_bus),
         .pmp_any_sub4k_i         (csr_pmp_any_sub4k),
 
@@ -1469,6 +1482,11 @@ module fursoy_s1_core
 
         .irq_pending_i           (csr_irq_pending_valid),
         .atomic_irq_inhibit_o    (lsu_atomic_irq_inhibit),
+        .coh_cbo_req_valid_o     (coh_cbo_req_valid_o),
+        .coh_cbo_req_flush_o     (coh_cbo_req_flush_o),
+        .coh_cbo_req_addr_o      (coh_cbo_req_addr_o),
+        .coh_cbo_req_ready_i     (coh_cbo_req_ready_i),
+        .coh_cbo_rsp_valid_i     (coh_cbo_rsp_valid_i),
 
         .event_mem_dual_issue_o  (be_event_mem_dual_issue),
         .event_bank_access_count_o(be_event_bank_access_count),
@@ -1662,6 +1680,11 @@ module fursoy_s1_core
         .pmp_any_sub4k_o         (csr_pmp_any_sub4k),
         .menvcfg_cbze_o          (csr_menvcfg_cbze),
         .senvcfg_cbze_o          (csr_senvcfg_cbze),
+        .menvcfg_pbmte_o         (csr_menvcfg_pbmte),
+        .menvcfg_cbcfe_o         (csr_menvcfg_cbcfe),
+        .menvcfg_cbie_o          (csr_menvcfg_cbie),
+        .senvcfg_cbcfe_o         (csr_senvcfg_cbcfe),
+        .senvcfg_cbie_o          (csr_senvcfg_cbie),
 
         // Milestone 8 Floating-Point Context Outputs
         .mstatus_fs_o            (mstatus_fs_o),
@@ -3327,6 +3350,11 @@ module fursoy_s1_core
         .fcsr_frm_i              (fcsr_frm_o),
         .menvcfg_cbze_i          (csr_menvcfg_cbze),
         .senvcfg_cbze_i          (csr_senvcfg_cbze),
+        .menvcfg_pbmte_i         (csr_menvcfg_pbmte),
+        .menvcfg_cbcfe_i         (csr_menvcfg_cbcfe),
+        .menvcfg_cbie_i          (csr_menvcfg_cbie),
+        .senvcfg_cbcfe_i         (csr_senvcfg_cbcfe),
+        .senvcfg_cbie_i          (csr_senvcfg_cbie),
         .vtype_i                 (vtype_o),
         .pmp_allow_i             (pmp_allow_i),
         .pmp_bus_i               (csr_pmp_bus),

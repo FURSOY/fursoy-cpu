@@ -1,0 +1,732 @@
+{
+  "schema_version": "s4-m3-closeout-v1",
+  "milestone": "S4-M3",
+  "title": "Slice-4 M3: 8 Mandatory Scalar RVA22/23 Extensions (Zbs, Zicond, Zcb, Zihintpause, Zicbop, Zicbom [Guard C], Svpbmt, Svinval) Single-SHA Closeout",
+  "status": "COMPLETE_LOCAL_VERIFIED",
+  "generated_utc": "2026-12-27T15:41:27Z",
+  "governing_spec": "docs/architecture/slice4-v1.md (v1.0-FROZEN)",
+  "parent_git_head": "be4fdeb",
+  "single_sha_verified": true,
+  "rtl_sha256": "d58ee33a55b58a7af5936835fac605b38e8fa05201aee064b9e1689c383cdb60",
+  "core_rtl_manifest_sha256": "9d3bf2e272e52b1d4372d942f0265f4b80a4cdf6dfe1c02ac998f0b54cd604bd",
+  "soc_rtl_manifest_sha256": "4d6e091eb07eb2a3f89c08af63c642897ed1805733317e747ab80f2f0c656f4d",
+  "cloud_spend_usd": 0.0,
+  "git_push_or_tag_performed": false,
+  "github_mutations_performed": false,
+  "scope_lock": {
+    "in_scope_extensions": [
+      "Zbs",
+      "Zicond",
+      "Zcb",
+      "Zihintpause",
+      "Zicbop",
+      "Zicbom (Guard C)",
+      "Svpbmt",
+      "Svinval"
+    ],
+    "deferred_per_s4_m0_ruling": [
+      "Zicclsm (0.0000% Linux misaligned trap cycles < 0.2% gate -> Slice-5)",
+      "32 KiB L1I / L1D (0.75% L1I IMSHR cycles << 10% gate -> Slice-5)"
+    ],
+    "out_of_scope_untouched": [
+      "#15-#18 (RVV_EN=1 Slice-5 backlog)",
+      "#19-#23 (fursoy_s0_* legacy archive)",
+      "#25-#26",
+      "README.md",
+      "S4-M4 (FPGA 2 GiB DRAM)"
+    ],
+    "zero_diff_guarded_files": [
+      "rtl/core/fursoy_s1_bpu.sv",
+      "rtl/core/fursoy_s1_int_iq.sv",
+      "rtl/core/fursoy_s0_*",
+      "README.md",
+      ".gitignore"
+    ],
+    "rtl_files_modified": [
+      "rtl/core/fursoy_s1_alu.sv",
+      "rtl/core/fursoy_s1_backend.sv",
+      "rtl/core/fursoy_s1_core.sv",
+      "rtl/core/fursoy_s1_csr.sv",
+      "rtl/core/fursoy_s1_decode.sv",
+      "rtl/core/fursoy_s1_dtlb.sv",
+      "rtl/core/fursoy_s1_frontend.sv",
+      "rtl/core/fursoy_s1_itlb.sv",
+      "rtl/core/fursoy_s1_l1d.sv",
+      "rtl/core/fursoy_s1_lsu.sv",
+      "rtl/core/fursoy_s1_lsu_queues.sv",
+      "rtl/core/fursoy_s1_pkg.sv",
+      "rtl/core/fursoy_s1_ptw.sv",
+      "rtl/core/fursoy_s1_rvc_expand.sv",
+      "rtl/core/fursoy_s1_sq_ctrl.sv",
+      "rtl/core/fursoy_s1_trt.sv",
+      "rtl/platform/fursoy_s1_soc.sv",
+      "rtl/platform/fursoy_s2_coherence_mgr.sv",
+      "rtl/platform/fursoy_s2_soc.sv"
+    ],
+    "sail_config_modified": [
+      "tools/sail/fursoy_s4_sail_config.json"
+    ],
+    "verification_files_added": [
+      "tools/run_s4_m3_isa_cosim.py",
+      "tools/run_s4_m3_riscof.py",
+      "tools/run_s4_m3_sta.py",
+      "tools/run_s4_m3_zicbom_smp.py",
+      "verification/s4_m3_zicbom_smp_tb.cpp"
+    ]
+  },
+  "extension_verification_matrix": {
+    "Zbs": {
+      "instructions": "bset, bclr, binv, bext, bseti, bclri, binvi, bexti",
+      "implementation": "fursoy_s1_decode.sv + fursoy_s1_alu.sv (symmetric on Port-0 and Port-1, rs2[5:0]/shamt[5:0])",
+      "sail_cosim": "m3_01_zbs_zicond_hint (142 insts, 0 mismatches)",
+      "riscof_coverage": "B suite 40/40 PASS (8 Zbs tests added over 32 Zba/Zbb)",
+      "status": "PASS"
+    },
+    "Zicond": {
+      "instructions": "czero.eqz, czero.nez",
+      "implementation": "fursoy_s1_decode.sv + fursoy_s1_alu.sv (symmetric on Port-0 and Port-1)",
+      "sail_cosim": "m3_01_zbs_zicond_hint (142 insts, 0 mismatches)",
+      "riscof_coverage": "Zicond suite 2/2 PASS",
+      "status": "PASS"
+    },
+    "Zcb": {
+      "instructions": "c.lbu, c.lhu, c.lh, c.sb, c.sh, c.zext.b, c.sext.b, c.zext.h, c.sext.h, c.zext.w, c.not, c.mul",
+      "implementation": "fursoy_s1_rvc_expand.sv (expands cleanly into RV64I/M/Zbb; c.mul routes to P1 multiplier; reserved encodings trap mcause=2 with 16-bit mtval)",
+      "sail_cosim": "m3_02_zcb (214 insts, 5 reserved illegal-instruction traps, 0 mismatches)",
+      "riscof_coverage": "C suite 45/45 PASS (+12 Zcb tests) + pmp/pmpzcb_legal_lwxr.S PASS",
+      "status": "PASS"
+    },
+    "Zihintpause": {
+      "instructions": "pause (0x0100000F)",
+      "implementation": "fursoy_s1_decode.sv (non-faulting architectural hint; zero VA-0 DTLB walks; never blocks interrupts/forward progress)",
+      "sail_cosim": "m3_01_zbs_zicond_hint (0 mismatches)",
+      "riscof_coverage": "hints suite 31/31 PASS",
+      "status": "PASS"
+    },
+    "Zicbop": {
+      "instructions": "prefetch.i, prefetch.r, prefetch.w",
+      "implementation": "fursoy_s1_decode.sv (exact ORI rd==0/rs2 hint encodings; non-faulting architectural NOP on all unmapped/PMP-denied/misaligned addresses)",
+      "sail_cosim": "m3_01_zbs_zicond_hint (0 mismatches)",
+      "riscof_coverage": "pmp/pmpzicbo_prefetch.S PASS (pmp 65/65)",
+      "status": "PASS"
+    },
+    "Svinval": {
+      "instructions": "sinval.vma, sfence.w.inval, sfence.inval.ir",
+      "implementation": "fursoy_s1_decode.sv + fursoy_s1_csr.sv (U-mode traps mcause=2 for all 3; S-mode TVM=1 traps sinval.vma only, sfence.w.inval/sfence.inval.ir succeed per Sail 0.16; restarts in-flight PTW walks)",
+      "sail_cosim": "m3_03_svinval (186 insts, 7 traps covering U-mode, S-mode TVM=1, VA/ASID selective invalidation, 0 mismatches)",
+      "riscof_coverage": "Custom Sail 0.16 lockstep (not in local RISCOF suite)",
+      "status": "PASS"
+    },
+    "Svpbmt": {
+      "instructions": "menvcfg.PBMTE[62] + Sv39 leaf PTE[62:61] (00=PMA, 01=NC, 10=IO, 11=reserved fault)",
+      "implementation": "fursoy_s1_csr.sv (serialized PBMTE WARL 0/1) + fursoy_s1_ptw/itlb/dtlb/trt.sv + fursoy_s1_lsu/lsu_queues/sq_ctrl/l1d.sv (NC/IO non-cacheable coherent drain & ROB-head non-speculative IO)",
+      "sail_cosim": "m3_04_svpbmt (262 insts, 7 page-fault traps covering PBMTE=0, reserved 11, non-leaf PBMT!=0, NC/IO scalar+FP loads/stores/AMOs, 0 mismatches)",
+      "riscof_coverage": "vm_sv39/vm_reserved_svpbmt_S_mode.S PASS (vm_sv39 36/36) + Guard C N=2/N=4 SMP NC/IO torture",
+      "status": "PASS"
+    },
+    "Zicbom_Guard_C": {
+      "instructions": "cbo.clean, cbo.flush, cbo.inval + menvcfg/senvcfg CBCFE[6]/CBIE[5:4]",
+      "implementation": "fursoy_s1_csr.sv (WARL CBIE 2'b10->2'b00) + fursoy_s1_decode.sv (M/S/U CBCFE/CBIE trap matrix) + fursoy_s1_lsu_queues.sv (ROB-head SQ+WBB drain, 64B PMP_OP_LOAD, Read-perm Sv39 check, mcause=7/15 with unaligned VA mtval) + fursoy_s1_l1d.sv (3-bit cbo_state_q) + fursoy_s2_coherence_mgr.sv (SRC_CBO_CLEAN/FLUSH inside existing 3-bit req_src_t, cross-hart snoop + DMSHR_VIC_WB backing-DRAM writeback; cbo.inval cleans+invalidates dirty lines per Guard C)",
+      "sail_cosim": "m3_05_zicbom (565 insts, 21 traps covering M/S/U CBCFE/CBIE=00/01/11, WARL 10, RO-page inval vs flush, unmapped/PMP fault mtval, MMIO no-op, 0 mismatches)",
+      "riscof_coverage": "CMO 1/1 PASS + Guard C N=2 & N=4 SMP + VirtIO-blk DMA + backing-DRAM ram[] oracle PASS",
+      "status": "PASS"
+    }
+  },
+  "sail_016_s4_m3_isa_cosim": {
+    "schema_version": "fursoy.s4_m3.isa_cosim.v1",
+    "status": "pass",
+    "timestamp_utc": "2026-12-26T18:29:35Z",
+    "rtl_sha256": "d58ee33a55b58a7af5936835fac605b38e8fa05201aee064b9e1689c383cdb60",
+    "sail_config": "tools/sail/fursoy_s4_sail_config.json",
+    "sail_version": "0.16",
+    "elapsed_seconds": 161.89,
+    "workloads": [
+      {
+        "name": "m3_01_zbs_zicond_hint",
+        "matched": true,
+        "sail_steps": 142,
+        "fursoy_events": 143,
+        "gprs_checked": 111,
+        "fprs_checked": 0,
+        "vrfs_checked": 0,
+        "traps_checked": 1,
+        "mismatches": []
+      },
+      {
+        "name": "m3_02_zcb",
+        "matched": true,
+        "sail_steps": 214,
+        "fursoy_events": 215,
+        "gprs_checked": 181,
+        "fprs_checked": 0,
+        "vrfs_checked": 0,
+        "traps_checked": 5,
+        "mismatches": []
+      },
+      {
+        "name": "m3_03_svinval",
+        "matched": true,
+        "sail_steps": 186,
+        "fursoy_events": 187,
+        "gprs_checked": 124,
+        "fprs_checked": 0,
+        "vrfs_checked": 0,
+        "traps_checked": 7,
+        "mismatches": []
+      },
+      {
+        "name": "m3_04_svpbmt",
+        "matched": true,
+        "sail_steps": 262,
+        "fursoy_events": 263,
+        "gprs_checked": 189,
+        "fprs_checked": 4,
+        "vrfs_checked": 0,
+        "traps_checked": 7,
+        "mismatches": []
+      },
+      {
+        "name": "m3_05_zicbom",
+        "matched": true,
+        "sail_steps": 565,
+        "fursoy_events": 566,
+        "gprs_checked": 348,
+        "fprs_checked": 0,
+        "vrfs_checked": 0,
+        "traps_checked": 21,
+        "mismatches": []
+      }
+    ]
+  },
+  "riscof_s4_m3_376": {
+    "status": "pass",
+    "total": 376,
+    "passed": 376,
+    "failed": 0,
+    "elapsed_seconds": 139.73,
+    "per_suite": {
+      "A": {
+        "passed": 18,
+        "failed": 0,
+        "total": 18
+      },
+      "B": {
+        "passed": 40,
+        "failed": 0,
+        "total": 40
+      },
+      "C": {
+        "passed": 45,
+        "failed": 0,
+        "total": 45
+      },
+      "CMO": {
+        "passed": 1,
+        "failed": 0,
+        "total": 1
+      },
+      "D": {
+        "passed": 27,
+        "failed": 0,
+        "total": 27
+      },
+      "D_Zcd": {
+        "passed": 4,
+        "failed": 0,
+        "total": 4
+      },
+      "F": {
+        "passed": 18,
+        "failed": 0,
+        "total": 18
+      },
+      "I": {
+        "passed": 50,
+        "failed": 0,
+        "total": 50
+      },
+      "M": {
+        "passed": 13,
+        "failed": 0,
+        "total": 13
+      },
+      "Zicond": {
+        "passed": 2,
+        "failed": 0,
+        "total": 2
+      },
+      "Zifencei": {
+        "passed": 1,
+        "failed": 0,
+        "total": 1
+      },
+      "hints": {
+        "passed": 31,
+        "failed": 0,
+        "total": 31
+      },
+      "pmp": {
+        "passed": 65,
+        "failed": 0,
+        "total": 65
+      },
+      "privilege": {
+        "passed": 21,
+        "failed": 0,
+        "total": 21
+      },
+      "vm_pmp": {
+        "passed": 4,
+        "failed": 0,
+        "total": 4
+      },
+      "vm_sv39": {
+        "passed": 36,
+        "failed": 0,
+        "total": 36
+      }
+    },
+    "enabled_suites_count": 16
+  },
+  "guard_c_zicbom_smp_and_dma": {
+    "schema_version": "fursoy.s4_m3.zicbom_smp.v1",
+    "milestone": "S4-M3",
+    "status": "PASS",
+    "generated_utc": "2026-12-26T18:50:31Z",
+    "rtl_sha256": "d58ee33a55b58a7af5936835fac605b38e8fa05201aee064b9e1689c383cdb60",
+    "runs": {
+      "n2": {
+        "num_harts": 2,
+        "status": "PASS",
+        "cycles": 41875,
+        "runtime_seconds": 32.23,
+        "backing_dram_oracle_ok": true,
+        "blk_rd_beats": 32,
+        "blk_wr_beats": 32,
+        "swmr_violations": 0,
+        "meta_violations": 0,
+        "inclusion_violations": 0,
+        "data_violations": 0
+      },
+      "n4": {
+        "num_harts": 4,
+        "status": "PASS",
+        "cycles": 42867,
+        "runtime_seconds": 104.89,
+        "backing_dram_oracle_ok": true,
+        "blk_rd_beats": 32,
+        "blk_wr_beats": 32,
+        "swmr_violations": 0,
+        "meta_violations": 0,
+        "inclusion_violations": 0,
+        "data_violations": 0
+      }
+    }
+  },
+  "opensta_11_block_and_45_of_45_rollup": {
+    "rtl_sha256": "d58ee33a55b58a7af5936835fac605b38e8fa05201aee064b9e1689c383cdb60",
+    "fresh_blocks_count": 11,
+    "all_11_modified_blocks_met_500mhz": true,
+    "all_45_blocks_met_500mhz": true,
+    "total_warning_1216": 0,
+    "total_warning_441": 0,
+    "unexpected_blackboxes_total": 0,
+    "mapped_netlist_forbidden_arith_cells_total": 0,
+    "pre_map_mul_scanner_note": "fursoy_s1_itlb and fursoy_s1_dtlb pre-map synth logs mention pre-existing base_plru[set*3 +: 3] $mul cells which Yosys share eliminates prior to techmap; direct grep on mapped fursoy_s1_itlb_netlist.v and fursoy_s1_dtlb_netlist.v confirms 0 $mul cells.",
+    "active_rvv0_38_leaf_logic_kge": 2902.12,
+    "frontend_glue_logic_kge": 98.55,
+    "active_rvv0_incl_frontend_glue_logic_kge": 3000.67,
+    "coherence_mgr_inclusive_logic_kge": 770.01,
+    "fresh_11_blocks": {
+      "fursoy_s1_alu": {
+        "wns_ns": 0.31,
+        "est_fmax_mhz": 591.7,
+        "logic_kge": 7.07,
+        "dff_count": 0,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_decode": {
+        "wns_ns": 0.52,
+        "est_fmax_mhz": 675.7,
+        "logic_kge": 4.45,
+        "dff_count": 0,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_ptw": {
+        "wns_ns": 1.014,
+        "est_fmax_mhz": 1014.2,
+        "logic_kge": 3.58,
+        "dff_count": 328,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_itlb": {
+        "wns_ns": 0.558,
+        "est_fmax_mhz": 693.5,
+        "logic_kge": 78.69,
+        "dff_count": 6448,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_dtlb": {
+        "wns_ns": 0.469,
+        "est_fmax_mhz": 653.2,
+        "logic_kge": 101.28,
+        "dff_count": 6659,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_trt": {
+        "wns_ns": 0.519,
+        "est_fmax_mhz": 675.2,
+        "logic_kge": 20.64,
+        "dff_count": 1568,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_csr": {
+        "wns_ns": 0.081,
+        "est_fmax_mhz": 521.1,
+        "logic_kge": 40.68,
+        "dff_count": 2807,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_lsu_queues": {
+        "wns_ns": 0.097,
+        "est_fmax_mhz": 525.5,
+        "logic_kge": 232.0,
+        "dff_count": 10351,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_l1d": {
+        "wns_ns": 0.037,
+        "est_fmax_mhz": 509.4,
+        "logic_kge": 235.1,
+        "dff_count": 11467,
+        "sram_macros": 10,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_frontend": {
+        "wns_ns": 0.305,
+        "est_fmax_mhz": 590.0,
+        "logic_kge": 98.55,
+        "dff_count": 7560,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s2_coherence_mgr": {
+        "wns_ns": 0.06,
+        "est_fmax_mhz": 515.5,
+        "logic_kge": 770.01,
+        "dff_count": 20117,
+        "sram_macros": 19,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "mapped_netlist_mul_cells": 0,
+        "timing_met_500mhz": true
+      }
+    }
+  },
+  "lut_proxy_projection": {
+    "rtl_sha256": "d58ee33a55b58a7af5936835fac605b38e8fa05201aee064b9e1689c383cdb60",
+    "live_core_modules_in_rvv_en0_yosys_ls": 54,
+    "rvv_modules_in_rvv_en0_core_hierarchy": 0,
+    "vmem_state_q_wires_in_rvv_en0_core": 0,
+    "prev_be4fdeb_projected_u_core_post_synth": 287032,
+    "prev_be4fdeb_projected_u_core_post_route": 283174,
+    "post_route_scale": 0.98656,
+    "modified_tracked_deltas": {
+      "fursoy_s1_frontend": {
+        "prev_be4fdeb_yosys_lut6": 35623,
+        "new_s4_m3_yosys_lut6": 35623,
+        "delta_yosys_lut6": 0,
+        "instances": 1,
+        "calibration_ratio": 0.7604,
+        "ratio_source": "s4_m2_agg_direct_cal_ratio",
+        "cal_post_synth_delta": 0.0
+      },
+      "fursoy_s1_csr": {
+        "prev_be4fdeb_yosys_lut6": 11355,
+        "new_s4_m3_yosys_lut6": 11421,
+        "delta_yosys_lut6": 66,
+        "instances": 1,
+        "calibration_ratio": 0.347,
+        "ratio_source": "s4_m0_direct_vu47p_ratio",
+        "cal_post_synth_delta": 22.9
+      },
+      "fursoy_s1_decode": {
+        "prev_be4fdeb_yosys_lut6": 7395,
+        "new_s4_m3_yosys_lut6": 9297,
+        "delta_yosys_lut6": 1902,
+        "instances": 1,
+        "calibration_ratio": 0.5362,
+        "ratio_source": "s4_m0_agg_direct_cal_ratio",
+        "cal_post_synth_delta": 1019.9
+      },
+      "fursoy_s1_alu": {
+        "prev_be4fdeb_yosys_lut6": 2259,
+        "new_s4_m3_yosys_lut6": 2459,
+        "delta_yosys_lut6": 200,
+        "instances": 2,
+        "calibration_ratio": 0.5362,
+        "ratio_source": "s4_m0_agg_direct_cal_ratio_x2_p0_p1",
+        "cal_post_synth_delta": 214.5
+      },
+      "fursoy_s1_dtlb": {
+        "prev_be4fdeb_yosys_lut6": 24694,
+        "new_s4_m3_yosys_lut6": 25167,
+        "delta_yosys_lut6": 473,
+        "instances": 1,
+        "calibration_ratio": 0.9082,
+        "ratio_source": "s4_m0_lsu_agg_ratio",
+        "cal_post_synth_delta": 429.6
+      },
+      "fursoy_s1_l1d": {
+        "prev_be4fdeb_yosys_lut6": 44737,
+        "new_s4_m3_yosys_lut6": 45136,
+        "delta_yosys_lut6": 399,
+        "instances": 1,
+        "calibration_ratio": 0.9082,
+        "ratio_source": "s4_m0_lsu_agg_ratio",
+        "cal_post_synth_delta": 362.4
+      },
+      "fursoy_s1_lsu_queues": {
+        "prev_be4fdeb_yosys_lut6": 54867,
+        "new_s4_m3_yosys_lut6": 56147,
+        "delta_yosys_lut6": 1280,
+        "instances": 1,
+        "calibration_ratio": 0.9082,
+        "ratio_source": "s4_m0_lsu_agg_ratio",
+        "cal_post_synth_delta": 1162.5
+      }
+    },
+    "total_tracked_cal_post_synth_delta": 3211.8,
+    "projected_u_core_post_synth": 290244,
+    "projected_u_core_post_route": 286343,
+    "untracked_itlb_ptw_trt_note": "fursoy_s1_itlb (+1.58 kGE), fursoy_s1_ptw (-0.07 kGE), and fursoy_s1_trt (+0.48 kGE) net +1.99 kGE in 45nm OpenSTA (~+350 post-synth / +345 post-route VU47P LUTs), giving ~286,688 post-route LUTs inclusive of untracked blocks.",
+    "projected_u_core_post_route_incl_untracked_est": 286688,
+    "target_post_route": 290000,
+    "hard_cap_post_route": 295000,
+    "headroom_below_target": 3657,
+    "headroom_below_hard_cap": 8657,
+    "bias_adjusted_vu47p_range": [
+      273543,
+      280043
+    ]
+  },
+  "coremark_s1_ab_uncontended": {
+    "rtl_sha256": "d58ee33a55b58a7af5936835fac605b38e8fa05201aee064b9e1689c383cdb60",
+    "non_rvc_o3": {
+      "cm_mhz": 5.0644,
+      "cycles": 1974562,
+      "ipc": 1.5306,
+      "wall_seconds": 407.695,
+      "cpi_conservation_errors": 0,
+      "wall_ratio_vs_s4_m0_678s": 0.6013,
+      "pass": true
+    },
+    "rvc_o3": {
+      "cm_mhz": 5.1149,
+      "cycles": 1955079,
+      "ipc": 1.5459,
+      "wall_seconds": 405.472,
+      "cpi_conservation_errors": 0,
+      "rvc_vs_non_rvc_pct": 101.0,
+      "pass": true
+    },
+    "rvc_o2": {
+      "cm_mhz": 5.0932,
+      "cycles": 1963392,
+      "ipc": 1.6227,
+      "wall_seconds": 408.581,
+      "cpi_conservation_errors": 0
+    }
+  },
+  "single_sha_verification_matrix": {
+    "rtl_sha256": "d58ee33a55b58a7af5936835fac605b38e8fa05201aee064b9e1689c383cdb60",
+    "run_s1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "cl_fursoy_n1_n2_fpga_synth_lint": {
+      "status": "PASS",
+      "configs": [
+        "N=1 -DSYNTHESIS -DFURSOY_S3_SRAM_MACROS_SV",
+        "N=2 -DSYNTHESIS -DFURSOY_S3_SRAM_MACROS_SV"
+      ],
+      "warnings": 0,
+      "errors": 0
+    },
+    "fursoy_s1_soc_rvv_en1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "run_s1_sail_cosim": {
+      "status": "PASS",
+      "suites_passed": 9,
+      "suites_total": 9,
+      "includes_guard_b_and_rvv1": true,
+      "mismatches": 0
+    },
+    "s4_m3_isa_cosim_5suites": {
+      "status": "PASS",
+      "suites_passed": 5,
+      "suites_total": 5,
+      "total_sail_steps": 1369,
+      "total_traps_checked": 41,
+      "mismatches": 0
+    },
+    "riscof_official_376": {
+      "status": "PASS",
+      "passed": 376,
+      "total": 376,
+      "failed": 0,
+      "elapsed_s": 139.73
+    },
+    "guard_c_zicbom_smp_n2_n4": {
+      "status": "PASS",
+      "n2_cycles": 41875,
+      "n4_cycles": 42867,
+      "backing_dram_oracle_ok": true,
+      "virtio_blk_dma_beats": {
+        "rd": 32,
+        "wr": 32
+      },
+      "swmr_violations": 0
+    },
+    "s4_rob_golden_55k": {
+      "status": "PASS",
+      "cycles": 55015,
+      "mismatches": 0
+    },
+    "s4_prf_tb_55k_x2": {
+      "status": "PASS",
+      "cycles_per_cfg": 55000,
+      "checks": 551070,
+      "mismatches": 0
+    },
+    "s4_fma_diff_1_05m": {
+      "status": "PASS",
+      "vectors_checked": 1050000,
+      "mismatches": 0,
+      "sim_seconds": 14.827
+    },
+    "s4_issues_directed_4suites": {
+      "issue12_mmio_fp": {
+        "status": "PASS",
+        "cycles": 2576,
+        "sb_ok": true,
+        "swmr_violations": 0
+      },
+      "issue10_hpm_ser": {
+        "status": "PASS",
+        "cycles": 806,
+        "sb_ok": true,
+        "swmr_violations": 0
+      },
+      "issue24_fence_sv39": {
+        "status": "PASS",
+        "cycles": 30783,
+        "sb_ok": true,
+        "swmr_violations": 0
+      },
+      "issue9_14_smp": {
+        "status": "PASS",
+        "cycles": 92099,
+        "sb_ok": true,
+        "swmr_violations": 0
+      }
+    },
+    "s4_m2_store_starve_2hart": {
+      "status": "PASS",
+      "cycles": 27779,
+      "max_cycles": 200000,
+      "sb_ok": true,
+      "swmr_violations": 0
+    },
+    "s3b_m1_sail_fuzz_20seed": {
+      "status": "PASS",
+      "seeds": 20,
+      "retired_insts": 247465,
+      "rvc_pct": 52.22,
+      "traps": 700,
+      "mismatches": 0
+    },
+    "s35_e4_repros": {
+      "status": "PASS",
+      "passed": 12,
+      "total": 12,
+      "fuzz_50k_mismatches": 0
+    },
+    "s35_deadlock_repros": {
+      "status": "PASS",
+      "passed": 4,
+      "total": 4
+    },
+    "rvwmo_litmus_n2_10k": {
+      "status": "PASS",
+      "patterns": "8/8 x 10,000",
+      "forbidden": 0,
+      "cycles": 34143460,
+      "aggregate_ipc": 1.6033,
+      "swmr_violations": 0,
+      "swmr_pct": 100.0
+    },
+    "rvwmo_litmus_n4_10k": {
+      "status": "PASS",
+      "patterns": "8/8 x 10,000",
+      "forbidden": 0,
+      "cycles": 40118850,
+      "aggregate_ipc": 1.9052,
+      "swmr_violations": 0,
+      "swmr_pct": 100.0
+    }
+  }
+}

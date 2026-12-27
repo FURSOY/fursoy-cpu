@@ -104,9 +104,14 @@ module fursoy_s1_csr
     output pmp_bus_t          pmp_bus_o,
     output logic              pmp_any_sub4k_o,
 
-    // S3B-M2b: Zicboz CBZE enable outputs to decode
+    // S3B-M2b / S4-M3: Zicboz/Zicbom/Svpbmt envcfg outputs to decode & MMU
     output logic              menvcfg_cbze_o,
     output logic              senvcfg_cbze_o,
+    output logic              menvcfg_pbmte_o,
+    output logic              menvcfg_cbcfe_o,
+    output logic [1:0]        menvcfg_cbie_o,
+    output logic              senvcfg_cbcfe_o,
+    output logic [1:0]        senvcfg_cbie_o,
 
     // Milestone 8 Floating-Point Context Outputs
     output logic [1:0]        mstatus_fs_o,
@@ -254,8 +259,13 @@ module fursoy_s1_csr
     assign priv_mode_o    = eff_priv;
     assign mstatus_o      = eff_mstatus;
     assign satp_o         = satp_q;
-    assign menvcfg_cbze_o = menvcfg_q[7];
-    assign senvcfg_cbze_o = senvcfg_q[7];
+    assign menvcfg_cbze_o  = menvcfg_q[7];
+    assign senvcfg_cbze_o  = senvcfg_q[7];
+    assign menvcfg_pbmte_o = menvcfg_q[62];
+    assign menvcfg_cbcfe_o = menvcfg_q[6];
+    assign menvcfg_cbie_o  = menvcfg_q[5:4];
+    assign senvcfg_cbcfe_o = senvcfg_q[6];
+    assign senvcfg_cbie_o  = senvcfg_q[5:4];
     assign mstatus_fs_o   = eff_fs;
     assign mstatus_vs_o = eff_vs;
     assign frm_o        = frm_q;
@@ -597,8 +607,9 @@ module fursoy_s1_csr
             case (p0_sys_subop_i)
                 SYS_MRET:       sys_illegal = !priv_is_m;
                 SYS_SRET:       sys_illegal = (eff_priv < 2'b01) || (priv_is_s && mstatus_q[22]); // TSR
-                SYS_WFI:        sys_illegal = priv_is_u || (priv_is_s && mstatus_q[21]);        // TW
-                SYS_SFENCE_VMA: sys_illegal = (eff_priv < 2'b01) || (priv_is_s && mstatus_q[20]); // TVM
+                SYS_WFI:          sys_illegal = priv_is_u || (priv_is_s && mstatus_q[21]);        // TW
+                SYS_SFENCE_VMA:   sys_illegal = (eff_priv < 2'b01) || (priv_is_s && mstatus_q[20]); // TVM
+                SYS_SFENCE_INVAL: sys_illegal = (eff_priv < 2'b01);                                 // S4-M3 Svinval (no TVM trap)
 
                 SYS_CSRRW, SYS_CSRRS, SYS_CSRRC,
                 SYS_CSRRWI, SYS_CSRRSI, SYS_CSRRCI: begin
@@ -1156,6 +1167,13 @@ module fursoy_s1_csr
                         end
                     end
 
+                    SYS_SFENCE_INVAL: begin
+                        // S4-M3 Svinval: SFENCE.W.INVAL / SFENCE.INVAL.IR serialization barrier
+                        sys_redirect_valid_o  <= 1'b1;
+                        sys_redirect_target_o <= pending_sys_q.pc_p4;
+                        sys_flush_valid_o     <= 1'b1;
+                    end
+
                     SYS_WFI: begin
                         // Flush younger speculative instructions behind WFI out of the ROB/LSU/frontend
                         // in both paths so epilogue instructions after WFI (e.g. arch_cpu_idle stack pop)
@@ -1234,8 +1252,12 @@ module fursoy_s1_csr
                                 12'h305: mtvec_q      <= {pending_sys_q.write_val[63:2],
                                                          (pending_sys_q.write_val[1:0] <= 2'b01) ? pending_sys_q.write_val[1:0] : 2'b00};
                                 12'h306: mcounteren_q <= pending_sys_q.write_val & 64'h0000_0000_ffff_ffff;
-                                12'h30a: begin // menvcfg (S3B-M2b: STCE[63], CBZE[7], FIOM[0] WARL)
-                                    menvcfg_q             <= pending_sys_q.write_val & 64'h8000_0000_0000_0081;
+                                12'h30a: begin // menvcfg (S4-M3: STCE[63], PBMTE[62], CBZE[7], CBCFE[6], CBIE[5:4] WARL 10->00, FIOM[0])
+                                    logic [1:0] new_m_cbie;
+                                    new_m_cbie = (pending_sys_q.write_val[5:4] == 2'b10) ? 2'b00 : pending_sys_q.write_val[5:4];
+                                    menvcfg_q             <= {pending_sys_q.write_val[63:62], 54'd0,
+                                                              pending_sys_q.write_val[7:6], new_m_cbie, 3'd0,
+                                                              pending_sys_q.write_val[0]};
                                     sys_redirect_valid_o  <= 1'b1;
                                     sys_redirect_target_o <= pending_sys_q.pc_p4;
                                     sys_flush_valid_o     <= 1'b1;
@@ -1269,8 +1291,11 @@ module fursoy_s1_csr
                                 12'h105: stvec_q      <= {pending_sys_q.write_val[63:2],
                                                          (pending_sys_q.write_val[1:0] <= 2'b01) ? pending_sys_q.write_val[1:0] : 2'b00};
                                 12'h106: scounteren_q <= pending_sys_q.write_val & 64'h0000_0000_ffff_ffff;
-                                12'h10a: begin // senvcfg (S3B-M2b: CBZE[7], FIOM[0] WARL)
-                                    senvcfg_q             <= pending_sys_q.write_val & 64'h0000_0000_0000_0081;
+                                12'h10a: begin // senvcfg (S4-M3: CBZE[7], CBCFE[6], CBIE[5:4] WARL 10->00, FIOM[0])
+                                    logic [1:0] new_s_cbie;
+                                    new_s_cbie = (pending_sys_q.write_val[5:4] == 2'b10) ? 2'b00 : pending_sys_q.write_val[5:4];
+                                    senvcfg_q             <= {56'd0, pending_sys_q.write_val[7:6], new_s_cbie, 3'd0,
+                                                              pending_sys_q.write_val[0]};
                                     sys_redirect_valid_o  <= 1'b1;
                                     sys_redirect_target_o <= pending_sys_q.pc_p4;
                                     sys_flush_valid_o     <= 1'b1;

@@ -203,6 +203,20 @@ module fursoy_s1_l1d
     output logic              ptw_snoop_dirty_hit_o,
     output logic [63:0]       ptw_snoop_data_o,
 
+    // S4-M3 Zicbom & Svpbmt NC/IO Maintenance Interface (from/to LSU Queues)
+    input  logic              cbo_req_valid_i,
+    input  logic [1:0]        cbo_req_op_i, // 0=CLEAN, 1=FLUSH/INVAL, 2=NC_LOAD
+    input  logic [55:3]       cbo_req_pa_i,
+    output logic              cbo_rsp_valid_o,
+    output logic [63:0]       cbo_rsp_rdata_o,
+
+    // S4-M3 Zicbom Coherent Maintenance Channel (to/from fursoy_s2_coherence_mgr when SMP=1)
+    output logic              coh_cbo_req_valid_o,
+    output logic              coh_cbo_req_flush_o,
+    output logic [49:0]       coh_cbo_req_addr_o,
+    input  logic              coh_cbo_req_ready_i,
+    input  logic              coh_cbo_rsp_valid_i,
+
     // Errata E3: Read-only debug-tap
     output logic              dbg_amo_line_lock_o,
     output logic              dbg_wbb_valid_any_o
@@ -587,7 +601,39 @@ module fursoy_s1_l1d
     logic [1:0] rsp_fifo_tail_q;
     logic [2:0] rsp_fifo_count_q;
 
-    wire refill_arriving = bus_rd_rsp_valid_i && mshr_q[bus_rd_rsp_tag_i].valid;
+    // S4-M3 Zicbom & Svpbmt NC/IO Serialized Maintenance FSM (strictly quiescent ROB-head;
+    // zero combinational load on Tag-SRAM M1/M2 critical cone when SMP_COHERENCE_EN=1)
+    typedef enum logic [2:0] {
+        CBO_IDLE        = 3'd0,
+        CBO_COH_REQ     = 3'd1,
+        CBO_COH_WAIT    = 3'd2,
+        CBO_LOCAL_SNOOP = 3'd3,
+        CBO_LOCAL_SWAIT = 3'd4,
+        CBO_LOCAL_WB    = 3'd5,
+        CBO_NC_RD_REQ   = 3'd6,
+        CBO_NC_RD_WAIT  = 3'd7
+    } cbo_state_t;
+
+    cbo_state_t  cbo_state_q;
+    logic [1:0]  cbo_op_q;
+    logic [55:3] cbo_pa_q;
+    logic        cbo_rsp_valid_q;
+    logic [63:0] cbo_rdata_q;
+    logic        cbo_local_wb_sent_q;
+
+    assign cbo_rsp_valid_o     = cbo_rsp_valid_q;
+    assign cbo_rsp_rdata_o     = cbo_rdata_q;
+    assign coh_cbo_req_valid_o = SMP_COHERENCE_EN && (cbo_state_q == CBO_COH_REQ);
+    assign coh_cbo_req_flush_o = (cbo_op_q != 2'd0);
+    assign coh_cbo_req_addr_o  = cbo_pa_q[55:6];
+
+    // Effective snoop inputs: in SMP=1, direct wire (0 ps); in SMP=0, inject local CBO snoop
+    wire        cbo_local_snoop_v = !SMP_COHERENCE_EN && (cbo_state_q == CBO_LOCAL_SNOOP);
+    wire        eff_snoop_valid   = SMP_COHERENCE_EN ? snoop_req_valid_i : (cbo_local_snoop_v ? 1'b1 : snoop_req_valid_i);
+    wire [49:0] eff_snoop_addr    = SMP_COHERENCE_EN ? snoop_req_addr_i  : (cbo_local_snoop_v ? cbo_pa_q[55:6] : snoop_req_addr_i);
+    wire [1:0]  eff_snoop_type    = SMP_COHERENCE_EN ? snoop_req_type_i  : (cbo_local_snoop_v ? ((cbo_op_q == 2'd0) ? SNOOP_GETS : SNOOP_GETM) : snoop_req_type_i);
+
+    wire refill_arriving = bus_rd_rsp_valid_i && (cbo_state_q != CBO_NC_RD_WAIT) && mshr_q[bus_rd_rsp_tag_i].valid;
     wire refill_pending  = (rsp_fifo_count_q != 3'd0) || refill_arriving;
 
     // Clean-All Maintenance FSM
@@ -887,7 +933,7 @@ module fursoy_s1_l1d
                                !amo_line_lock_q && !(m2_l0_q.valid && m2_l0_q.is_amo) &&
                                !store_m2_valid_q && !sc_m2_valid_q && !clean_m2_valid_q && !ptw_m2_valid_q &&
                                !pf_m2_valid_q;
-    wire snoop_m1_launch = snoop_req_valid_i && snoop_req_ready_o;
+    wire snoop_m1_launch = eff_snoop_valid && snoop_req_ready_o;
     wire snoop_s0_do_read = (snoop_s0_type_q[1] == 1'b1);
     wire snoop_s0_do_inv  = (snoop_s0_type_q[0] == 1'b1) || (snoop_s0_type_q == 2'b00);
 
@@ -1438,7 +1484,7 @@ module fursoy_s1_l1d
         tag_p0_raddr = 6'd0;
         if (snoop_m1_launch) begin
             tag_p0_ren   = 1'b1;
-            tag_p0_raddr = snoop_req_addr_i[5:0];
+            tag_p0_raddr = eff_snoop_addr[5:0];
         end else if (clean_m1_launch) begin
             tag_p0_ren   = 1'b1;
             tag_p0_raddr = clean_set_q;
@@ -1504,7 +1550,7 @@ module fursoy_s1_l1d
                 bank_raddr[b] = mshr_q[beat0_m_idx].line_addr[5:0];
             end else if (snoop_m1_launch) begin
                 bank_ren[b]   = 1'b1;
-                bank_raddr[b] = snoop_req_addr_i[5:0];
+                bank_raddr[b] = eff_snoop_addr[5:0];
             end else if (clean_m1_launch) begin
                 bank_ren[b]   = 1'b1;
                 bank_raddr[b] = clean_set_q;
@@ -1604,10 +1650,11 @@ module fursoy_s1_l1d
         end
     end
 
-    assign bus_rd_req_valid_o = bus_req_mshr_found;
-    assign bus_rd_req_addr_o  = mshr_q[bus_req_mshr_idx].line_addr;
-    assign bus_rd_req_tag_o   = bus_req_mshr_idx;
-    assign bus_rd_req_op_o    = SMP_COHERENCE_EN ? mshr_q[bus_req_mshr_idx].req_op : COH_GETS;
+    wire cbo_nc_rd_req = (cbo_state_q == CBO_NC_RD_REQ);
+    assign bus_rd_req_valid_o = cbo_nc_rd_req || bus_req_mshr_found;
+    assign bus_rd_req_addr_o  = cbo_nc_rd_req ? cbo_pa_q[55:6] : mshr_q[bus_req_mshr_idx].line_addr;
+    assign bus_rd_req_tag_o   = cbo_nc_rd_req ? 2'd0           : bus_req_mshr_idx;
+    assign bus_rd_req_op_o    = cbo_nc_rd_req ? COH_GETS_NC    : (SMP_COHERENCE_EN ? mshr_q[bus_req_mshr_idx].req_op : COH_GETS);
 
     logic     bus_wr_valid;
     wbb_idx_t bus_wr_slot;
@@ -1635,16 +1682,18 @@ module fursoy_s1_l1d
         end
     end
 
-    assign bus_wr_req_valid_o = bus_wr_valid;
-    assign bus_wr_req_addr_o  = wbb_q[bus_wr_slot].line_addr;
-    assign bus_wr_req_data_o  = wbb_q[bus_wr_slot].data;
+    wire cbo_local_wb_req = !SMP_COHERENCE_EN && (cbo_state_q == CBO_LOCAL_WB) && !cbo_local_wb_sent_q;
+    assign bus_wr_req_valid_o = cbo_local_wb_req || bus_wr_valid;
+    assign bus_wr_req_addr_o  = cbo_local_wb_req ? cbo_pa_q[55:6]  : wbb_q[bus_wr_slot].line_addr;
+    assign bus_wr_req_data_o  = cbo_local_wb_req ? snoop_rsp_data_q : wbb_q[bus_wr_slot].data;
     assign bus_wr_req_dirty_o = 1'b1;
 
     assign l1d_quiescent_o = (mshr_free_count == 3'd4) && (wbb_free_count == 2'd2) &&
                              (rsp_fifo_count_q == 3'd0) &&
                              !m2_any_valid && !snoop_rsp_valid_q && !wbb_vic_capt_q && !wbb_any_data_pend &&
                              !(SMP_COHERENCE_EN && (amo_line_lock_q || sc_busy_q)) &&
-                             !drain_found && !bus_wr_inflight_q && !refill_busy_q;
+                             !drain_found && !bus_wr_inflight_q && !refill_busy_q &&
+                             (cbo_state_q == CBO_IDLE) && !cbo_rsp_valid_q;
     assign dbg_amo_line_lock_o = amo_line_lock_q;
     assign dbg_wbb_valid_any_o = (wbb_free_count != 2'd2);
 
@@ -2003,7 +2052,7 @@ module fursoy_s1_l1d
                             wbb_q[gw].dirty    <= 1'b0;
                             wbb_q[gw].draining <= 1'b0;
                         end
-                    end else if (bus_wr_req_valid_o && bus_wr_req_ready_i && (bus_wr_slot == wbb_idx_t'(gw))) begin
+                    end else if (bus_wr_req_valid_o && !cbo_local_wb_req && bus_wr_req_ready_i && (bus_wr_slot == wbb_idx_t'(gw))) begin
                         if (bus_wr_rsp_valid_i) begin
                             wbb_q[gw].valid    <= 1'b0;
                             wbb_q[gw].dirty    <= 1'b0;
@@ -2318,6 +2367,12 @@ module fursoy_s1_l1d
             ptw_rsp_valid_q          <= 1'b0;
             ptw_rsp_dirty_hit_q      <= 1'b0;
             ptw_rsp_data_q           <= 64'd0;
+            cbo_state_q              <= CBO_IDLE;
+            cbo_op_q                 <= 2'd0;
+            cbo_pa_q                 <= 53'd0;
+            cbo_rsp_valid_q          <= 1'b0;
+            cbo_rdata_q              <= 64'd0;
+            cbo_local_wb_sent_q      <= 1'b0;
         end else begin
             // Stage M1 -> M2 Demand Load Pipeline Advance
             m2_l0_q.valid     <= load0_m1_launch;
@@ -2391,10 +2446,10 @@ module fursoy_s1_l1d
                 sc_aborted_q <= 1'b1;
             end
 
-            // Bus Write In-Flight Tracking
+            // Bus Write In-Flight Tracking (exclude local CBO writeback which uses cbo_local_wb_sent_q)
             if (bus_wr_inflight_q) begin
                 if (bus_wr_rsp_valid_i) bus_wr_inflight_q <= 1'b0;
-            end else if (bus_wr_req_valid_o && bus_wr_req_ready_i) begin
+            end else if (bus_wr_valid && !cbo_local_wb_req && bus_wr_req_ready_i) begin
                 if (bus_wr_rsp_valid_i) begin
                     bus_wr_inflight_q <= 1'b0;
                 end else begin
@@ -2416,9 +2471,96 @@ module fursoy_s1_l1d
             end
             if (snoop_m1_launch) begin
                 snoop_s0_valid_q <= 1'b1;
-                snoop_s0_addr_q  <= snoop_req_addr_i;
-                snoop_s0_type_q  <= snoop_req_type_i;
+                snoop_s0_addr_q  <= eff_snoop_addr;
+                snoop_s0_type_q  <= eff_snoop_type;
             end
+
+            // S4-M3 Zicbom & Svpbmt NC/IO Serialized Maintenance FSM
+            cbo_rsp_valid_q <= 1'b0;
+            case (cbo_state_q)
+                CBO_IDLE: begin
+                    cbo_local_wb_sent_q <= 1'b0;
+                    if (cbo_req_valid_i) begin
+                        cbo_op_q <= cbo_req_op_i;
+                        cbo_pa_q <= cbo_req_pa_i;
+                        if (SMP_COHERENCE_EN) begin
+                            cbo_state_q <= CBO_COH_REQ;
+                        end else begin
+                            cbo_state_q <= CBO_LOCAL_SNOOP;
+                        end
+                    end
+                end
+                CBO_COH_REQ: begin
+                    if (coh_cbo_req_ready_i) begin
+                        cbo_state_q <= CBO_COH_WAIT;
+                    end
+                end
+                CBO_COH_WAIT: begin
+                    if (coh_cbo_rsp_valid_i) begin
+                        if (cbo_op_q == 2'd2) begin
+                            cbo_state_q <= CBO_NC_RD_REQ;
+                        end else begin
+                            cbo_rsp_valid_q <= 1'b1;
+                            cbo_state_q     <= CBO_IDLE;
+                        end
+                    end
+                end
+                CBO_LOCAL_SNOOP: begin
+                    if (snoop_m1_launch) begin
+                        cbo_state_q <= CBO_LOCAL_SWAIT;
+                    end
+                end
+                CBO_LOCAL_SWAIT: begin
+                    if (snoop_rsp_valid_q) begin
+                        if (snoop_rsp_has_data_q) begin
+                            cbo_local_wb_sent_q <= 1'b0;
+                            cbo_state_q         <= CBO_LOCAL_WB;
+                        end else if (cbo_op_q == 2'd2) begin
+                            cbo_state_q <= CBO_NC_RD_REQ;
+                        end else begin
+                            cbo_rsp_valid_q <= 1'b1;
+                            cbo_state_q     <= CBO_IDLE;
+                        end
+                    end
+                end
+                CBO_LOCAL_WB: begin
+                    if (!cbo_local_wb_sent_q) begin
+                        if (bus_wr_req_ready_i) begin
+                            if (bus_wr_rsp_valid_i) begin
+                                if (cbo_op_q == 2'd2) begin
+                                    cbo_state_q <= CBO_NC_RD_REQ;
+                                end else begin
+                                    cbo_rsp_valid_q <= 1'b1;
+                                    cbo_state_q     <= CBO_IDLE;
+                                end
+                            end else begin
+                                cbo_local_wb_sent_q <= 1'b1;
+                            end
+                        end
+                    end else if (bus_wr_rsp_valid_i) begin
+                        cbo_local_wb_sent_q <= 1'b0;
+                        if (cbo_op_q == 2'd2) begin
+                            cbo_state_q <= CBO_NC_RD_REQ;
+                        end else begin
+                            cbo_rsp_valid_q <= 1'b1;
+                            cbo_state_q     <= CBO_IDLE;
+                        end
+                    end
+                end
+                CBO_NC_RD_REQ: begin
+                    if (bus_rd_req_ready_i) begin
+                        cbo_state_q <= CBO_NC_RD_WAIT;
+                    end
+                end
+                CBO_NC_RD_WAIT: begin
+                    if (bus_rd_rsp_valid_i) begin
+                        cbo_rdata_q     <= bus_rd_rsp_data_i[cbo_pa_q[5:3]*64 +: 64];
+                        cbo_rsp_valid_q <= 1'b1;
+                        cbo_state_q     <= CBO_IDLE;
+                    end
+                end
+                default: cbo_state_q <= CBO_IDLE;
+            endcase
 
             // 2-Cycle Multi-Beat Refill & Response FIFO
             if (!refill_busy_q) begin

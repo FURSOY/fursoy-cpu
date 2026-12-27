@@ -223,6 +223,7 @@ module fursoy_s1_lsu
     input  logic [1:0]        priv_mode_i,
     input  logic [63:0]       satp_i,
     input  logic [63:0]       mstatus_i,
+    input  logic              menvcfg_pbmte_i,
     input  pmp_bus_t          pmp_bus_i,
     input  logic              pmp_any_sub4k_i,
 
@@ -333,6 +334,13 @@ module fursoy_s1_lsu
     output logic              vec_mem_rsp_exception_o,
     output logic [4:0]        vec_mem_rsp_cause_o,
 
+    // S4-M3 Zicbom Coherent Maintenance Channel (to/from fursoy_s2_coherence_mgr when SMP=1)
+    output logic              coh_cbo_req_valid_o,
+    output logic              coh_cbo_req_flush_o,
+    output logic [49:0]       coh_cbo_req_addr_o,
+    input  logic              coh_cbo_req_ready_i,
+    input  logic              coh_cbo_rsp_valid_i,
+
     // Errata E3: Read-only debug-tap packed LSU/L1D/TRT status
     output logic [20:0]       dbg_lsu_stat_o
 );
@@ -349,7 +357,8 @@ module fursoy_s1_lsu
             AMO_SWAP_W, AMO_ADD_W, AMO_XOR_W,
             AMO_AND_W, AMO_OR_W, AMO_MIN_W,
             AMO_MAX_W, AMO_MINU_W, AMO_MAXU_W:       return MEM_SIZE_WORD;
-            MEM_FENCE, MEM_FENCE_I, MEM_CBO_ZERO:    return MEM_SIZE_BYTE;
+            MEM_FENCE, MEM_FENCE_I, MEM_CBO_ZERO,
+            MEM_CBO_CLEAN, MEM_CBO_FLUSH, MEM_CBO_INVAL: return MEM_SIZE_BYTE;
             default:                                 return MEM_SIZE_DOUBLE;
         endcase
     endfunction
@@ -601,8 +610,12 @@ module fursoy_s1_lsu
     // Issue #24: FENCE/FENCE.I resolve purely via SQ drain quiescence — never send
     // UOP_FENCE through AGU0, DTLB p0, or u_lsu_queues.agu_valid_i (prevents bogus VA 0
     // DTLB misses/PTWs and accidental SQ delivery).
-    wire memiq_issue0_agu_valid = memiq_issue0_valid && (memiq_issue0_uop.uop_class != UOP_FENCE);
-    wire memiq_issue0_is_store  = (memiq_issue0_uop.uop_class == UOP_STORE) || (memiq_issue0_uop.uop_class == UOP_AMO);
+    wire memiq_issue0_agu_valid    = memiq_issue0_valid && (memiq_issue0_uop.uop_class != UOP_FENCE);
+    wire memiq_issue0_is_store     = (memiq_issue0_uop.uop_class == UOP_STORE) || (memiq_issue0_uop.uop_class == UOP_AMO);
+    // S4-M3 Zicbom: cbo.clean/flush/inval live in SQ but check Read permission (not W/D) in DTLB/PTW
+    wire memiq_issue0_is_cbo_mgmt  = (memiq_issue0_uop.sub_op == MEM_CBO_CLEAN) ||
+                                     (memiq_issue0_uop.sub_op == MEM_CBO_FLUSH) ||
+                                     (memiq_issue0_uop.sub_op == MEM_CBO_INVAL);
 
     fursoy_s1_agu u_agu0 (
         .valid_i        (memiq_issue0_agu_valid),
@@ -649,6 +662,7 @@ module fursoy_s1_lsu
     // =========================================================================
     logic        trt_alloc_req;
     logic        trt_alloc_is_store;
+    logic        trt_alloc_is_read_perm;
     logic [3:0]  trt_alloc_q_idx;
     logic [26:0] trt_alloc_vpn;
     rob_idx_t    trt_alloc_rob_idx;
@@ -661,6 +675,7 @@ module fursoy_s1_lsu
     logic [55:0] trt_delivery_pa;
     logic        trt_delivery_page_fault;
     logic        trt_delivery_access_fault;
+    logic [1:0]  trt_delivery_pbmt;
     rob_idx_t    trt_delivery_rob_idx;
     rob_epoch_t  trt_delivery_rob_epoch;
 
@@ -683,7 +698,7 @@ module fursoy_s1_lsu
         .alloc_is_store_i           (vmem_active ? vec_mem_req_is_store_i : trt_alloc_is_store),
         .alloc_q_idx_i              (vmem_active ? 4'd0                   : trt_alloc_q_idx),
         .alloc_vpn_i                (vmem_active ? vec_mem_req_va_i[38:12] : trt_alloc_vpn),
-        .alloc_access_type_i        ((vmem_active ? vec_mem_req_is_store_i : trt_alloc_is_store) ? 2'b01 : 2'b00),
+        .alloc_access_type_i        ((vmem_active ? vec_mem_req_is_store_i : (trt_alloc_is_store && !trt_alloc_is_read_perm)) ? 2'b01 : 2'b00),
         .alloc_rob_idx_i            (vmem_active ? vec_mem_req_rob_idx_i  : trt_alloc_rob_idx),
         .alloc_rob_epoch_i          (vmem_active ? vec_mem_req_rob_epoch_i: trt_alloc_rob_epoch),
         .alloc_ready_o              (trt_alloc_ready),
@@ -715,6 +730,7 @@ module fursoy_s1_lsu
         .trt_delivery_pa_o          (trt_delivery_pa),
         .trt_delivery_page_fault_o  (trt_delivery_page_fault),
         .trt_delivery_access_fault_o(trt_delivery_access_fault),
+        .trt_delivery_pbmt_o        (trt_delivery_pbmt),
         .trt_delivery_rob_idx_o     (trt_delivery_rob_idx),
         .trt_delivery_rob_epoch_o   (trt_delivery_rob_epoch),
         .dbg_any_valid_o            (dbg_trt_any_valid)
@@ -727,11 +743,13 @@ module fursoy_s1_lsu
     logic [55:0] dtlb0_pa;
     logic        dtlb0_page_fault;
     logic        dtlb0_access_fault;
+    logic [1:0]  dtlb0_pbmt;
 
     logic        dtlb1_hit;
     logic [55:0] dtlb1_pa;
     logic        dtlb1_page_fault;
     logic        dtlb1_access_fault;
+    logic [1:0]  dtlb1_pbmt;
 
     fursoy_s1_dtlb u_dtlb (
         .clk_i                      (clk_i),
@@ -740,15 +758,17 @@ module fursoy_s1_lsu
         .priv_mode_i                (priv_mode_i),
         .satp_i                     (satp_i),
         .mstatus_i                  (mstatus_i),
+        .menvcfg_pbmte_i            (menvcfg_pbmte_i),
 
         .p0_req_valid_i             (vmem_dtlb_chk ? 1'b1 : memiq_issue0_agu_valid),
         .p0_req_va_i                (vmem_dtlb_chk ? vec_mem_req_va_i : agu0_ea),
-        .p0_req_is_store_i          (vmem_dtlb_chk ? vec_mem_req_is_store_i : memiq_issue0_is_store),
+        .p0_req_is_store_i          (vmem_dtlb_chk ? vec_mem_req_is_store_i : (memiq_issue0_is_store && !memiq_issue0_is_cbo_mgmt)),
         .p0_req_is_amo_i            (vmem_dtlb_chk ? 1'b0 : (memiq_issue0_uop.uop_class == UOP_AMO)),
         .p0_rsp_hit_o               (dtlb0_hit),
         .p0_rsp_pa_o                (dtlb0_pa),
         .p0_rsp_page_fault_o        (dtlb0_page_fault),
         .p0_rsp_access_fault_o      (dtlb0_access_fault),
+        .p0_rsp_pbmt_o              (dtlb0_pbmt),
 
         .p1_req_valid_i             (memiq_issue1_valid),
         .p1_req_va_i                (agu1_ea),
@@ -756,6 +776,7 @@ module fursoy_s1_lsu
         .p1_rsp_pa_o                (dtlb1_pa),
         .p1_rsp_page_fault_o        (dtlb1_page_fault),
         .p1_rsp_access_fault_o      (dtlb1_access_fault),
+        .p1_rsp_pbmt_o              (dtlb1_pbmt),
 
         .sfence_vma_valid_i         (sfence_vma_valid_i),
         .sfence_vma_va_i            (sfence_vma_va_i),
@@ -773,6 +794,12 @@ module fursoy_s1_lsu
     // =========================================================================
     // 4. Non-Blocking L1 Data Cache (L1D) Subsystem
     // =========================================================================
+    logic        l1d_cbo_req_valid;
+    logic [1:0]  l1d_cbo_req_op;
+    logic [55:3] l1d_cbo_req_pa;
+    logic        l1d_cbo_rsp_valid;
+    logic [63:0] l1d_cbo_rsp_rdata;
+
     logic        l1d_load0_req_valid;
     lq_idx_t     l1d_load0_req_lq_idx;
     logic [55:0] l1d_load0_req_pa;
@@ -975,6 +1002,18 @@ module fursoy_s1_lsu
         .ptw_snoop_rsp_valid_o      (ptw_snoop_rsp_valid_o),
         .ptw_snoop_dirty_hit_o      (ptw_snoop_dirty_hit_o),
         .ptw_snoop_data_o           (ptw_snoop_data_o),
+
+        .cbo_req_valid_i            (vmem_active ? 1'b0 : l1d_cbo_req_valid),
+        .cbo_req_op_i               (l1d_cbo_req_op),
+        .cbo_req_pa_i               (l1d_cbo_req_pa),
+        .cbo_rsp_valid_o            (l1d_cbo_rsp_valid),
+        .cbo_rsp_rdata_o            (l1d_cbo_rsp_rdata),
+        .coh_cbo_req_valid_o        (coh_cbo_req_valid_o),
+        .coh_cbo_req_flush_o        (coh_cbo_req_flush_o),
+        .coh_cbo_req_addr_o         (coh_cbo_req_addr_o),
+        .coh_cbo_req_ready_i        (coh_cbo_req_ready_i),
+        .coh_cbo_rsp_valid_i        (coh_cbo_rsp_valid_i),
+
         .dbg_amo_line_lock_o        (dbg_amo_line_lock),
         .dbg_wbb_valid_any_o        (dbg_l1d_wbb_valid_any)
     );
@@ -1054,8 +1093,10 @@ module fursoy_s1_lsu
         .dtlb_pa_i                  (dtlb0_pa),
         .dtlb_page_fault_i          (dtlb0_page_fault),
         .dtlb_access_fault_i        (dtlb0_access_fault),
+        .dtlb_pbmt_i                (dtlb0_pbmt),
         .dtlb_miss_alloc_o          (trt_alloc_req),
         .dtlb_miss_is_store_o       (trt_alloc_is_store),
+        .dtlb_miss_is_read_perm_o   (trt_alloc_is_read_perm),
         .dtlb_miss_q_idx_o          (trt_alloc_q_idx),
         .dtlb_miss_vpn_o            (trt_alloc_vpn),
         .dtlb_miss_rob_idx_o        (trt_alloc_rob_idx),
@@ -1076,6 +1117,7 @@ module fursoy_s1_lsu
         .dtlb1_pa_i                 (dtlb1_pa),
         .dtlb1_page_fault_i         (dtlb1_page_fault),
         .dtlb1_access_fault_i       (dtlb1_access_fault),
+        .dtlb1_pbmt_i               (dtlb1_pbmt),
         .port2_busy_o               (lsu_queues_port2_busy),
         .port3_busy_o               (lsu_queues_port3_busy),
 
@@ -1085,6 +1127,7 @@ module fursoy_s1_lsu
         .trt_delivery_pa_i          (trt_delivery_pa),
         .trt_delivery_page_fault_i  (trt_delivery_page_fault),
         .trt_delivery_access_fault_i(trt_delivery_access_fault),
+        .trt_delivery_pbmt_i        (trt_delivery_pbmt),
         .trt_delivery_rob_idx_i     (trt_delivery_rob_idx),
         .trt_delivery_rob_epoch_i   (trt_delivery_rob_epoch),
 
@@ -1168,6 +1211,12 @@ module fursoy_s1_lsu
         .l1d_store_drain_done_i     (vmem_active ? 1'b0 : l1d_store_drain_done),
         .l1d_quiescent_i            (l1d_quiescent),
         .sq_empty_o                 (sq_empty_o),
+
+        .cbo_req_valid_o            (l1d_cbo_req_valid),
+        .cbo_req_op_o               (l1d_cbo_req_op),
+        .cbo_req_pa_o               (l1d_cbo_req_pa),
+        .cbo_rsp_valid_i            (l1d_cbo_rsp_valid),
+        .cbo_rsp_rdata_i            (l1d_cbo_rsp_rdata),
 
         .l1d_sc_acquire_valid_o     (l1d_sc_acquire_valid),
         .l1d_sc_acquire_pa_o        (l1d_sc_acquire_pa),

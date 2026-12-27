@@ -93,8 +93,30 @@ module fursoy_s1_rvc_expand (
                     // C.LD (RV64): ld rd', uimm(rs1')
                     3'b011: inst32_o = {uimm_ld_sd, rs1_p, 3'b011, rd_p, 7'b0000011};
 
-                    // Reserved
-                    3'b100: illegal_o = 1'b1;
+                    // Zcb (S4-M3): C.LBU, C.LHU, C.LH, C.SB, C.SH
+                    3'b100: begin
+                        logic [11:0] uimm_zcb_b;
+                        logic [11:0] uimm_zcb_h;
+                        uimm_zcb_b = {10'd0, inst16_i[5], inst16_i[6]};
+                        uimm_zcb_h = {10'd0, inst16_i[5], 1'b0};
+                        case (inst16_i[12:10])
+                            3'b000: inst32_o = {uimm_zcb_b, rs1_p, 3'b100, rd_p, 7'b0000011}; // C.LBU
+                            3'b001: begin
+                                if (inst16_i[6] == 1'b0)
+                                    inst32_o = {uimm_zcb_h, rs1_p, 3'b101, rd_p, 7'b0000011}; // C.LHU
+                                else
+                                    inst32_o = {uimm_zcb_h, rs1_p, 3'b001, rd_p, 7'b0000011}; // C.LH
+                            end
+                            3'b010: inst32_o = {uimm_zcb_b[11:5], rs2_p, rs1_p, 3'b000, uimm_zcb_b[4:0], 7'b0100011}; // C.SB
+                            3'b011: begin
+                                if (inst16_i[6] == 1'b0)
+                                    inst32_o = {uimm_zcb_h[11:5], rs2_p, rs1_p, 3'b001, uimm_zcb_h[4:0], 7'b0100011}; // C.SH
+                                else
+                                    illegal_o = 1'b1; // Reserved
+                            end
+                            default: illegal_o = 1'b1; // Reserved
+                        endcase
+                    end
 
                     // C.FSD (Zcd): fsd f_rs2', uimm(rs1')
                     3'b101: inst32_o = {uimm_ld_sd[11:5], rs2_p, rs1_p, 3'b011, uimm_ld_sd[4:0], 7'b0100111};
@@ -159,7 +181,20 @@ module fursoy_s1_rvc_expand (
                                     3'b011: inst32_o  = {7'b0000000, rs2_p, rs1_p, 3'b111, rs1_p, 7'b0110011}; // C.AND
                                     3'b100: inst32_o  = {7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011}; // C.SUBW
                                     3'b101: inst32_o  = {7'b0000000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011}; // C.ADDW
-                                    default: illegal_o = 1'b1; // 3'b110, 3'b111 reserved
+                                    // Zcb (S4-M3): C.MUL and unary ZEXT/SEXT/NOT
+                                    3'b110: inst32_o  = {7'b0000001, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0110011}; // C.MUL
+                                    3'b111: begin
+                                        case (inst16_i[4:2])
+                                            3'b000: inst32_o  = {12'h0FF, rs1_p, 3'b111, rs1_p, 7'b0010011};                  // C.ZEXT.B -> andi rd', rd', 255
+                                            3'b001: inst32_o  = {7'b0110000, 5'b00100, rs1_p, 3'b001, rs1_p, 7'b0010011};     // C.SEXT.B -> sext.b rd', rd'
+                                            3'b010: inst32_o  = {7'b0000100, 5'b00000, rs1_p, 3'b100, rs1_p, 7'b0111011};     // C.ZEXT.H -> zext.h rd', rd' (RV64)
+                                            3'b011: inst32_o  = {7'b0110000, 5'b00101, rs1_p, 3'b001, rs1_p, 7'b0010011};     // C.SEXT.H -> sext.h rd', rd'
+                                            3'b100: inst32_o  = {7'b0000100, 5'b00000, rs1_p, 3'b000, rs1_p, 7'b0111011};     // C.ZEXT.W -> add.uw rd', rd', x0
+                                            3'b101: inst32_o  = {12'hFFF, rs1_p, 3'b100, rs1_p, 7'b0010011};                  // C.NOT    -> xori rd', rd', -1
+                                            default: illegal_o = 1'b1; // 3'b110, 3'b111 reserved
+                                        endcase
+                                    end
+                                    default: illegal_o = 1'b1;
                                 endcase
                             end
                         endcase
