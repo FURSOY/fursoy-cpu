@@ -3414,7 +3414,7 @@ module fursoy_s1_lsu_queues
                         cbo_rob_idx_q   <= sq_hd_rob_idx;
                         cbo_rob_epoch_q <= sq_hd_rob_epoch;
                         cbo_subop_q     <= sq_hd_sub_op;
-                        cbo_state_q     <= sq_hd_is_mmio ? CBO_MMIO_NOOP : CBO_LAUNCH;
+                        cbo_state_q     <= !is_dram_pa(sq_hd_pa) ? CBO_MMIO_NOOP : CBO_LAUNCH;
                     end else if (nc_ld_cand) begin
                         cbo_kind_q      <= CBO_KIND_NC_LD;
                         cbo_op_q        <= 2'd2;

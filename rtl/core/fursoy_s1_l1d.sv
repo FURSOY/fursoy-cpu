@@ -1075,6 +1075,7 @@ module fursoy_s1_l1d
                                     !sram_m1_global_stall && !snoop_m1_launch && !snoop_s0_valid_q &&
                                     !snoop_req_valid_i && !snoop_rsp_valid_q &&
                                     !clean_active && !dcache_clean_all_req_i && !flush_valid_i &&
+                                    !cbo_req_valid_i && (cbo_state_q == CBO_IDLE) &&
                                     !amo_line_lock_q &&
                                     !store_m1_launch && !store_m2_valid_q &&
                                     !sc_m1_launch && !sc_m2_valid_q &&
@@ -1730,6 +1731,7 @@ module fursoy_s1_l1d
     wire pf_m2_alloc_elig    = ENABLE_PREFETCH && pf_m2_valid_q && is_dram_pa({pf_m2_line_q, 6'd0}) &&
                                !pmp_any_sub4k_i &&
                                !flush_valid_i && !clean_active && !dcache_clean_all_req_i &&
+                               !cbo_req_valid_i && (cbo_state_q == CBO_IDLE) &&
                                !snoop_m1_launch && !wbb_vic_rd_launch && !pf_m2_snoop_rsp_haz &&
                                !pf_m2_in_wbb && !pf_m2_mshr_match &&
                                (mshr_free_count >= 3'd2) && (p0_res_ways != 4'b1111) &&
@@ -2745,6 +2747,14 @@ module fursoy_s1_l1d
                     $fatal(1, "[L1D ASSERTION FAILED] E2 violation: AMO-locked line 0x%014x evicted into WBB!",
                            {amo_lock_addr_q, 6'd0});
                 end
+            end
+            // S4-M3 P0: Prefetcher / MSHR / WBB must NEVER overlap with CBO NC read or local writeback
+            if ((cbo_state_q == CBO_NC_RD_WAIT) && (mshr_free_count != 3'd4)) begin
+                $fatal(1, "[L1D ASSERTION FAILED] S4-M3 P0 violation: CBO_NC_RD_WAIT with mshr_free_count=%0d (expected 4)!",
+                       mshr_free_count);
+            end
+            if ((cbo_state_q == CBO_LOCAL_WB) && bus_wr_inflight_q) begin
+                $fatal(1, "[L1D ASSERTION FAILED] S4-M3 P0 violation: CBO_LOCAL_WB overlapped with bus_wr_inflight_q=1!");
             end
         end
     end
