@@ -1,0 +1,401 @@
+{
+  "schema_version": "s4-m3-issues-32-34-closeout-v1",
+  "milestone": "S4-M3-ISSUES-32-34",
+  "title": "Pre-S4-M4 3-Issue Micro-Patch (#32, #33, #34) Single-SHA Closeout",
+  "status": "COMPLETE_LOCAL_VERIFIED",
+  "generated_utc": "2026-12-30T16:44:25Z",
+  "governing_spec": "docs/architecture/slice4-v1.md (v1.0-FROZEN)",
+  "anchor_git_head": "55293f1",
+  "anchor_rtl_sha256": "504df48ff69aae69ef0b13b5828320c9cac876fe843668711e18a4bfd0f79843",
+  "single_sha_verified": true,
+  "rtl_sha256": "6941d3ef3c9875a221b26148ce18224e7ce3d592c99809041a1d33da48c61946",
+  "core_rtl_manifest_sha256": "1a39269c7b5500d2fced431f86a8ff1db34541d6c4717f8a592f3ae8d3cd7595",
+  "soc_rtl_manifest_sha256": "61eb16027db60ef18299ec0d9ce411483e58b131df10babad48297d46ca94294",
+  "cloud_spend_usd": 0.0,
+  "git_push_or_tag_performed": false,
+  "github_mutations_performed": false,
+  "scope_lock": {
+    "in_scope_issues": [
+      "#32",
+      "#33",
+      "#34"
+    ],
+    "modified_rtl_files": [
+      "rtl/core/fursoy_s1_l1d.sv",
+      "rtl/platform/fursoy_s0_uart.sv",
+      "rtl/platform/fursoy_s3_virtio_blk.sv"
+    ],
+    "issue32_primary_vs_fallback": "PRIMARY_PASSED_OPENSTA (flat 4-way case on 2-bit bus_req_first_q; fursoy_s1_l1d WNS=+0.053ns / 513.6MHz, improved from +0.050ns; registered fallback NOT needed)",
+    "out_of_scope_untouched": [
+      "rtl/core/fursoy_s1_bpu.sv",
+      "rtl/core/fursoy_s1_int_iq.sv",
+      "rtl/core/fursoy_s1_lsu_queues.sv",
+      "rtl/platform/fursoy_s2_coherence_mgr.sv",
+      "rtl/core/fursoy_s0_*",
+      "README.md",
+      ".gitignore",
+      "results/s4-m3-closeout.json",
+      "results/s4-m3-patch-closeout.json",
+      "S4-M4 (2 GiB DRAM)"
+    ]
+  },
+  "per_issue_verification_matrix": {
+    "#32": {
+      "rtl_file": "rtl/core/fursoy_s1_l1d.sv",
+      "fix": "Added 2-bit bus_req_first_q (reset 2'd0 on rst_i only, not flush/recover), 4-bit mshr_wb_vec, flat 4-way case(bus_req_first_q) round-robin MSHR bus-request arbiter rotating strictly on !cbo_nc_rd_req && bus_req_mshr_found && bus_rd_req_ready_i, and qualified MSHR_REQ_SENT transition with (bus_req_mshr_idx == mshr_idx_t'(gm)).",
+      "before_fix_55293f1": {
+        "l1d_unit_test9": "[FAIL] Test 9 (SMP=1, Issue #32): MSHR 2 starved! grants_before_mshr2=-1 total_grants=20 (expected <= 3)",
+        "l1d_unit_pass": false,
+        "smp_2hart_lists_note": "2-hart lists smoke completed in 5924 cyc (starvation deterministically reproduced in unit Test 9 under sustained MSHR 0/1 bus backpressure)"
+      },
+      "after_fix_final_sha": {
+        "l1d_unit_test9": "[PASS] Test 9 (SMP=1, Issue #32): MSHR 2 store miss granted cleanly (grants_before_mshr2=2 <= 3)",
+        "l1d_unit_test8_issue29": "[PASS] Test 8 (SMP=1, Issue #29): SNOOP_GETS accepted during 4-waiter MSHR drain (4/4 rounds, max_wait=0 <= 10 cyc)",
+        "l1d_unit_pass": true,
+        "smp_2hart_lists": {
+          "pass": true,
+          "cycles": 5724,
+          "max_cycles": 50000,
+          "tags_ok": true,
+          "sb_ok": true,
+          "swmr_violations": 0,
+          "per_hart_commits": [
+            1146,
+            1528
+          ]
+        }
+      },
+      "status": "PASS"
+    },
+    "#33": {
+      "rtl_file": "rtl/platform/fursoy_s0_uart.sv",
+      "fix": "Qualified IIR read THRE-latch clear (L267) with && tx_irq_pend so reading IIR=0x01 on cycle 64 (tx_timer_q==1) cannot cancel the cycle-65 THRE interrupt.",
+      "before_fix_55293f1": {
+        "uart_rx_tb_pass": false,
+        "summary": "[FAIL] Issue #33 FAIL: cycle-64 IIR read dropped cycle-65 THRE IRQ (irq_o == 0)!"
+      },
+      "after_fix_final_sha": {
+        "uart_rx_tb_pass": true,
+        "summary": "[PASS] fursoy_s0_uart RX FIFO unit TB: all 8 suites PASS (0 mismatches, cycles=357)",
+        "run_s3b_m3b_uart": {
+          "status": "PASS",
+          "uart_rx_unit_tb": "[PASS] fursoy_s0_uart RX FIFO unit TB: all 8 suites PASS (0 mismatches, cycles=357)",
+          "uart_s0_legacy_tb": "PASS"
+        }
+      },
+      "status": "PASS"
+    },
+    "#34": {
+      "rtl_file": "rtl/platform/fursoy_s3_virtio_blk.sv",
+      "fix": "Added queue_stop_q drain state for QueueReady=0 (gated by !dev_reset_pend_q override on 0x044 write, cleared on Status=0), gated req_ready_o/dma_req_valid_o/blk_req_valid_o/used_idx_complete on !(dev_reset_pend_q || queue_stop_q), drained in-flight DMA/blk requests in Section B without clearing dev_reset_pend_q/status_q on queue-only stop, and extended non-synthesis $fatal assertion to cover queue_stop_q.",
+      "before_fix_55293f1": {
+        "virtio_blk_tb_pass": false,
+        "highlights": [
+          "[ADV-FAIL] [Issue #34] QueueReady=0 stop failed at delay_cyc=0 qr_rb=0 spur_dma=3 spur_blk=0 dma_q=0 blk_q=0 dram_eq=1 disk_eq=1"
+        ]
+      },
+      "after_fix_final_sha": {
+        "virtio_blk_tb_pass": true,
+        "highlights": [
+          "[INFO] [Issue #34] QueueReady=0 sweep covered 201/201 offsets + QueueReady=0-during-dev_reset_pend_q PASS",
+          "[PASS] fursoy_s3_virtio_blk standalone TB: 0 mismatches | cycles=140528 | dma_rd=6910 | dma_wr=2259 | flushes=5 | dma_oob=0"
+        ],
+        "run_s3b_m3a_dma_test": {
+          "status": "PASS",
+          "n2": {
+            "num_harts": 2,
+            "status": "PASS",
+            "cycles": 106889,
+            "runtime_seconds": 62.9,
+            "disk_t2_ok": true,
+            "blk_rd_beats": 160,
+            "blk_wr_beats": 144,
+            "blk_flushes": 1,
+            "virtio_irqs": 40,
+            "swmr_violations": 0,
+            "meta_violations": 0,
+            "inclusion_violations": 0,
+            "data_violations": 0
+          },
+          "n4": {
+            "num_harts": 4,
+            "status": "PASS",
+            "cycles": 104315,
+            "runtime_seconds": 152.84,
+            "disk_t2_ok": true,
+            "blk_rd_beats": 160,
+            "blk_wr_beats": 144,
+            "blk_flushes": 1,
+            "virtio_irqs": 40,
+            "swmr_violations": 0,
+            "meta_violations": 0,
+            "inclusion_violations": 0,
+            "data_violations": 0
+          }
+        }
+      },
+      "status": "PASS"
+    }
+  },
+  "opensta_3_modified_blocks_and_45_of_45_rollup": {
+    "rtl_sha256": "6941d3ef3c9875a221b26148ce18224e7ce3d592c99809041a1d33da48c61946",
+    "all_3_modified_blocks_met_500mhz": true,
+    "all_45_blocks_met_500mhz": true,
+    "total_warning_1216": 0,
+    "total_warning_441": 0,
+    "unexpected_blackboxes_total": 0,
+    "active_rvv0_38_leaf_logic_kge": 2900.81,
+    "frontend_glue_logic_kge": 98.55,
+    "active_rvv0_incl_frontend_glue_logic_kge": 2999.36,
+    "coherence_mgr_untouched_wns_ns": 0.06,
+    "coherence_mgr_untouched_est_fmax_mhz": 515.5,
+    "fresh_modified_blocks": {
+      "fursoy_s1_l1d": {
+        "wns_ns": 0.053,
+        "est_fmax_mhz": 513.6,
+        "logic_kge": 235.11,
+        "dff_count": 11469,
+        "sram_macros": 10,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s0_uart": {
+        "wns_ns": 0.948,
+        "est_fmax_mhz": 950.6,
+        "logic_kge": 2.81,
+        "dff_count": 214,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s3_virtio_blk": {
+        "wns_ns": 0.033,
+        "est_fmax_mhz": 508.4,
+        "logic_kge": 49.55,
+        "dff_count": 1950,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      }
+    }
+  },
+  "lut_proxy_projection": {
+    "rtl_sha256": "6941d3ef3c9875a221b26148ce18224e7ce3d592c99809041a1d33da48c61946",
+    "live_core_modules_in_rvv_en0_yosys_ls": 54,
+    "rvv_modules_in_rvv_en0_core_hierarchy": 0,
+    "vmem_state_q_wires_in_rvv_en0_core": 0,
+    "prev_55293f1_projected_u_core_post_synth": 290356,
+    "prev_55293f1_projected_u_core_post_route": 286454,
+    "modified_tracked_deltas": {
+      "fursoy_s1_l1d": {
+        "prev_55293f1_yosys_lut6": 45138,
+        "new_yosys_lut6": 45140,
+        "delta_yosys_lut6": 2,
+        "calibration_ratio": 0.9082,
+        "cal_post_synth_delta": 1.8
+      }
+    },
+    "projected_u_core_post_synth": 290358,
+    "projected_u_core_post_route": 286456,
+    "projected_u_core_post_route_incl_untracked_est": 286801,
+    "target_post_route": 290000,
+    "hard_cap_post_route": 295000,
+    "headroom_below_target": 3544,
+    "headroom_below_hard_cap": 8544,
+    "bias_adjusted_vu47p_range": [
+      273656,
+      280156
+    ]
+  },
+  "coremark_s1_ab_uncontended": {
+    "rtl_sha256": "6941d3ef3c9875a221b26148ce18224e7ce3d592c99809041a1d33da48c61946",
+    "non_rvc_o3": {
+      "cm_mhz": 5.0644,
+      "cycles": 1974562,
+      "ipc": 1.5306,
+      "wall_seconds": 392.949,
+      "cpi_conservation_errors": 0,
+      "wall_ratio_vs_s4_m0_678s": 0.5796,
+      "pass": true
+    },
+    "rvc_o3": {
+      "cm_mhz": 5.1149,
+      "cycles": 1955079,
+      "ipc": 1.5459,
+      "wall_seconds": 369.223,
+      "cpi_conservation_errors": 0,
+      "rvc_vs_non_rvc_pct": 101.0,
+      "pass": true
+    },
+    "rvc_o2": {
+      "cm_mhz": 5.0932,
+      "cycles": 1963392,
+      "ipc": 1.6227,
+      "wall_seconds": 381.291,
+      "cpi_conservation_errors": 0
+    }
+  },
+  "single_sha_verification_matrix": {
+    "rtl_sha256": "6941d3ef3c9875a221b26148ce18224e7ce3d592c99809041a1d33da48c61946",
+    "run_s1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "cl_fursoy_n1_n2_fpga_synth_lint": {
+      "status": "PASS",
+      "configs": [
+        "N=1 -DFPGA_SYNTH",
+        "N=2 -DFPGA_SYNTH"
+      ],
+      "warnings": 0,
+      "errors": 0
+    },
+    "fursoy_s1_soc_rvv_en1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "issues_32_34_after_fix": {
+      "status": "PASS",
+      "issue32_l1d_unit_smp1": {
+        "pass": true,
+        "rc": 0,
+        "test8_line": "[PASS] Test 8 (SMP=1, Issue #29): SNOOP_GETS accepted during 4-waiter MSHR drain (4/4 rounds, max_wait=0 <= 10 cyc)",
+        "test9_line": "[PASS] Test 9 (SMP=1, Issue #32): MSHR 2 store miss granted cleanly (grants_before_mshr2=2 <= 3)"
+      },
+      "issue32_smp_2hart_lists": {
+        "pass": true,
+        "cycles": 5724,
+        "max_cycles": 50000,
+        "tags_ok": true,
+        "sb_ok": true,
+        "swmr_violations": 0,
+        "per_hart_commits": [
+          1146,
+          1528
+        ]
+      },
+      "issue33_uart_rx_tb": {
+        "pass": true,
+        "rc": 0,
+        "summary": "[PASS] fursoy_s0_uart RX FIFO unit TB: all 8 suites PASS (0 mismatches, cycles=357)"
+      },
+      "issue34_virtio_blk_tb": {
+        "pass": true,
+        "rc": 0,
+        "highlights": [
+          "[INFO] [Issue #34] QueueReady=0 sweep covered 201/201 offsets + QueueReady=0-during-dev_reset_pend_q PASS",
+          "[PASS] fursoy_s3_virtio_blk standalone TB: 0 mismatches | cycles=140528 | dma_rd=6910 | dma_wr=2259 | flushes=5 | dma_oob=0"
+        ]
+      }
+    },
+    "run_s3b_m3b_uart": {
+      "status": "PASS",
+      "uart_rx_unit_tb": "[PASS] fursoy_s0_uart RX FIFO unit TB: all 8 suites PASS (0 mismatches, cycles=357)",
+      "uart_s0_legacy_tb": "PASS",
+      "opensta_wns_ns": 0.948
+    },
+    "run_s3b_m3a_dma_test": {
+      "status": "PASS",
+      "n2_cycles": 106889,
+      "n4_cycles": 104315,
+      "swmr_violations": 0
+    },
+    "s4_m3_pf_cbo_race": {
+      "status": "PASS",
+      "smp1_s2_soc": "[S2_RESULT] pass=1 cycles=16545 oracle_ok=1 seen_pass=1 seen_fail=0 got_finish=0 swmr_viol=0",
+      "smp0_s1_soc": "[S1_RESULT] pass=1 cycles=14385 oracle_ok=1 seen_pass=1 seen_fail=0 got_finish=0"
+    },
+    "guard_c_zicbom_smp_n2_n4": {
+      "status": "PASS",
+      "n2_cycles": 41990,
+      "n4_cycles": 41830,
+      "backing_dram_oracle_ok": true,
+      "virtio_blk_dma_beats": {
+        "rd": 32,
+        "wr": 32
+      },
+      "swmr_violations": 0
+    },
+    "s4_m3_issues_29_30_31": {
+      "status": "PASS",
+      "issue29_l1d_unit_test8": "[PASS] Test 8 (SMP=1, Issue #29): SNOOP_GETS accepted during 4-waiter MSHR drain (4/4 rounds, max_wait=0 <= 10 cyc)",
+      "issue29_smp_2hart": "[SMP_SUMMARY] pass=1 lat=4 cycles=15075 h0_commits=10338 h1_commits=18472 h0_max_gap=96 h1_max_gap=64 swmr_viol=0 data_viol=0",
+      "issue30_lat_2_11_all_pass": true,
+      "issue31_lat_2_11_all_pass": true
+    },
+    "s4_issues_directed_4suites": {
+      "issue12_mmio_fp": {
+        "status": "PASS",
+        "cycles": 2576,
+        "sb_ok": true,
+        "swmr_violations": 0
+      },
+      "issue10_hpm_ser": {
+        "status": "PASS",
+        "cycles": 806,
+        "sb_ok": true,
+        "swmr_violations": 0
+      },
+      "issue24_fence_sv39": {
+        "status": "PASS",
+        "cycles": 30783,
+        "sb_ok": true,
+        "swmr_violations": 0
+      },
+      "issue9_14_smp": {
+        "status": "PASS",
+        "cycles": 89966,
+        "sb_ok": true,
+        "swmr_violations": 0
+      }
+    },
+    "s4_m2_store_starve_6phase": {
+      "status": "pass",
+      "cycles": 33554,
+      "max_cycles": 50000,
+      "sb_ok": true,
+      "swmr_violations": 0
+    },
+    "s35_e4_repros": {
+      "status": "PASS",
+      "passed": 12,
+      "total": 12,
+      "fuzz_50k_mismatches": 0
+    },
+    "s35_deadlock_repros": {
+      "status": "PASS",
+      "passed": 4,
+      "total": 4,
+      "trt_drops": 0,
+      "amo_evicts": 0
+    },
+    "rvwmo_litmus_n2_10k": {
+      "status": "PASS",
+      "patterns": "8/8 x 10,000",
+      "forbidden": 0,
+      "cycles": 34167645,
+      "aggregate_ipc": 1.6041,
+      "swmr_violations": 0,
+      "swmr_pct": 100.0,
+      "wall_seconds": 5981.9
+    },
+    "rvwmo_litmus_n4_1k_smoke": {
+      "status": "PASS",
+      "patterns": "8/8 x 1,000",
+      "forbidden": 0,
+      "cycles": 3957361,
+      "aggregate_ipc": 1.7796,
+      "swmr_violations": 0,
+      "swmr_pct": 100.0,
+      "wall_seconds": 1592.4
+    }
+  }
+}

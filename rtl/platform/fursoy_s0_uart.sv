@@ -263,8 +263,8 @@ module fursoy_s0_uart #(
                     end else begin
                         // Load access
                         rsp_data_q <= {24'b0, read_byte};
-                        // Reading IIR clears pending THRE interrupt ONLY when THRE was reported (not RX)
-                        if ((reg_offset == 12'h008) && !rx_irq_pend) begin
+                        // Reading IIR clears pending THRE interrupt ONLY when THRE was actually reported
+                        if ((reg_offset == 12'h008) && !rx_irq_pend && tx_irq_pend) begin
                             thrempty_irq_pending_q <= 1'b0;
                         end
                     end

@@ -1476,6 +1476,100 @@ static void test_issue29_snoop_gets_during_mshr_drain() {
                 max_gets_wait);
 }
 
+static void test_issue32_mshr_bus_fairness() {
+    L1dHarness h;
+    h.reset();
+
+    // Hold bus_rd_req_ready_i=0 so MSHR 0 (load), MSHR 1 (load), and MSHR 2 (store)
+    // all queue in MSHR_WAIT_BUS simultaneously.
+    const uint64_t line0 = 0x80520000ULL;
+    const uint64_t line1 = 0x80520040ULL;
+    const uint64_t line2 = 0x80520080ULL; // store miss -> MSHR 2
+
+    auto issue_load_miss_stalled = [&](uint64_t pa, uint8_t lq_idx, uint8_t rob_idx) {
+        bool sent = false;
+        for (int cyc = 0; cyc < 16 && !sent; cyc++) {
+            h.clear_inputs();
+            h.dut.bus_rd_req_ready_i = 0;
+            h.dut.load0_req_valid_i = 1;
+            h.dut.load0_req_pa_i    = pa;
+            h.dut.load0_req_lq_idx_i = lq_idx;
+            h.dut.load0_req_size_i  = SZ_D;
+            h.dut.load0_req_rob_idx_i = rob_idx;
+            h.dut.load0_req_rob_epoch_i = 1;
+            h.dut.eval();
+            if (h.dut.load0_req_ready_o) sent = true;
+            h.tick();
+        }
+        assert(sent && "Issue #32 setup: load miss did not launch");
+        // Advance 1 cycle so M2 allocates MSHR into MSHR_WAIT_BUS
+        h.clear_inputs();
+        h.dut.bus_rd_req_ready_i = 0;
+        h.tick();
+    };
+
+    issue_load_miss_stalled(line0, 0, 1);
+    issue_load_miss_stalled(line1, 1, 2);
+
+    // Now allocate MSHR 2 via a store miss while bus_rd_req_ready_i stays 0
+    {
+        bool allocated = false;
+        for (int cyc = 0; cyc < 16 && !allocated; cyc++) {
+            h.clear_inputs();
+            h.dut.bus_rd_req_ready_i  = 0;
+            h.dut.store_drain_valid_i = 1;
+            h.dut.store_drain_urgent_i = 1;
+            h.dut.store_drain_sq_idx_i = 0;
+            h.dut.store_drain_pa_i    = line2;
+            h.dut.store_drain_mask_i  = 0xFF;
+            h.dut.store_drain_data_i  = 0x123456789ABCDEF0ULL;
+            h.dut.eval();
+            if (h.dut.store_drain_ready_o) allocated = true;
+            h.tick();
+        }
+        assert(allocated && "Issue #32 setup: store miss did not allocate MSHR 2");
+    }
+
+    // Now release bus_rd_req_ready_i=1 with continuous fresh load misses refilling slots 0/1
+    // whenever either completes! Under fixed priority 0>1>2>3, MSHR 2 starves (>3 grants);
+    // under RR arbitration, MSHR 2 MUST receive a bus grant within <= 3 bus grants!
+    int total_grants = 0;
+    int grants_before_mshr2 = -1;
+    uint64_t next_fresh_line = 0x80530000ULL;
+    uint8_t next_lq = 2;
+    for (int cyc = 0; cyc < 80 && grants_before_mshr2 < 0; cyc++) {
+        h.clear_inputs();
+        // Throttle bus_rd_req_ready_i=1 every 4 cycles so fast refills finish and re-allocate MSHR 0/1!
+        h.dut.bus_rd_req_ready_i = ((cyc % 4) == 0) ? 1 : 0;
+        // Continuously feed fresh cold load misses so MSHR 0/1 immediately refill on completion
+        h.dut.load0_req_valid_i = 1;
+        h.dut.load0_req_pa_i    = next_fresh_line;
+        h.dut.load0_req_lq_idx_i = next_lq;
+        h.dut.load0_req_size_i  = SZ_D;
+        h.dut.load0_req_rob_idx_i = uint8_t(3 + (next_lq & 0xF));
+        h.dut.load0_req_rob_epoch_i = 1;
+        h.dut.eval();
+        if (h.dut.bus_rd_req_valid_o && h.dut.bus_rd_req_ready_i) {
+            if (h.dut.bus_rd_req_tag_o == 2) {
+                grants_before_mshr2 = total_grants;
+            }
+            total_grants++;
+        }
+        if (h.dut.load0_req_ready_o) {
+            next_fresh_line += 64ULL;
+            next_lq = uint8_t(2 + ((next_lq - 1) % 12));
+        }
+        h.tick();
+    }
+    if (grants_before_mshr2 < 0 || grants_before_mshr2 > 3) {
+        std::fprintf(stderr, "  [FAIL] Test 9 (SMP=%d, Issue #32): MSHR 2 starved! grants_before_mshr2=%d total_grants=%d (expected <= 3)\n",
+                     TEST_SMP_EN, grants_before_mshr2, total_grants);
+        std::exit(1);
+    }
+    std::printf("  [PASS] Test 9 (SMP=%d, Issue #32): MSHR 2 store miss granted cleanly (grants_before_mshr2=%d <= 3)\n",
+                TEST_SMP_EN, grants_before_mshr2);
+}
+
 int main() {
     std::printf("=== Fursoy S3A-M2b Standalone fursoy_s1_l1d Sync-SRAM Unit & Torture Suite (SMP=%d) ===\n", TEST_SMP_EN);
     test_i1_and_dual_load_arb();
@@ -1486,6 +1580,7 @@ int main() {
     test_s3a_m3_stride_prefetcher();
     test_s3b_m2b_cbo_zero();
     test_issue29_snoop_gets_during_mshr_drain();
+    test_issue32_mshr_bus_fairness();
     for (uint32_t s = 0; s < 5; s++) {
         test_random_torture(0x3A2B0001u + s * 0x101u + uint32_t(TEST_SMP_EN) * 0x99u);
     }

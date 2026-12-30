@@ -825,6 +825,143 @@ int main(int argc, char **argv) {
                   << " blk_rsp=" << hit_blk_rsp << ")\n";
     }
 
+    // =========================================================================
+    // 14. Issue #34: Exhaustive 0..200-Cycle Mid-Write QueueReady=0 Stop/Restart
+    //     Sweep + QueueReady=0 During dev_reset_pend_q==1 Guard
+    // =========================================================================
+    {
+        int total_qready_sweeps = 0;
+        for (int delay_cyc = 0; delay_cyc <= 200; delay_cyc++) {
+            tb.reset();
+            tb.stress_backpressure = false;
+            tb.fixed_dma_delay = 2;
+            tb.fixed_blk_delay = 2;
+            tb.init_device(vq, 64);
+
+            // Prepare 2-sector BLK_T_OUT write (1024B) to sectors 12..13
+            uint64_t bpa = DRAM_BASE + 0x032000;
+            for (int k = 0; k < 1024; k++) tb.dram[bpa - DRAM_BASE + k] = uint8_t((0xA1 + k * 7 + delay_cyc) & 0xFF);
+            tb.dram_wr32(hdr_pa + 0, BLK_T_OUT);
+            tb.dram_wr32(hdr_pa + 4, 0);
+            tb.dram_wr64(hdr_pa + 8, 12);
+            tb.dram_wr8(st_pa, 0xFF);
+            tb.write_desc(vq, 0, hdr_pa, 16, DESC_F_NEXT, 1);
+            tb.write_desc(vq, 1, bpa, 1024, DESC_F_NEXT, 2);
+            tb.write_desc(vq, 2, st_pa, 1, DESC_F_WRITE, 0);
+            tb.dram_wr16(vq.avail_pa + 4, 0);
+            tb.dram_wr16(vq.avail_pa + 2, 1);
+            tb.mmio_wr32(0x050, 0);
+
+            for (int c = 0; c < delay_cyc; c++) tb.step();
+
+            // Write QueueReady = 0 (0x044) mid-flight, then read back QueueReady!
+            tb.mmio_wr32(0x044, 0);
+            uint32_t qr_rb = tb.mmio_rd32(0x044);
+
+            // Immediately after QueueReady=0 completes (and readback returns 0), zero new
+            // DMA/blk requests and zero disk/DRAM mutations may occur!
+            std::vector<uint8_t> dram_snap = tb.dram;
+            std::vector<uint8_t> disk_snap = tb.disk;
+            tb.spurious_dma_reqs = 0;
+            tb.spurious_blk_reqs = 0;
+            tb.monitor_no_new_reqs = true;
+            for (int e = 0; e < 24; e++) tb.step();
+            tb.monitor_no_new_reqs = false;
+
+            bool stop_ok = (qr_rb == 0u) &&
+                           (tb.spurious_dma_reqs == 0) &&
+                           (tb.spurious_blk_reqs == 0) &&
+                           tb.dma_q.empty() && tb.blk_q.empty() &&
+                           (tb.dram == dram_snap) && (tb.disk == disk_snap);
+            if (!stop_ok) {
+                std::cerr << "[ADV-FAIL] [Issue #34] QueueReady=0 stop failed at delay_cyc=" << delay_cyc
+                          << " qr_rb=" << qr_rb
+                          << " spur_dma=" << tb.spurious_dma_reqs
+                          << " spur_blk=" << tb.spurious_blk_reqs
+                          << " dma_q=" << tb.dma_q.size()
+                          << " blk_q=" << tb.blk_q.size()
+                          << " dram_eq=" << (tb.dram == dram_snap)
+                          << " disk_eq=" << (tb.disk == disk_snap) << "\n";
+                adv_failures++;
+                if (!repro_mode) std::exit(1);
+                break;
+            }
+
+            // Re-enable QueueReady = 1 without full device reset, reset ring indices to 0,
+            // and submit a clean follow-up request!
+            tb.mmio_wr32(0x064, 3); // clear any prior IRQ
+            tb.dram_wr16(vq.avail_pa + 2, 0);
+            tb.dram_wr16(vq.used_pa + 2, 0);
+            vq.avail_idx = 0;
+            vq.seen_used = 0;
+            tb.mmio_wr32(0x044, 1);
+            CHECK(tb.mmio_rd32(0x044) == 1u, "[Issue #34] QueueReady readback != 1 after restart");
+
+            if ((delay_cyc % 10) == 0) {
+                // Follow-up IN read of sector 5
+                tb.dram_wr32(hdr_pa + 0, BLK_T_IN);
+                tb.dram_wr64(hdr_pa + 8, 5);
+                tb.dram_wr8(st_pa, 0xFF);
+                tb.submit_and_wait(vq, {{hdr_pa, 16, 0}, {buf_in, 512, DESC_F_WRITE}, {st_pa, 1, DESC_F_WRITE}});
+                adv_check(tb.dram_rd8(st_pa) == BLK_S_OK &&
+                          std::memcmp(&tb.dram[buf_in - DRAM_BASE], &tb.disk[5 * 512], 512) == 0,
+                          "[Issue #34] Post-restart IN request failed");
+            } else if ((delay_cyc % 10) == 5) {
+                // Follow-up OUT write to sector 15 (check exact single write, no corruption!)
+                std::vector<uint8_t> sec15(512);
+                for (int k = 0; k < 512; k++) sec15[k] = uint8_t((0x5D + k * 3 + delay_cyc) & 0xFF);
+                std::memcpy(&tb.dram[bpa - DRAM_BASE], sec15.data(), 512);
+                tb.dram_wr32(hdr_pa + 0, BLK_T_OUT);
+                tb.dram_wr64(hdr_pa + 8, 15);
+                tb.dram_wr8(st_pa, 0xFF);
+                tb.submit_and_wait(vq, {{hdr_pa, 16, 0}, {bpa, 512, 0}, {st_pa, 1, DESC_F_WRITE}});
+                adv_check(tb.dram_rd8(st_pa) == BLK_S_OK &&
+                          std::memcmp(&tb.disk[15 * 512], sec15.data(), 512) == 0,
+                          "[Issue #34] Post-restart OUT request failed");
+            }
+            total_qready_sweeps++;
+        }
+
+        // 14b. QueueReady=0 while dev_reset_pend_q == 1 MUST NOT corrupt pending reset drain!
+        tb.reset();
+        tb.stress_backpressure = false;
+        tb.fixed_dma_delay = 6;
+        tb.fixed_blk_delay = 6;
+        tb.init_device(vq, 64);
+        tb.dram_wr32(hdr_pa + 0, BLK_T_IN);
+        tb.dram_wr64(hdr_pa + 8, 5);
+        tb.dram_wr8(st_pa, 0xFF);
+        tb.write_desc(vq, 0, hdr_pa, 16, DESC_F_NEXT, 1);
+        tb.write_desc(vq, 1, buf_in, 512, uint16_t(DESC_F_NEXT | DESC_F_WRITE), 2);
+        tb.write_desc(vq, 2, st_pa, 1, DESC_F_WRITE, 0);
+        tb.dram_wr16(vq.avail_pa + 4, 0);
+        tb.dram_wr16(vq.avail_pa + 2, 1);
+        tb.mmio_wr32(0x050, 0);
+        // Step until DMA is in flight (3 cycles)
+        for (int c = 0; c < 3; c++) tb.step();
+        // Trigger Status=0 reset -> sets dev_reset_pend_q=1 (status reads 0x80 while draining)
+        tb.mmio_wr32(0x070, 0);
+        // Immediately write QueueReady=0 while dev_reset_pend_q==1!
+        tb.mmio_wr32(0x044, 0);
+        int dw = 0;
+        while (tb.mmio_rd32(0x070) != 0 && dw++ < 40) tb.step();
+        adv_check(tb.mmio_rd32(0x070) == 0u && tb.dma_q.empty() && tb.blk_q.empty(),
+                  "[Issue #34b] QueueReady=0 during dev_reset_pend_q==1 broke reset drain");
+        tb.fixed_dma_delay = 1;
+        tb.fixed_blk_delay = 1;
+        tb.init_device(vq, 64);
+        tb.dram_wr32(hdr_pa + 0, BLK_T_IN);
+        tb.dram_wr64(hdr_pa + 8, 5);
+        tb.dram_wr8(st_pa, 0xFF);
+        tb.submit_and_wait(vq, {{hdr_pa, 16, 0}, {buf_in, 512, DESC_F_WRITE}, {st_pa, 1, DESC_F_WRITE}});
+        adv_check(tb.dram_rd8(st_pa) == BLK_S_OK &&
+                  std::memcmp(&tb.dram[buf_in - DRAM_BASE], &tb.disk[5 * 512], 512) == 0,
+                  "[Issue #34b] Post-reset follow-up IN failed after QueueReady=0 during reset");
+
+        std::cout << "[INFO] [Issue #34] QueueReady=0 sweep covered " << total_qready_sweeps
+                  << "/201 offsets + QueueReady=0-during-dev_reset_pend_q PASS\n";
+    }
+
     if (adv_failures > 0) {
         std::cerr << "[FAIL] Adversarial suite recorded " << adv_failures << " failure(s)\n";
         return 1;

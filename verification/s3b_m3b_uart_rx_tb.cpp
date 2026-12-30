@@ -159,7 +159,43 @@ int main(int argc, char **argv) {
     CHECK(tb.dut.irq_o == 0, "THRE IRQ did not clear after IIR==0x02 read");
     CHECK(tb.rd(0x08) == 0x01, "IIR != 0x01 after THRE cleared");
 
-    std::cout << "[PASS] fursoy_s0_uart RX FIFO unit TB: all 7 suites PASS (0 mismatches, cycles="
+    // 8. Issue #33: Cycle-64 (tx_timer_q == 1) IIR read MUST NOT suppress THRE IRQ on cycle 65!
+    tb.reset();
+    tb.wr(0x04, 0x02); // ETBEI = 1 (sets thrempty_irq_pending_q=1)
+    CHECK(tb.rd(0x08) == 0x02, "Issue #33 setup: initial IIR != 0x02");
+    CHECK(tb.dut.irq_o == 0, "Issue #33 setup: IRQ not cleared after IIR==0x02");
+
+    // Issue THR write on a single exact clock edge (tx_timer_q <= 64 on this posedge!)
+    tb.dut.req_valid_i      = 1;
+    tb.dut.req_store_i      = 1;
+    tb.dut.req_addr_i       = UART_BASE + 0x00;
+    tb.dut.req_size_i       = 2;
+    tb.dut.req_store_data_i = 'A';
+    tb.dut.rsp_ready_i      = 1;
+    tb.tick(); // cycle 1: tx_timer_q becomes 64, thrempty_irq_pending_q=0, rsp_valid_q=1
+    tb.dut.req_valid_i = 0;
+    // Advance 63 more cycles so tx_timer_q decrements 64 -> 1 (63 ticks -> tx_timer_q == 1!)
+    for (int c = 0; c < 63; c++) tb.tick();
+    CHECK(tb.dut.irq_o == 0, "Issue #33: irq_o asserted prematurely at tx_timer_q==1");
+
+    // On exact cycle 64 (tx_timer_q == 1), read IIR!
+    // IIR read MUST return 0x01 (no IRQ yet), AND on cycle 65 (next posedge) tx_timer_q 1->0
+    // MUST set thrempty_irq_pending_q=1 -> irq_o == 1 and subsequent IIR == 0x02!
+    tb.dut.req_valid_i = 1;
+    tb.dut.req_store_i = 0;
+    tb.dut.req_addr_i  = UART_BASE + 0x08;
+    tb.dut.req_size_i  = 2;
+    tb.dut.rsp_ready_i = 1;
+    tb.tick(); // cycle 64->65 posedge: tx_timer_q==1 -> 0 AND IIR read fires simultaneously!
+    tb.dut.req_valid_i = 0;
+    uint8_t iir_c64 = uint8_t(tb.dut.rsp_data_o & 0xFFu);
+    CHECK(iir_c64 == 0x01, "Issue #33: cycle-64 IIR read did not return 0x01");
+    CHECK(tb.dut.irq_o == 1, "Issue #33 FAIL: cycle-64 IIR read dropped cycle-65 THRE IRQ (irq_o == 0)!");
+    tb.tick(); // clear rsp_valid_q from cycle-64 read
+    CHECK(tb.rd(0x08) == 0x02, "Issue #33 FAIL: cycle-65 IIR != 0x02 after cycle-64 IIR read!");
+    CHECK(tb.dut.irq_o == 0, "Issue #33: IRQ did not clear after reading IIR==0x02");
+
+    std::cout << "[PASS] fursoy_s0_uart RX FIFO unit TB: all 8 suites PASS (0 mismatches, cycles="
               << tb.cycles << ")\n";
     return 0;
 }

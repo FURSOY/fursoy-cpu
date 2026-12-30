@@ -175,6 +175,7 @@ module fursoy_s3_virtio_blk #(
     logic [63:0] q_used_q;
     logic        notify_pend_q;
     logic        dev_reset_pend_q;
+    logic        queue_stop_q;
     logic        reset_wait_dma_q;
     logic        reset_wait_blk_q;
 
@@ -204,7 +205,7 @@ module fursoy_s3_virtio_blk #(
 
     wire [31:0] wdata_32 = req_addr_i[2] ? req_store_data_i[63:32] : req_store_data_i[31:0];
 
-    assign req_ready_o    = !rsp_valid_q;
+    assign req_ready_o    = !rsp_valid_q && !queue_stop_q;
     wire   req_fire       = req_valid_i && req_ready_o;
     assign access_error_o = req_fire && !valid_access;
 
@@ -375,7 +376,7 @@ module fursoy_s3_virtio_blk #(
                       (chain_cnt_q < queue_num_q[6:0]) &&
                       range_in_dram(desc_entry_addr, 32'd16);
 
-    // Drive Coherent DMA Master Outputs (unconditionally gated by !dev_reset_pend_q)
+    // Drive Coherent DMA Master Outputs (unconditionally gated by !(dev_reset_pend_q || queue_stop_q))
     always_comb begin
         dma_req_valid_o = 1'b0;
         dma_req_write_o = 1'b0;
@@ -383,7 +384,7 @@ module fursoy_s3_virtio_blk #(
         dma_req_wdata_o = 512'd0;
         dma_req_wstrb_o = 64'd0;
 
-        if (!dev_reset_pend_q) begin
+        if (!(dev_reset_pend_q || queue_stop_q)) begin
             if (used_idx_phase_q == 2'd1) begin
                 dma_req_valid_o = 1'b1;
                 dma_req_write_o = 1'b1;
@@ -446,7 +447,7 @@ module fursoy_s3_virtio_blk #(
         end
     end
 
-    // Drive Backing-Store Sector Outputs (unconditionally gated by !dev_reset_pend_q)
+    // Drive Backing-Store Sector Outputs (unconditionally gated by !(dev_reset_pend_q || queue_stop_q))
     always_comb begin
         blk_req_valid_o  = 1'b0;
         blk_req_write_o  = 1'b0;
@@ -455,7 +456,7 @@ module fursoy_s3_virtio_blk #(
         blk_req_beat_o   = beat_q;
         blk_req_wdata_o  = sec_buf_q;
 
-        if (!dev_reset_pend_q && (used_idx_phase_q == 2'd0)) begin
+        if (!(dev_reset_pend_q || queue_stop_q) && (used_idx_phase_q == 2'd0)) begin
             case (state_q)
                 ST_BLK_FLUSH: begin
                     blk_req_valid_o = 1'b1;
@@ -493,7 +494,7 @@ module fursoy_s3_virtio_blk #(
                              (state_q == ST_OUT_BLK_WR_W));
     wire dma_still_inflight = (awaiting_dma_rsp && !dma_rsp_valid_i) || (dma_req_valid_o && dma_req_ready_i);
     wire blk_still_inflight = (awaiting_blk_rsp && !blk_rsp_valid_i) || (blk_req_valid_o && blk_req_ready_i);
-    wire used_idx_complete  = !dev_reset_pend_q && (used_idx_phase_q == 2'd2) && dma_rsp_valid_i;
+    wire used_idx_complete  = !(dev_reset_pend_q || queue_stop_q) && (used_idx_phase_q == 2'd2) && dma_rsp_valid_i;
 
     // =========================================================================
     // 3. Sequential MMIO + DMA State Machine
@@ -512,6 +513,7 @@ module fursoy_s3_virtio_blk #(
             q_used_q         <= 64'd0;
             notify_pend_q    <= 1'b0;
             dev_reset_pend_q <= 1'b0;
+            queue_stop_q     <= 1'b0;
             reset_wait_dma_q <= 1'b0;
             reset_wait_blk_q <= 1'b0;
 
@@ -558,8 +560,8 @@ module fursoy_s3_virtio_blk #(
             // -----------------------------------------------------------------
             // B. DMA & Virtqueue FSM Progression
             // -----------------------------------------------------------------
-            if (dev_reset_pend_q) begin
-                // Drain genuinely pending external DMA/blk responses before releasing Status=0
+            if (dev_reset_pend_q || queue_stop_q) begin
+                // Drain genuinely pending external DMA/blk responses before releasing Status=0 or QueueReady=0
                 logic next_wait_dma, next_wait_blk;
                 next_wait_dma    = reset_wait_dma_q && !dma_rsp_valid_i;
                 next_wait_blk    = reset_wait_blk_q && !blk_rsp_valid_i;
@@ -568,8 +570,11 @@ module fursoy_s3_virtio_blk #(
                 if (!next_wait_dma && !next_wait_blk) begin
                     state_q          <= ST_IDLE;
                     used_idx_phase_q <= 2'd0;
-                    dev_reset_pend_q <= 1'b0;
-                    status_q         <= 8'd0;
+                    queue_stop_q     <= 1'b0;
+                    if (dev_reset_pend_q) begin
+                        dev_reset_pend_q <= 1'b0;
+                        status_q         <= 8'd0;
+                    end
                 end
             end else if (used_idx_phase_q == 2'd1) begin
                 if (dma_req_ready_i) begin
@@ -1166,11 +1171,22 @@ module fursoy_s3_virtio_blk #(
                                 end
                             end
                             12'h044: begin
-                                if (queue_sel_q == 4'd0) begin
+                                if ((queue_sel_q == 4'd0) && !dev_reset_pend_q) begin
                                     queue_ready_q <= wdata_32[0];
                                     if (!wdata_32[0]) begin
                                         last_avail_idx_q <= 16'd0;
                                         notify_pend_q    <= 1'b0;
+                                        state_q          <= ST_IDLE;
+                                        used_idx_phase_q <= 2'd0;
+                                        if (dma_still_inflight || blk_still_inflight) begin
+                                            queue_stop_q     <= 1'b1;
+                                            reset_wait_dma_q <= dma_still_inflight;
+                                            reset_wait_blk_q <= blk_still_inflight;
+                                        end else begin
+                                            queue_stop_q     <= 1'b0;
+                                            reset_wait_dma_q <= 1'b0;
+                                            reset_wait_blk_q <= 1'b0;
+                                        end
                                     end
                                 end
                             end
@@ -1203,6 +1219,7 @@ module fursoy_s3_virtio_blk #(
                                     notify_pend_q    <= 1'b0;
                                     state_q          <= ST_IDLE;
                                     used_idx_phase_q <= 2'd0;
+                                    queue_stop_q     <= 1'b0;
                                     if (pend_dma || pend_blk) begin
                                         // Hold non-zero status until genuinely pending external responses drain cleanly
                                         status_q         <= 8'h80;
@@ -1235,12 +1252,12 @@ module fursoy_s3_virtio_blk #(
 
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i) begin
-        if (!rst_i && dev_reset_pend_q) begin
+        if (!rst_i && (dev_reset_pend_q || queue_stop_q)) begin
             if (dma_req_valid_o) begin
-                $fatal(1, "fursoy_s3_virtio_blk: dma_req_valid_o asserted while dev_reset_pend_q=1");
+                $fatal(1, "fursoy_s3_virtio_blk: dma_req_valid_o asserted while dev_reset_pend_q/queue_stop_q=1");
             end
             if (blk_req_valid_o) begin
-                $fatal(1, "fursoy_s3_virtio_blk: blk_req_valid_o asserted while dev_reset_pend_q=1");
+                $fatal(1, "fursoy_s3_virtio_blk: blk_req_valid_o asserted while dev_reset_pend_q/queue_stop_q=1");
             end
         end
     end

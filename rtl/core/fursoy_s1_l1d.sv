@@ -1637,22 +1637,45 @@ module fursoy_s1_l1d
                                             (load1_m1_launch && !same_dw_loads ? 2'd1 : 2'd0);
 
     // =========================================================================
-    // External Bus Interface Logic
+    // External Bus Interface Logic (Issue #32: Round-Robin MSHR Bus Arbitration)
     // =========================================================================
+    logic [1:0] bus_req_first_q;
     logic [1:0] bus_req_mshr_idx;
     logic       bus_req_mshr_found;
+    logic [3:0] mshr_wb_vec;
 
     always_comb begin
-        bus_req_mshr_idx   = 2'd0;
-        bus_req_mshr_found = 1'b0;
         for (int i = 0; i < MSHR_DEPTH; i++) begin
-            if (mshr_q[i].valid && (mshr_q[i].state == MSHR_WAIT_BUS)) begin
-                if (!bus_req_mshr_found) begin
-                    bus_req_mshr_idx   = 2'(i);
-                    bus_req_mshr_found = 1'b1;
-                end
-            end
+            mshr_wb_vec[i] = mshr_q[i].valid && (mshr_q[i].state == MSHR_WAIT_BUS);
         end
+        bus_req_mshr_found = |mshr_wb_vec;
+        bus_req_mshr_idx   = 2'd0;
+        case (bus_req_first_q)
+            2'd0: begin
+                if      (mshr_wb_vec[0]) bus_req_mshr_idx = 2'd0;
+                else if (mshr_wb_vec[1]) bus_req_mshr_idx = 2'd1;
+                else if (mshr_wb_vec[2]) bus_req_mshr_idx = 2'd2;
+                else if (mshr_wb_vec[3]) bus_req_mshr_idx = 2'd3;
+            end
+            2'd1: begin
+                if      (mshr_wb_vec[1]) bus_req_mshr_idx = 2'd1;
+                else if (mshr_wb_vec[2]) bus_req_mshr_idx = 2'd2;
+                else if (mshr_wb_vec[3]) bus_req_mshr_idx = 2'd3;
+                else if (mshr_wb_vec[0]) bus_req_mshr_idx = 2'd0;
+            end
+            2'd2: begin
+                if      (mshr_wb_vec[2]) bus_req_mshr_idx = 2'd2;
+                else if (mshr_wb_vec[3]) bus_req_mshr_idx = 2'd3;
+                else if (mshr_wb_vec[0]) bus_req_mshr_idx = 2'd0;
+                else if (mshr_wb_vec[1]) bus_req_mshr_idx = 2'd1;
+            end
+            default: begin
+                if      (mshr_wb_vec[3]) bus_req_mshr_idx = 2'd3;
+                else if (mshr_wb_vec[0]) bus_req_mshr_idx = 2'd0;
+                else if (mshr_wb_vec[1]) bus_req_mshr_idx = 2'd1;
+                else if (mshr_wb_vec[2]) bus_req_mshr_idx = 2'd2;
+            end
+        endcase
     end
 
     wire cbo_nc_rd_req = (cbo_state_q == CBO_NC_RD_REQ);
@@ -1914,7 +1937,8 @@ module fursoy_s1_l1d
                         mshr_is_pf_q[gm] <= 1'b0;
                     end
 
-                    if (bus_rd_req_valid_o && bus_rd_req_ready_i && (bus_req_mshr_idx == mshr_idx_t'(gm))) begin
+                    if (!cbo_nc_rd_req && bus_req_mshr_found && bus_rd_req_ready_i &&
+                        (bus_req_mshr_idx == mshr_idx_t'(gm))) begin
                         mshr_q[gm].state <= MSHR_REQ_SENT;
                     end
 
@@ -2379,7 +2403,13 @@ module fursoy_s1_l1d
             cbo_rsp_valid_q          <= 1'b0;
             cbo_rdata_q              <= 64'd0;
             cbo_local_wb_sent_q      <= 1'b0;
+            bus_req_first_q          <= 2'd0;
         end else begin
+            // Issue #32: Rotate MSHR bus-request priority strictly on accepted MSHR bus grant
+            if (!cbo_nc_rd_req && bus_req_mshr_found && bus_rd_req_ready_i) begin
+                bus_req_first_q <= bus_req_mshr_idx + 2'd1;
+            end
+
             // Stage M1 -> M2 Demand Load Pipeline Advance
             m2_l0_q.valid     <= load0_m1_launch;
             m2_l0_q.lq_idx    <= load0_req_lq_idx_i;
