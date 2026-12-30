@@ -394,10 +394,10 @@ module fursoy_s1_lsu_disambig
 
         l0_exc_o   = |(comp_l0_oh & lq_comp_exc_vec);
         l0_is_fp_o = |(comp_l0_oh & lq_is_fp_i);
-        l0_is_lr_o = |(comp_l0_oh & lq_is_lr_i);
+        l0_is_lr_o = |(comp_l0_oh & lq_is_lr_i & ~lq_comp_exc_vec);
         l1_exc_o   = |(comp_l1_oh & lq_comp_exc_vec);
         l1_is_fp_o = |(comp_l1_oh & lq_is_fp_i);
-        l1_is_lr_o = |(comp_l1_oh & lq_is_lr_i);
+        l1_is_lr_o = |(comp_l1_oh & lq_is_lr_i & ~lq_comp_exc_vec);
         l0_rob_idx_o = '0; l0_epoch_o = '0; l0_preg_o = '0; l0_cause_o = 5'd0; l0_prd_fp_o = '0; l0_pa_o = 56'd0; l0_size_o = MEM_SIZE_BYTE;
         l1_rob_idx_o = '0; l1_epoch_o = '0; l1_preg_o = '0; l1_cause_o = 5'd0; l1_prd_fp_o = '0; l1_pa_o = 56'd0; l1_size_o = MEM_SIZE_BYTE;
 

@@ -35,6 +35,14 @@
 .equ LINE_BAR1,     0x80500640
 .equ LINE_BAR2,     0x80500680
 .equ LINE_BAR3,     0x805006C0
+.equ LINE_BAR4,     0x80500700
+.equ LINE_BAR5,     0x80500740
+.equ LINE_BAR6,     0x80500780
+.equ LINE_LR_A,     0x80500800
+.equ LINE_LR_B,     0x80500840
+.equ LINE_SAMELINE, 0x80500900
+.equ LINE_LOCK,     0x80500A00
+.equ LINE_LOCK_CNT, 0x80500A40
 
 .equ NUM_ROUNDS,    32
 
@@ -210,6 +218,134 @@ _start:
     li   a0, LINE_BAR3
     call barrier_2h
 
+    /* =========================================================================
+     * Phase 4 (Issue #28a): 32 rounds, lr.d polling variant
+     * ========================================================================= */
+    li   a4, 1
+    li   a5, NUM_ROUNDS
+    li   s2, LINE_LR_A
+    li   s3, LINE_LR_B
+    bnez s0, .Lp4_h1
+
+.Lp4_h0_loop:
+    sd   a4, 0(s2)
+    .balign 8
+.Lp4_h0_poll:
+    lr.d a0, (s3)
+    ld   a2, 64(s3)
+    bne  a0, a4, .Lp4_h0_poll
+    addi a4, a4, 1
+    ble  a4, a5, .Lp4_h0_loop
+
+    la   a0, msg_p4_pass
+    call uart_puts
+    j    .Lp4_done
+
+.Lp4_h1:
+.Lp4_h1_loop:
+.Lp4_h1_poll:
+    lr.d t0, (s2)
+    bne  t0, a4, .Lp4_h1_poll
+    sd   a4, 0(s3)
+    addi a4, a4, 1
+    ble  a4, a5, .Lp4_h1_loop
+
+.Lp4_done:
+    li   a0, LINE_BAR4
+    call barrier_2h
+
+    /* =========================================================================
+     * Phase 5 (Issue #28b): 32 rounds, dual-hart same-line barrier without fence
+     * ========================================================================= */
+    li   a4, 1
+    li   a5, NUM_ROUNDS
+    li   s2, LINE_SAMELINE
+    bnez s0, .Lp5_h1
+
+.Lp5_h0_loop:
+    sd   a4, 0(s2)              /* Hart 0 slot at +0 on shared 64B line */
+    .balign 8
+.Lp5_h0_poll:
+    ld   a0, 8(s2)              /* Poll Hart 1 slot at +8 on SAME 64B line */
+    blt  a0, a4, .Lp5_h0_poll
+    addi a4, a4, 1
+    ble  a4, a5, .Lp5_h0_loop
+
+    la   a0, msg_p5_pass
+    call uart_puts
+    j    .Lp5_done
+
+.Lp5_h1:
+.Lp5_h1_loop:
+    sd   a4, 8(s2)              /* Hart 1 slot at +8 on shared 64B line */
+    .balign 8
+.Lp5_h1_poll:
+    ld   t0, 0(s2)              /* Poll Hart 0 slot at +0 on SAME 64B line */
+    blt  t0, a4, .Lp5_h1_poll
+    addi a4, a4, 1
+    ble  a4, a5, .Lp5_h1_loop
+
+.Lp5_done:
+    li   a0, LINE_BAR5
+    call barrier_2h
+
+    /* =========================================================================
+     * Phase 6 (Issue #28c): 32 rounds, spinlock release (sd zero) + tight poll
+     *                       vs remote amoswap.d.aq acquirer
+     * ========================================================================= */
+    li   a4, 1
+    li   a5, NUM_ROUNDS
+    li   s2, LINE_LOCK
+    li   s3, LINE_LOCK_CNT
+    bnez s0, .Lp6_h1
+
+    /* Hart 0 acquires lock via amoswap.d.aq, updates cnt, releases with plain sd zero
+     * then immediately tight-polls cnt for Hart 1's increment! */
+.Lp6_h0_loop:
+    li   t1, 1
+.Lp6_h0_acq:
+    amoswap.d.aq t0, t1, (s2)
+    bnez t0, .Lp6_h0_acq
+    ld   t2, 0(s3)
+    addi t2, t2, 1
+    sd   t2, 0(s3)
+    sd   zero, 0(s2)            /* plain release store -> must drain despite immediate poll! */
+    addi t3, t2, 1              /* wait for Hart 1 to acquire & increment cnt */
+    .balign 8
+.Lp6_h0_poll:
+    ld   a0, 0(s3)
+    ld   a2, 64(s3)
+    blt  a0, t3, .Lp6_h0_poll
+    addi a4, a4, 1
+    ble  a4, a5, .Lp6_h0_loop
+
+    la   a0, msg_p6_pass
+    call uart_puts
+    j    .Lp6_done
+
+.Lp6_h1:
+.Lp6_h1_loop:
+    /* Wait until cnt is odd (Hart 0 did its turn), then amoswap.d.aq lock & increment */
+    slli t4, a4, 1
+    addi t4, t4, -1             /* expected odd cnt = 2*round - 1 */
+.Lp6_h1_wait:
+    ld   t0, 0(s3)
+    blt  t0, t4, .Lp6_h1_wait
+    li   t1, 1
+.Lp6_h1_acq:
+    amoswap.d.aq t0, t1, (s2)
+    bnez t0, .Lp6_h1_acq
+    ld   t2, 0(s3)
+    addi t2, t2, 1
+    sd   t2, 0(s3)
+    sd   zero, 0(s2)
+    addi a4, a4, 1
+    ble  a4, a5, .Lp6_h1_loop
+
+.Lp6_done:
+    li   a0, LINE_BAR6
+    call barrier_2h
+
     bnez s0, .Lpark
     la   a0, msg_all_pass
     call uart_puts
@@ -248,5 +384,8 @@ test_fail:
 msg_p1_pass:  .asciz "[P1_H0_LEAD_FENCE_PASS]\n"
 msg_p2_pass:  .asciz "[P2_H1_LEAD_FENCE_PASS]\n"
 msg_p3_pass:  .asciz "[P3_NO_FENCE_PINGPONG_PASS]\n"
+msg_p4_pass:  .asciz "[P4_LR_POLL_PASS]\n"
+msg_p5_pass:  .asciz "[P5_SAME_LINE_BARRIER_PASS]\n"
+msg_p6_pass:  .asciz "[P6_SPINLOCK_AMOSWAP_PASS]\n"
 msg_all_pass: .asciz "[ALL_PASS]\n"
 msg_fail:     .asciz "[FAIL_H0]\n"

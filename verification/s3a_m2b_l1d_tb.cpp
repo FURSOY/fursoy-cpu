@@ -1387,6 +1387,95 @@ static void test_s3b_m2b_cbo_zero() {
                 TEST_SMP_EN);
 }
 
+static void test_issue29_snoop_gets_during_mshr_drain() {
+    if (!TEST_SMP_EN) return;
+    L1dHarness h;
+    h.reset();
+
+    // First bring line A (0x8050_0000) into L1D in Shared/Exclusive state so SNOOP_GETS has a target
+    const uint64_t line_a = 0x80500000ULL;
+    {
+        bool sent = false, got_refill = false;
+        for (int cyc = 0; cyc < 40 && !got_refill; cyc++) {
+            h.clear_inputs();
+            if (!sent) {
+                h.dut.load0_req_valid_i = 1;
+                h.dut.load0_req_pa_i    = line_a;
+                h.dut.load0_req_lq_idx_i = 0;
+                h.dut.load0_req_size_i  = SZ_D;
+                h.dut.load0_req_rob_idx_i = 1;
+                h.dut.load0_req_rob_epoch_i = 1;
+            }
+            h.dut.eval();
+            if (!sent && h.dut.load0_req_ready_o) sent = true;
+            if (h.dut.refill_comp_valid_o) got_refill = true;
+            h.tick();
+        }
+        assert(got_refill && "Issue #29 setup: line_a refill timed out!");
+    }
+
+    // Continuously stream 4-waiter MSHR refills on distinct lines (line_b + k*64) while
+    // presenting SNOOP_GETS on line_a during MSHR_DRAIN_WAITERS. Assert acceptance <= 10 cycles!
+    int max_gets_wait = 0;
+    int gets_accepted_during_drain = 0;
+    for (int round = 0; round < 4; round++) {
+        uint64_t line_b = 0x80510000ULL + uint64_t(round) * 64ULL;
+        // Issue 4 loads to the same cold line_b (4 waiters on 1 MSHR!)
+        int issued = 0;
+        for (int cyc = 0; cyc < 20 && issued < 4; cyc++) {
+            h.clear_inputs();
+            h.dut.load0_req_valid_i = 1;
+            h.dut.load0_req_pa_i    = line_b + uint64_t(issued) * 8ULL;
+            h.dut.load0_req_lq_idx_i = uint8_t(issued + 1);
+            h.dut.load0_req_size_i  = SZ_D;
+            h.dut.load0_req_rob_idx_i = uint8_t(2 + issued);
+            h.dut.load0_req_rob_epoch_i = 1;
+            h.dut.eval();
+            if (h.dut.load0_req_ready_o) issued++;
+            h.tick();
+        }
+        assert(issued == 4 && "Issue #29: failed to issue 4 waiters on cold line_b!");
+
+        // Wait until first waiter drains (MSHR_DRAIN_WAITERS active!), then assert SNOOP_GETS
+        bool snoop_active = false;
+        int wait_cyc = 0;
+        bool snoop_acc = false;
+        for (int cyc = 0; cyc < 40; cyc++) {
+            h.clear_inputs();
+            if (snoop_active && !snoop_acc) {
+                h.dut.snoop_req_valid_i = 1;
+                h.dut.snoop_req_addr_i  = line_a >> 6;
+                h.dut.snoop_req_type_i  = 2; // SNOOP_GETS
+            }
+            h.dut.eval();
+            if (!snoop_active && h.dut.refill_comp_valid_o) {
+                // MSHR_DRAIN_WAITERS is now draining remaining 3 waiters!
+                snoop_active = true;
+                h.dut.snoop_req_valid_i = 1;
+                h.dut.snoop_req_addr_i  = line_a >> 6;
+                h.dut.snoop_req_type_i  = 2; // SNOOP_GETS
+                h.dut.eval();
+            }
+            if (snoop_active && !snoop_acc) {
+                if (h.dut.snoop_req_ready_o) {
+                    snoop_acc = true;
+                    if (wait_cyc > max_gets_wait) max_gets_wait = wait_cyc;
+                    gets_accepted_during_drain++;
+                } else {
+                    wait_cyc++;
+                }
+            }
+            h.tick();
+            if (snoop_acc && h.dut.snoop_rsp_valid_o) break;
+        }
+        assert(snoop_acc && "Issue #29 FAIL: SNOOP_GETS starved during 4-waiter MSHR drain!");
+        assert(wait_cyc <= 10 && "Issue #29 FAIL: SNOOP_GETS wait exceeded 10 cycles!");
+    }
+    assert(gets_accepted_during_drain == 4);
+    std::printf("  [PASS] Test 8 (SMP=1, Issue #29): SNOOP_GETS accepted during 4-waiter MSHR drain (4/4 rounds, max_wait=%d <= 10 cyc)\n",
+                max_gets_wait);
+}
+
 int main() {
     std::printf("=== Fursoy S3A-M2b Standalone fursoy_s1_l1d Sync-SRAM Unit & Torture Suite (SMP=%d) ===\n", TEST_SMP_EN);
     test_i1_and_dual_load_arb();
@@ -1396,6 +1485,7 @@ int main() {
     test_p01_ptw_wbb_pending_race();
     test_s3a_m3_stride_prefetcher();
     test_s3b_m2b_cbo_zero();
+    test_issue29_snoop_gets_during_mshr_drain();
     for (uint32_t s = 0; s < 5; s++) {
         test_random_torture(0x3A2B0001u + s * 0x101u + uint32_t(TEST_SMP_EN) * 0x99u);
     }

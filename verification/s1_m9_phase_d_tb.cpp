@@ -561,11 +561,8 @@ int main(int argc, char **argv) {
                 << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__head0_lq_idx
                 << "\n";
       int r_head = (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_rob__DOT__head_q;
-      std::cerr << "  ROB[" << r_head << "] w3=0x" << std::hex
-                << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_rob__DOT__entries_q[r_head][3]
-                << " w2=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_rob__DOT__entries_q[r_head][2]
-                << " w1=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_rob__DOT__entries_q[r_head][1]
-                << " w0=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_rob__DOT__entries_q[r_head][0]
+      std::cerr << "  ROB[" << r_head << "] hot=0x" << std::hex
+                << (uint64_t)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_rob__DOT__entries_q[r_head]
                 << std::dec << "\n";
       std::cerr << "  mem_iq can_issue=0x" << std::hex
                 << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_mem_iq__DOT__can_issue << std::dec << "\n";
@@ -573,67 +570,14 @@ int main(int argc, char **argv) {
       int srat_a0 = (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_rat__DOT__srat_q[10];
       int arat_a0 = (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_rat__DOT__arat_q[10];
       std::cerr << "  a0(x10): srat=p" << srat_a0 << " arat=p" << arat_a0 << "\n";
-      std::cerr << "  prf_status ready_q: ";
-      for (int w = 0; w < 3; w++) {
-        std::cerr << "w" << w << "=0x" << std::hex << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_prf_status__DOT__ready_q[w] << " ";
-      }
-      std::cerr << std::dec << "\n";
-      for (int reg = 0; reg < 32; reg++) {
-        int pr = (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_rat__DOT__srat_q[reg];
-        int rdy = (pr == 0) ? 1 : ((dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_substrate__DOT__u_prf_status__DOT__ready_q[pr / 32] >> (pr % 32)) & 1);
-        std::cerr << "  x" << reg << "->p" << pr << "(rdy=" << rdy << ") ";
-        if ((reg + 1) % 4 == 0) std::cerr << "\n";
-      }
-
-      for (int m = 0; m < 16; m++) {
-        uint32_t val = dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_mem_iq__DOT__entries_q[m][5];
-        if (val != 0 || m < 4) {
-          std::cerr << "  mem_iq[" << m << "] w5=0x" << std::hex
-                    << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_mem_iq__DOT__entries_q[m][5]
-                    << " w4=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_mem_iq__DOT__entries_q[m][4]
-                    << " w3=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_mem_iq__DOT__entries_q[m][3]
-                    << " w2=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_mem_iq__DOT__entries_q[m][2]
-                    << " w1=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_mem_iq__DOT__entries_q[m][1]
-                    << " w0=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_mem_iq__DOT__entries_q[m][0]
-                    << std::dec << "\n";
-        }
-      }
-      for (int l = 0; l < 16; l++) {
-        uint32_t val = dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][12];
-        if (val != 0 || l < 4) {
-          std::cerr << "  LQ[" << l << "] w12=0x" << std::hex
-                    << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][12]
-                    << " w11=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][11]
-                    << " w10=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][10]
-                    << " w9=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][9]
-                    << " w8=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][8]
-                    << " w7=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][7]
-                    << " w6=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][6]
-                    << " w5=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][5]
-                    << " w4=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][4]
-                    << " w3=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][3]
-                    << " w2=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][2]
-                    << " w1=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][1]
-                    << " w0=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__lq_q[l][0]
-                    << std::dec << "\n";
-        }
-      }
       std::cerr << "[TB MMIO DEBUG] state="
                 << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__mmio_state_q
-                << " cand_valid="
-                << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__mmio_cand_valid
                 << " req_valid=" << (int)dut.rootp->fursoy_s1_soc__DOT__mmio_req_valid
                 << " req_ready=" << (int)dut.rootp->fursoy_s1_soc__DOT__mmio_req_ready
                 << " inflight=" << (int)dut.rootp->fursoy_s1_soc__DOT__mmio_inflight_q
-                << " sq_drain_head="
-                << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_drain_head_q
-                << " sq_tail="
-                << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_tail_q
                 << "\n";
       std::cerr << "[TB L1D DRAIN DEBUG] sd_valid="
                 << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__l1d_store_drain_valid
-                << " sd_ready="
-                << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__l1d_store_drain_ready
                 << " sd_done="
                 << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__l1d_store_drain_done
                 << " mshr_free="
@@ -643,20 +587,6 @@ int main(int argc, char **argv) {
                 << " fifo_cnt="
                 << (int)dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_l1d__DOT__rsp_fifo_count_q
                 << "\n";
-      for (int s = 0; s < 16; s++) {
-        std::cerr << "  SQ[" << s << "] w9=0x" << std::hex
-                  << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][9]
-                  << " w8=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][8]
-                  << " w7=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][7]
-                  << " w6=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][6]
-                  << " w5=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][5]
-                  << " w4=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][4]
-                  << " w3=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][3]
-                  << " w2=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][2]
-                  << " w1=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][1]
-                  << " w0=0x" << dut.rootp->fursoy_s1_soc__DOT__u_core__DOT__u_backend__DOT__u_lsu__DOT__u_lsu_queues__DOT__sq_q[s][0]
-                  << std::dec << "\n";
-      }
     }
 
     std::cout << "\n{\n"

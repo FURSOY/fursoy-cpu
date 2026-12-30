@@ -576,12 +576,14 @@ module fursoy_s1_soc
     end
 
     // -------------------------------------------------------------------------
-    // Unmapped Handlers for L1I and PTW
+    // Unmapped Handlers for L1I and PTW (Issue #26: mirror fursoy_s2_soc priority)
     // -------------------------------------------------------------------------
     logic       l1i_unmapped_rsp_q;
     logic [1:0] l1i_unmapped_tag_q;
     logic       ptw_unmapped_rsp_q;
 
+    wire l1i_dram_rsp      = dram_rd_rsp_valid_i && (dram_rd_rsp_mid_i == MID_L1I);
+    wire ptw_dram_rsp      = dram_rd_rsp_valid_i && (dram_rd_rsp_mid_i == MID_PTW);
     wire l1i_unmapped_fire = l1i_unmapped && !l1i_unmapped_rsp_q;
     wire ptw_unmapped_fire = ptw_unmapped && !ptw_unmapped_rsp_q;
 
@@ -591,19 +593,27 @@ module fursoy_s1_soc
             l1i_unmapped_tag_q <= 2'b0;
             ptw_unmapped_rsp_q <= 1'b0;
         end else begin
-            // Single-cycle unmapped response generation
-            l1i_unmapped_rsp_q <= l1i_unmapped_fire;
-            if (l1i_unmapped_fire) l1i_unmapped_tag_q <= l1i_bus_rd_req_tag;
+            // Hold pending unmapped response whenever a DRAM response arrives on the same cycle
+            if (l1i_unmapped_fire) begin
+                l1i_unmapped_rsp_q <= 1'b1;
+                l1i_unmapped_tag_q <= l1i_bus_rd_req_tag;
+            end else if (l1i_unmapped_rsp_q && !l1i_dram_rsp) begin
+                l1i_unmapped_rsp_q <= 1'b0;
+            end
 
-            ptw_unmapped_rsp_q <= ptw_unmapped_fire;
+            if (ptw_unmapped_fire) begin
+                ptw_unmapped_rsp_q <= 1'b1;
+            end else if (ptw_unmapped_rsp_q && !ptw_dram_rsp) begin
+                ptw_unmapped_rsp_q <= 1'b0;
+            end
         end
     end
 
-    // Ready acknowledgments back to Core Masters
-    assign l1i_bus_rd_req_ready = l1i_unmapped ? (!l1i_unmapped_rsp_q) :
+    // Ready acknowledgments back to Core Masters (backpressure while unmapped rsp held)
+    assign l1i_bus_rd_req_ready = l1i_unmapped ? l1i_unmapped_fire :
                                   ((grant_mid == MID_L1I) && dram_req_ready_i);
 
-    assign ptw_mem_req_ready    = ptw_unmapped ? (!ptw_unmapped_rsp_q) :
+    assign ptw_mem_req_ready    = ptw_unmapped ? ptw_unmapped_fire :
                                   ((grant_mid == MID_PTW) && dram_req_ready_i);
 
     assign bus_rd_req_ready     = (grant_mid == MID_L1D_RD) && dram_req_ready_i;
@@ -641,11 +651,11 @@ module fursoy_s1_soc
     // -------------------------------------------------------------------------
     assign dram_rd_rsp_ready_o = 1'b1;
 
-    // Master 0: L1I Refill Response
-    assign l1i_bus_rd_rsp_valid = l1i_unmapped_rsp_q || (dram_rd_rsp_valid_i && (dram_rd_rsp_mid_i == MID_L1I));
-    assign l1i_bus_rd_rsp_tag   = l1i_unmapped_rsp_q ? l1i_unmapped_tag_q : dram_rd_rsp_tag_i;
-    assign l1i_bus_rd_rsp_data  = l1i_unmapped_rsp_q ? 512'h0 : dram_rd_rsp_data_i;
-    assign l1i_bus_rd_rsp_error = l1i_unmapped_rsp_q ? 1'b1 : dram_rd_rsp_error_i;
+    // Master 0: L1I Refill Response (DRAM response takes priority over held unmapped rsp)
+    assign l1i_bus_rd_rsp_valid = l1i_dram_rsp || l1i_unmapped_rsp_q;
+    assign l1i_bus_rd_rsp_tag   = l1i_dram_rsp ? dram_rd_rsp_tag_i : l1i_unmapped_tag_q;
+    assign l1i_bus_rd_rsp_data  = l1i_dram_rsp ? dram_rd_rsp_data_i : 512'h0;
+    assign l1i_bus_rd_rsp_error = l1i_dram_rsp ? dram_rd_rsp_error_i : 1'b1;
 
     // Master 1: L1D Demand Refill Response
     assign bus_rd_rsp_valid     = dram_rd_rsp_valid_i && (dram_rd_rsp_mid_i == MID_L1D_RD);
@@ -655,11 +665,10 @@ module fursoy_s1_soc
     // Master 2: L1D Dirty Eviction Writeback Ack
     assign bus_wr_rsp_valid     = dram_wr_rsp_valid_i;
 
-    // Master 3: PTW Response
-    assign ptw_mem_rsp_valid    = ptw_unmapped_rsp_q || (dram_rd_rsp_valid_i && (dram_rd_rsp_mid_i == MID_PTW));
-    assign ptw_mem_rsp_error    = ptw_unmapped_rsp_q ? 1'b1 : dram_rd_rsp_error_i;
-    assign ptw_mem_rsp_data     = ptw_unmapped_rsp_q ? 64'h0 :
-                                  dram_rd_rsp_data_i[ptw_word_idx_q * 64 +: 64];
+    // Master 3: PTW Response (DRAM response takes priority over held unmapped rsp)
+    assign ptw_mem_rsp_valid    = ptw_dram_rsp || ptw_unmapped_rsp_q;
+    assign ptw_mem_rsp_error    = ptw_dram_rsp ? dram_rd_rsp_error_i : 1'b1;
+    assign ptw_mem_rsp_data     = ptw_dram_rsp ? dram_rd_rsp_data_i[ptw_word_idx_q * 64 +: 64] : 64'h0;
 
     // =========================================================================
     // 5. Slice-1 Core Subsystem Instance (`fursoy_s1_core`)

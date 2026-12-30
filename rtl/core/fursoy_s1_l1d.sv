@@ -928,7 +928,11 @@ module fursoy_s1_l1d
     end
     wire snoop_s1_blocking = SMP_COHERENCE_EN && snoop_rsp_valid_q && !snoop_rsp_ready_i;
     wire snoop_rsp_consume = !SMP_COHERENCE_EN || snoop_rsp_ready_i;
-    assign snoop_req_ready_o = !sram_m1_global_stall && !any_mshr_draining &&
+    // Issue #14 + #29: Block invalidating/exclusive snoops (SNOOP_GETM/SNOOP_INV) while any
+    // MSHR is draining buffered load waiters, but allow non-invalidating SNOOP_GETS through
+    // so remote read sharing cannot be starved during continuous multi-waiter L1D refills.
+    assign snoop_req_ready_o = !sram_m1_global_stall &&
+                               (!any_mshr_draining || (snoop_req_type_i == SNOOP_GETS)) &&
                                !snoop_s0_valid_q && !snoop_s1_blocking &&
                                !amo_line_lock_q && !(m2_l0_q.valid && m2_l0_q.is_amo) &&
                                !store_m2_valid_q && !sc_m2_valid_q && !clean_m2_valid_q && !ptw_m2_valid_q &&
@@ -2437,10 +2441,11 @@ module fursoy_s1_l1d
                 clean_m2_way_q <= clean_way_q;
             end
 
-            // Anti-starvation & AMO Lock
+            // Anti-starvation & AMO Lock (Issue #30: preserve amo_line_lock_q across flush
+            // whenever the committed AMO store is still draining via store_drain_valid_i!)
             if (flush_valid_i) begin
                 p3_bank_stall_q <= 1'b0;
-                amo_line_lock_q <= 1'b0;
+                amo_line_lock_q <= amo_line_lock_q && store_drain_valid_i;
             end else begin
                 p3_bank_stall_q <= load1_req_valid_i && bank_conflict_loads && l0_wins_bank;
             end

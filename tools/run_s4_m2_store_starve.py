@@ -86,6 +86,9 @@ def main() -> int:
         "[P1_H0_LEAD_FENCE_PASS]",
         "[P2_H1_LEAD_FENCE_PASS]",
         "[P3_NO_FENCE_PINGPONG_PASS]",
+        "[P4_LR_POLL_PASS]",
+        "[P5_SAME_LINE_BARRIER_PASS]",
+        "[P6_SPINLOCK_AMOSWAP_PASS]",
         "[ALL_PASS]",
     )
     tags_seen = {tag: (tag in sim_out) for tag in required_tags}

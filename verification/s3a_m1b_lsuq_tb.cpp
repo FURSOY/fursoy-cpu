@@ -235,7 +235,6 @@ struct DutHarness {
         dut.mshr_refill_pnew_i = 0; dut.mshr_refill_rob_idx_i = 0;
         dut.mshr_refill_rob_epoch_i = 0; dut.mshr_refill_data_i = 0;
 
-        dut.l1d_store_drain_ready_i = 1;
         dut.l1d_store_drain_done_i = 0;
         dut.l1d_quiescent_i = 1;
 

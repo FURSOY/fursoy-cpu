@@ -270,7 +270,6 @@ module fursoy_s1_lsu_queues
     output logic [7:0]        l1d_store_drain_mask_o,
     output logic [63:0]       l1d_store_drain_data_o,
     output logic              l1d_store_drain_is_cbo_zero_o,
-    input  logic              l1d_store_drain_ready_i,
     input  logic              l1d_store_drain_done_i,
     input  logic              l1d_quiescent_i,
     output logic              sq_empty_o,
@@ -1464,16 +1463,15 @@ module fursoy_s1_lsu_queues
     assign l1d_sc_acquire_data_o  = sq_drain_payload;
     assign l1d_sc_res_valid_o     = sc_local_res_ok;
 
-    // S4-M2 P0 Fix: 4-bit saturating store-drain starvation watchdog (prevents indefinite
-    // load0_preempts_store starvation on tight release+spin-poll loops). Never reset on
-    // flush_valid_i / recover_valid_i while a committed cached store remains at SQ head.
+    // S4-M2 P0 + Issue #28 Fix: 4-bit saturating store-drain starvation watchdog (resets ONLY
+    // when no drain is valid or when L1D actually completes a drain via l1d_store_drain_done_i).
     logic [3:0] sq_drain_starve_cnt_q;
     logic       sq_drain_starve_urgent_q;
     always_ff @(posedge clk_i) begin
         if (rst_i) begin
             sq_drain_starve_cnt_q    <= 4'd0;
             sq_drain_starve_urgent_q <= 1'b0;
-        end else if (!l1d_store_drain_valid_o || l1d_store_drain_ready_i) begin
+        end else if (!l1d_store_drain_valid_o || l1d_store_drain_done_i) begin
             sq_drain_starve_cnt_q    <= 4'd0;
             sq_drain_starve_urgent_q <= 1'b0;
         end else begin
@@ -1924,7 +1922,7 @@ module fursoy_s1_lsu_queues
             p2_comp_data      = store_is_exc ? sq_comp_va : store_data;
             p2_clear_sq       = 1'b1;
             p2_cleared_sq_idx = cand_store;
-            p2_comp_is_sc     = st_is_sc;
+            p2_comp_is_sc     = st_is_sc && !store_is_exc;
             p2_comp_is_amo    = st_is_amo;
             sc_ok             = store_sc_ok;
 
@@ -1952,7 +1950,7 @@ module fursoy_s1_lsu_queues
             p2_comp_data      = store_is_exc ? sq_comp_va : store_data;
             p2_clear_sq       = 1'b1;
             p2_cleared_sq_idx = cand_store;
-            p2_comp_is_sc     = st_is_sc;
+            p2_comp_is_sc     = st_is_sc && !store_is_exc;
             p2_comp_is_amo    = st_is_amo;
             sc_ok             = store_sc_ok;
 

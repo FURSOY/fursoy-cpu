@@ -852,7 +852,7 @@ module fursoy_s1_lsu
     logic [7:0]  l1d_store_drain_mask;
     logic [63:0] l1d_store_drain_data;
     logic        l1d_store_drain_is_cbo_zero;
-    logic        l1d_store_drain_ready;
+    logic        _unused_l1d_store_drain_ready;
     logic        l1d_store_drain_done;
     logic        l1d_quiescent;
     logic        l1d_snoop_s0_valid;
@@ -924,7 +924,7 @@ module fursoy_s1_lsu
         .store_drain_mask_i         (vmem_active ? vmem_store_mask : l1d_store_drain_mask),
         .store_drain_data_i         (vmem_active ? (vec_mem_req_wdata_i << {vmem_pa_q[2:0], 3'b000}) : l1d_store_drain_data),
         .store_drain_is_cbo_zero_i  (vmem_active ? 1'b0       : l1d_store_drain_is_cbo_zero),
-        .store_drain_ready_o        (l1d_store_drain_ready),
+        .store_drain_ready_o        (_unused_l1d_store_drain_ready),
         .store_drain_done_o         (l1d_store_drain_done),
 
         .sc_acquire_valid_i         (vmem_active ? 1'b0 : l1d_sc_acquire_valid),
@@ -1207,7 +1207,6 @@ module fursoy_s1_lsu
         .l1d_store_drain_mask_o     (l1d_store_drain_mask),
         .l1d_store_drain_data_o     (l1d_store_drain_data),
         .l1d_store_drain_is_cbo_zero_o(l1d_store_drain_is_cbo_zero),
-        .l1d_store_drain_ready_i    (l1d_store_drain_ready),
         .l1d_store_drain_done_i     (vmem_active ? 1'b0 : l1d_store_drain_done),
         .l1d_quiescent_i            (l1d_quiescent),
         .sq_empty_o                 (sq_empty_o),
