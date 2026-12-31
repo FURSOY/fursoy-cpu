@@ -6,9 +6,9 @@
 // =============================================================================
 // - Connects frozen fursoy_s2_soc's 512-bit cache-line DRAM port (clk_cpu) to
 //   master port M1 of the 3-to-1 512-bit AXI4 Interconnect (clk_main_a0 = 250 MHz).
-// - Enforces strict [0x0000_0000_8000_0000 .. 0x0000_0000_8FFF_FFFF] (256 MiB)
-//   bounds checking, subtracts 0x8000_0000, and clamps DDR4 M1 addresses strictly
-//   to [0x00_0000_0000 .. 0x00_0FFF_FFFF].
+// - Enforces strict [CPU_DRAM_BASE .. CPU_DRAM_BASE + CPU_DRAM_SIZE) (default 2 GiB:
+//   0x0000_0000_8000_0000 .. 0x0000_0000_FFFF_FFFF) bounds checking, subtracts
+//   CPU_DRAM_BASE, and maps DDR4 M1 addresses strictly to [0x00_0000_0000 .. CPU_DRAM_SIZE - 64].
 // - Enforces dual AW+W slot availability before popping/launching AXI4 writes
 //   so partial-channel deadlocks are structurally impossible.
 // - Supports up to 8 concurrent DIR_MSHR read tags via ARID[2:0] = {mid[0], tag[1:0]}.
@@ -19,7 +19,7 @@
 
 module fursoy_fpga_dram_axi_bridge #(
     parameter logic [63:0] CPU_DRAM_BASE = 64'h0000_0000_8000_0000,
-    parameter logic [63:0] CPU_DRAM_SIZE = 64'h0000_0000_1000_0000, // 256 MiB
+    parameter logic [63:0] CPU_DRAM_SIZE = 64'h0000_0000_8000_0000, // 2 GiB (S4-M4)
     parameter int unsigned AXI_ID_W      = 4
 ) (
     // CPU clock domain (fursoy_s2_soc side)
@@ -87,6 +87,10 @@ module fursoy_fpga_dram_axi_bridge #(
     output logic [31:0]         err_cnt_cpu_o
 );
     localparam logic [63:0] CPU_DRAM_END = CPU_DRAM_BASE + CPU_DRAM_SIZE;
+    localparam int unsigned LINE_IDX_W   = $clog2(CPU_DRAM_SIZE) - 6; // 25b for 2 GiB, 22b for 256 MiB
+    localparam int unsigned RD_CMD_W     = 3 + LINE_IDX_W;
+    localparam int unsigned WR_CMD_W     = LINE_IDX_W + 512;
+    localparam int unsigned ADDR_PAD_W   = 64 - LINE_IDX_W - 6;
 
     /* verilator lint_off UNUSEDSIGNAL */
     wire _unused_dram_mid  = &{1'b0, dram_req_mid_i[2:1]};
@@ -97,12 +101,12 @@ module fursoy_fpga_dram_axi_bridge #(
     // =========================================================================
     // 1. CPU Domain Bounds Check & Clamping
     // =========================================================================
-    wire [63:0] cpu_byte_addr  = {8'd0, dram_req_addr_i, 6'd0};
-    wire        addr_in_bounds = (cpu_byte_addr >= CPU_DRAM_BASE) && (cpu_byte_addr < CPU_DRAM_END);
-    wire [21:0] rel_line_delta = dram_req_addr_i[21:0] - CPU_DRAM_BASE[27:6];
-    // Strict 256 MiB clamp: 22-bit cache-line index inside [0x00_0000_0000..0x00_0FFF_FFC0]
-    wire [21:0] clamped_line   = rel_line_delta;
-    wire [2:0]  req_tag3       = {dram_req_mid_i[0], dram_req_tag_i};
+    wire [63:0]           cpu_byte_addr  = {8'd0, dram_req_addr_i, 6'd0};
+    wire                  addr_in_bounds = (cpu_byte_addr >= CPU_DRAM_BASE) && (cpu_byte_addr < CPU_DRAM_END);
+    wire [LINE_IDX_W-1:0] rel_line_delta = dram_req_addr_i[LINE_IDX_W-1:0] - CPU_DRAM_BASE[LINE_IDX_W+5:6];
+    // Strict CPU_DRAM_SIZE clamp: LINE_IDX_W-bit cache-line index inside [0 .. CPU_DRAM_SIZE - 64]
+    wire [LINE_IDX_W-1:0] clamped_line   = rel_line_delta;
+    wire [2:0]            req_tag3       = {dram_req_mid_i[0], dram_req_tag_i};
 
     // OOB immediate response queues (so out-of-range requests never touch AXI4 or stall)
     logic       oob_rd_valid_q;
@@ -111,13 +115,13 @@ module fursoy_fpga_dram_axi_bridge #(
     logic [31:0] err_cnt_q;
 
     // Async FIFO wires
-    logic         rd_cmd_wr_ready, rd_cmd_rd_valid, rd_cmd_rd_ready;
-    logic [24:0]  rd_cmd_rd_data; // {tag3[2:0], clamped_line[21:0]}
-    logic         rd_cmd_wr_empty, rd_cmd_rd_empty;
+    logic                rd_cmd_wr_ready, rd_cmd_rd_valid, rd_cmd_rd_ready;
+    logic [RD_CMD_W-1:0] rd_cmd_rd_data; // {tag3[2:0], clamped_line[LINE_IDX_W-1:0]}
+    logic                rd_cmd_wr_empty, rd_cmd_rd_empty;
 
-    logic         wr_cmd_wr_ready, wr_cmd_rd_valid, wr_cmd_rd_ready;
-    logic [533:0] wr_cmd_rd_data; // {clamped_line[21:0], wdata[511:0]}
-    logic         wr_cmd_wr_empty, wr_cmd_rd_empty;
+    logic                wr_cmd_wr_ready, wr_cmd_rd_valid, wr_cmd_rd_ready;
+    logic [WR_CMD_W-1:0] wr_cmd_rd_data; // {clamped_line[LINE_IDX_W-1:0], wdata[511:0]}
+    logic                wr_cmd_wr_empty, wr_cmd_rd_empty;
 
     logic         rd_rsp_wr_ready, rd_rsp_rd_valid, rd_rsp_rd_ready;
     logic [515:0] rd_rsp_rd_data; // {err, tag3[2:0], rdata[511:0]}
@@ -143,7 +147,7 @@ module fursoy_fpga_dram_axi_bridge #(
     wire push_rd_cmd = dram_req_valid_i && !dram_req_write_i && addr_in_bounds && rd_cmd_wr_ready;
     wire push_wr_cmd = dram_req_valid_i &&  dram_req_write_i && addr_in_bounds && wr_cmd_wr_ready;
 
-    fursoy_fpga_async_fifo #(.DATA_W(25), .ADDR_W(4), .USE_BRAM(1'b0)) u_rd_cmd_fifo (
+    fursoy_fpga_async_fifo #(.DATA_W(RD_CMD_W), .ADDR_W(4), .USE_BRAM(1'b0)) u_rd_cmd_fifo (
         .wr_clk_i   (clk_cpu_i),
         .wr_rst_i   (rst_cpu_i),
         .wr_valid_i (push_rd_cmd),
@@ -159,7 +163,7 @@ module fursoy_fpga_dram_axi_bridge #(
         .rd_count_o (_u_rd_cnt)
     );
 
-    fursoy_fpga_async_fifo #(.DATA_W(534), .ADDR_W(4), .USE_BRAM(1'b0)) u_wr_cmd_fifo (
+    fursoy_fpga_async_fifo #(.DATA_W(WR_CMD_W), .ADDR_W(4), .USE_BRAM(1'b0)) u_wr_cmd_fifo (
         .wr_clk_i   (clk_cpu_i),
         .wr_rst_i   (rst_cpu_i),
         .wr_valid_i (push_wr_cmd),
@@ -304,8 +308,8 @@ module fursoy_fpga_dram_axi_bridge #(
             if (ar_can_load) begin
                 if (rd_cmd_rd_valid && !soft_rst_main_i) begin
                     ar_valid_q <= 1'b1;
-                    ar_id_q    <= {{(AXI_ID_W-3){1'b0}}, rd_cmd_rd_data[24:22]};
-                    ar_addr_q  <= {36'd0, rd_cmd_rd_data[21:0], 6'd0};
+                    ar_id_q    <= {{(AXI_ID_W-3){1'b0}}, rd_cmd_rd_data[RD_CMD_W-1:LINE_IDX_W]};
+                    ar_addr_q  <= {{ADDR_PAD_W{1'b0}}, rd_cmd_rd_data[LINE_IDX_W-1:0], 6'd0};
                 end else begin
                     ar_valid_q <= 1'b0;
                 end
@@ -315,7 +319,7 @@ module fursoy_fpga_dram_axi_bridge #(
             if (aw_w_both_free) begin
                 if (wr_cmd_rd_valid && !soft_rst_main_i) begin
                     aw_valid_q <= 1'b1;
-                    aw_addr_q  <= {36'd0, wr_cmd_rd_data[533:512], 6'd0};
+                    aw_addr_q  <= {{ADDR_PAD_W{1'b0}}, wr_cmd_rd_data[WR_CMD_W-1:512], 6'd0};
                     w_valid_q  <= 1'b1;
                     w_data_q   <= wr_cmd_rd_data[511:0];
                 end else begin

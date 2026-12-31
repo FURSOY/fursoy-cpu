@@ -269,6 +269,7 @@ module cl_fursoy #(
 
     fursoy_fpga_soc_shell #(
         .NUM_HARTS (NUM_HARTS),
+        .DRAM_SIZE (64'h0000_0000_8000_0000), // 2 GiB FPGA DRAM (S4-M4)
         .M_ID_W    (SHELL_M_ID_W),
         .S_ID_W    (SHELL_S_ID_W)
     ) u_fursoy_shell (

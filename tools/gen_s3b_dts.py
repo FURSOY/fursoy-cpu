@@ -11,6 +11,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BOOTARGS = "console=ttyS0,115200 earlycon=sbi root=/dev/ram0 rw rdinit=/init"
 EXPECTED_ISA = "rv64imafdc_zba_zbb_zicsr_zifencei_zicboz_sstc"
+S4_ISA = "rv64imafdc_zicbom_zicbop_zicboz_zicsr_zifencei_zihintpause_zba_zbb_zbs_zcb_zicond_sstc_svinval_svpbmt"
+S3B_ISA_EXTS = ["i", "m", "a", "f", "d", "c", "zba", "zbb", "zicsr", "zifencei", "zicboz", "sstc"]
+S4_ISA_EXTS = [
+    "i", "m", "a", "f", "d", "c",
+    "zba", "zbb", "zbs", "zcb", "zicond", "zihintpause",
+    "zicbom", "zicbop", "zicboz", "zicsr", "zifencei",
+    "sstc", "svinval", "svpbmt",
+]
 
 
 def render_dts(
@@ -18,9 +26,13 @@ def render_dts(
     bootargs: str = DEFAULT_BOOTARGS,
     timebase_hz: int = 10_000_000,
     dram_size: int = 0x1000_0000,
+    s4_isa: bool = False,
 ) -> str:
     if num_harts < 1 or num_harts > 8:
         raise ValueError(f"Unsupported num_harts={num_harts} (expected 1..8)")
+
+    isa_str = S4_ISA if s4_isa else EXPECTED_ISA
+    isa_ext_str = ", ".join(f'"{e}"' for e in (S4_ISA_EXTS if s4_isa else S3B_ISA_EXTS))
 
     cpu_nodes: list[str] = []
     clint_irqs: list[str] = []
@@ -33,9 +45,9 @@ def render_dts(
             reg = <{h}>;
             status = "okay";
             compatible = "riscv";
-            riscv,isa = "{EXPECTED_ISA}";
+            riscv,isa = "{isa_str}";
             riscv,isa-base = "rv64i";
-            riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "zba", "zbb", "zicsr", "zifencei", "zicboz", "sstc";
+            riscv,isa-extensions = {isa_ext_str};
             riscv,cbom-block-size = <64>;
             riscv,cboz-block-size = <64>;
             mmu-type = "riscv,sv39";
@@ -149,6 +161,7 @@ def main() -> int:
     parser.add_argument("--bootargs", default=DEFAULT_BOOTARGS)
     parser.add_argument("--timebase-hz", type=int, default=10_000_000)
     parser.add_argument("--dram-size", type=lambda x: int(x, 0), default=0x1000_0000)
+    parser.add_argument("--s4-isa", action="store_true", help="Emit Slice-4 RVA22/23 ISA string & extensions")
     parser.add_argument("--out-dts", type=Path, required=True)
     parser.add_argument("--out-dtb", type=Path, default=None)
     args = parser.parse_args()
@@ -158,6 +171,7 @@ def main() -> int:
         bootargs=args.bootargs,
         timebase_hz=args.timebase_hz,
         dram_size=args.dram_size,
+        s4_isa=args.s4_isa,
     )
     args.out_dts.parent.mkdir(parents=True, exist_ok=True)
     args.out_dts.write_text(dts_text, encoding="utf-8")

@@ -33,7 +33,8 @@ module fursoy_s1_l1d
     /* verilator lint_off UNUSEDPARAM */
     parameter bit SMP_COHERENCE_EN = 1'b0,
     parameter int L1D_SETS_PARAM   = L1D_SETS,
-    parameter bit ENABLE_PREFETCH  = 1'b1
+    parameter bit ENABLE_PREFETCH  = 1'b1,
+    parameter logic [63:0] DRAM_SIZE = DRAM_DEFAULT_SIZE
     /* verilator lint_on UNUSEDPARAM */
 ) (
     input  logic              clk_i,
@@ -1071,7 +1072,7 @@ module fursoy_s1_l1d
     /* verilator lint_on UNUSEDSIGNAL */
     wire        pf_q_head_in_mshr = check_mshr_match(pf_q_head_line, pf_q_head_mshr_idx);
     wire        pf_q_head_in_wbb  = check_wbb_hit(pf_q_head_line, pf_q_head_wbb_idx);
-    wire        pf_q_head_dram    = is_dram_pa({pf_q_head_line, 6'd0});
+    wire        pf_q_head_dram    = is_dram_pa({pf_q_head_line, 6'd0}, DRAM_SIZE);
     wire        pf_q_drop_head    = pf_q_head_valid && (!pf_q_head_dram || pf_q_head_in_mshr || pf_q_head_in_wbb);
     wire        pf_m1_launch      = pf_q_head_valid && pf_q_head_dram && !pmp_any_sub4k_i &&
                                     !pf_q_head_in_mshr && !pf_q_head_in_wbb &&
@@ -1755,7 +1756,7 @@ module fursoy_s1_l1d
     wire pf_m2_mshr_match    = check_mshr_match(pf_m2_line_q, pf_m2_mshr_idx);
     wire pf_m2_snoop_rsp_haz = SMP_COHERENCE_EN && snoop_rsp_valid_q &&
                                eq50_tree(snoop_rsp_addr_q, pf_m2_line_q);
-    wire pf_m2_alloc_elig    = ENABLE_PREFETCH && pf_m2_valid_q && is_dram_pa({pf_m2_line_q, 6'd0}) &&
+    wire pf_m2_alloc_elig    = ENABLE_PREFETCH && pf_m2_valid_q && is_dram_pa({pf_m2_line_q, 6'd0}, DRAM_SIZE) &&
                                !pmp_any_sub4k_i &&
                                !flush_valid_i && !clean_active && !dcache_clean_all_req_i &&
                                !cbo_req_valid_i && (cbo_state_q == CBO_IDLE) &&
@@ -2190,7 +2191,7 @@ module fursoy_s1_l1d
     wire [3:0]  pf_tr_idx     = pf_tr_line[9:6] ^ pf_tr_line[13:10];
     wire [15:0] pf_tr_ptag    = pf_tr_line[21:6];
     wire [5:0]  pf_tr_off     = pf_tr_line[5:0];
-    wire        pf_tr_is_dram = is_dram_pa({pf_tr_line, 6'd0});
+    wire        pf_tr_is_dram = is_dram_pa({pf_tr_line, 6'd0}, DRAM_SIZE);
 
     pf_stride_ent_t pf_cur_ent;
     assign pf_cur_ent = pf_tbl_q[pf_tr_idx];
@@ -2747,7 +2748,7 @@ module fursoy_s1_l1d
             if (snoop_s0_valid_q && snoop_wbb_hit && wbb_data_pend_q[snoop_wbb_idx]) begin
                 $fatal(1, "[L1D ASSERTION FAILED] snoop_s0_valid_q matched WBB slot %0d while wbb_data_pend_q=1!", snoop_wbb_idx);
             end
-            if (pf_m1_launch && !is_dram_pa({pf_q_head_line, 6'd0})) begin
+            if (pf_m1_launch && !is_dram_pa({pf_q_head_line, 6'd0}, DRAM_SIZE)) begin
                 $fatal(1, "[L1D ASSERTION FAILED] Prefetch launched to non-DRAM PA 0x%014x!", {pf_q_head_line, 6'd0});
             end
             if (pf_m1_launch && pmp_any_sub4k_i) begin

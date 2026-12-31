@@ -29,7 +29,8 @@ module fursoy_s1_lsu
     import fursoy_s1_pkg::*;
 #(
     parameter bit SMP_COHERENCE_EN = 1'b0,
-    parameter bit RVV_EN           = 1'b0
+    parameter bit RVV_EN           = 1'b0,
+    parameter logic [63:0] DRAM_SIZE = DRAM_DEFAULT_SIZE
 ) (
     input  logic              clk_i,
     input  logic              rst_i,
@@ -868,7 +869,8 @@ module fursoy_s1_lsu
     logic        l1d_sc_acquire_ok;
 
     fursoy_s1_l1d #(
-        .SMP_COHERENCE_EN           (SMP_COHERENCE_EN)
+        .SMP_COHERENCE_EN           (SMP_COHERENCE_EN),
+        .DRAM_SIZE                  (DRAM_SIZE)
     ) u_l1d (
         .clk_i                      (clk_i),
         .rst_i                      (rst_i),
@@ -1023,7 +1025,8 @@ module fursoy_s1_lsu
     // =========================================================================
     fursoy_s1_lsu_queues #(
         .SMP_COHERENCE_EN           (SMP_COHERENCE_EN),
-        .RVV_EN                     (RVV_EN)
+        .RVV_EN                     (RVV_EN),
+        .DRAM_SIZE                  (DRAM_SIZE)
     ) u_lsu_queues (
         .clk_i                      (clk_i),
         .rst_i                      (rst_i),
@@ -1384,7 +1387,7 @@ module fursoy_s1_lsu
                                 vec_mem_rsp_cause_o     <= vec_mem_req_is_store_i ? 5'd6 : 5'd4;
                                 vmem_state_q            <= VMEM_IDLE;
                             end else if (dtlb0_hit) begin
-                                if (dtlb0_page_fault || dtlb0_access_fault || !is_dram_pa(dtlb0_pa)) begin
+                                if (dtlb0_page_fault || dtlb0_access_fault || !is_dram_pa(dtlb0_pa, DRAM_SIZE)) begin
                                     vec_mem_rsp_valid_o     <= 1'b1;
                                     vec_mem_rsp_exception_o <= 1'b1;
                                     vec_mem_rsp_cause_o     <= dtlb0_page_fault ? (vec_mem_req_is_store_i ? 5'd15 : 5'd13)
@@ -1411,7 +1414,7 @@ module fursoy_s1_lsu
                                          (trt_delivery_is_store == vec_mem_req_is_store_i)) begin
                                 logic [55:0] resolved_pa;
                                 resolved_pa = {trt_delivery_pa[55:12], vec_mem_req_va_i[11:0]};
-                                if (trt_delivery_page_fault || trt_delivery_access_fault || !is_dram_pa(resolved_pa)) begin
+                                if (trt_delivery_page_fault || trt_delivery_access_fault || !is_dram_pa(resolved_pa, DRAM_SIZE)) begin
                                     vec_mem_rsp_valid_o     <= 1'b1;
                                     vec_mem_rsp_exception_o <= 1'b1;
                                     vec_mem_rsp_cause_o     <= trt_delivery_page_fault ? (vec_mem_req_is_store_i ? 5'd15 : 5'd13)

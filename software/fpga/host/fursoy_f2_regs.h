@@ -108,7 +108,7 @@
 
 /* BAR4 PCIS DDR4 physical windows inside sh_ddr (64 GiB DIMM) */
 #define FURSOY_BAR4_DRAM_BASE   0x000000000ULL /* Maps CPU PA 0x8000_0000 */
-#define FURSOY_BAR4_DRAM_SIZE   0x010000000ULL /* 256 MiB */
+#define FURSOY_BAR4_DRAM_SIZE   0x080000000ULL /* 2 GiB (S4-M4: 0x8000_0000..0xFFFF_FFFF) */
 #define FURSOY_BAR4_FW_OFF      0x000000000ULL /* OpenSBI fw_jump.bin @ 0x8000_0000 */
 #define FURSOY_BAR4_KERNEL_OFF  0x000200000ULL /* Linux Image @ 0x8020_0000 */
 #define FURSOY_BAR4_BLK_BASE    0x100000000ULL /* +4 GiB VirtIO-blk backing store */

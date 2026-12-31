@@ -22,6 +22,7 @@
 
 module fursoy_fpga_soc_shell #(
     parameter int unsigned NUM_HARTS = 2,
+    parameter logic [63:0] DRAM_SIZE = 64'h0000_0000_8000_0000, // 2 GiB FPGA DRAM (S4-M4)
     parameter int unsigned M_ID_W    = 4,
     parameter int unsigned S_ID_W    = M_ID_W + 2
 ) (
@@ -247,7 +248,8 @@ module fursoy_fpga_soc_shell #(
 
     fursoy_s2_soc #(
         .NUM_HARTS        (NUM_HARTS),
-        .SMP_COHERENCE_EN (1'b1)
+        .SMP_COHERENCE_EN (1'b1),
+        .DRAM_SIZE        (DRAM_SIZE)
     ) u_soc (
         .clk_i                  (clk_cpu_i),
         .rst_i                  (rst_cpu),
@@ -332,7 +334,10 @@ module fursoy_fpga_soc_shell #(
     logic              m1_bvalid, m1_bready, m1_arvalid, m1_arready, m1_rvalid, m1_rready, m1_rlast;
     logic [31:0]       dram_err_cnt_cpu;
 
-    fursoy_fpga_dram_axi_bridge #(.AXI_ID_W(M_ID_W)) u_dram_bridge (
+    fursoy_fpga_dram_axi_bridge #(
+        .CPU_DRAM_SIZE (DRAM_SIZE),
+        .AXI_ID_W      (M_ID_W)
+    ) u_dram_bridge (
         .clk_cpu_i           (clk_cpu_i),
         .rst_cpu_i           (rst_cpu),
         .dram_req_valid_i    (dram_req_valid),

@@ -21,7 +21,9 @@
 /* verilator lint_off UNUSEDSIGNAL */
 module fursoy_s1_ptw
     import fursoy_s1_pkg::*;
-(
+#(
+    parameter logic [63:0] DRAM_SIZE = DRAM_DEFAULT_SIZE
+) (
     input  logic              clk_i,
     input  logic              rst_i,
 
@@ -174,7 +176,7 @@ module fursoy_s1_ptw
 
     assign pmp_req_valid_o = (ptw_state_q == PTW_REQ_MEM) && !mem_req_valid_o &&
                              !(walk_restart || sfence_active_i) &&
-                             is_dram_pa(active_pte_addr) && !pmp_checked_q;
+                             is_dram_pa(active_pte_addr, DRAM_SIZE) && !pmp_checked_q;
     assign pmp_req_addr_o  = active_pte_addr;
 
     // Split VPN into 9-bit chunks
@@ -341,7 +343,7 @@ module fursoy_s1_ptw
                             active_pte_addr <= {satp_ppn[43:0], vpn2, 3'b000};
                             walk_restart_q  <= 1'b0;
                         end
-                    end else if (!is_dram_pa(active_pte_addr)) begin
+                    end else if (!is_dram_pa(active_pte_addr, DRAM_SIZE)) begin
                         // S3B-M2a (Invariant I5 & PROP_M9_12): Non-DRAM PTE PA suppresses
                         // memory bus issue and raises an Access Fault (cause 1/5/7).
                         mem_req_valid_o    <= 1'b0;

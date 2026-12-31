@@ -797,7 +797,8 @@ module fursoy_s2_soc
             .ROB_NUM          (ROB_DEPTH),
             .CHKPT_NUM        (NUM_CHECKPOINTS),
             .SMP_COHERENCE_EN (SMP_COHERENCE_EN),
-            .RVV_EN           (RVV_EN)
+            .RVV_EN           (RVV_EN),
+            .DRAM_SIZE        (DRAM_SIZE)
         ) u_core (
             .clk_i            (clk_i),
             .rst_i            (rst_i),

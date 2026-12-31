@@ -345,7 +345,7 @@ static int check_bar4_bounds(uint64_t off, uint64_t len, const char *win_mode) {
                    ((off + len) <= (FURSOY_BAR4_BLK_BASE + FURSOY_BAR4_BLK_SIZE));
     if (win_mode && strcmp(win_mode, "dram") == 0) {
         if (!in_dram) {
-            fprintf(stderr, "ERROR: BAR4 range [0x%" PRIx64 ", +0x%" PRIx64 ") outside M1 DRAM [0x0, 256MiB)\n",
+            fprintf(stderr, "ERROR: BAR4 range [0x%" PRIx64 ", +0x%" PRIx64 ") outside M1 DRAM [0x0, 2GiB)\n",
                     off, len);
             return -1;
         }

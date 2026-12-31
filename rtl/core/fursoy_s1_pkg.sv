@@ -287,17 +287,26 @@ package fursoy_s1_pkg;
     localparam int unsigned L1D_LINE_BYTES   = 64; // 64 bytes per cache line (512 bits)
     localparam int unsigned L1D_LINE_BITS    = 512;
 
-    // Physical Memory Map Classification (Milestone 5 Phase B1)
-    localparam logic [55:0] DRAM_BASE_PA  = 56'h00_0000_8000_0000;
-    localparam logic [55:0] DRAM_LIMIT_PA = 56'h00_0000_8FFF_FFFF;
+    // Physical Memory Map Classification (Milestone 5 Phase B1 + S4-M4 Parameterized DRAM_SIZE)
+    localparam logic [55:0] DRAM_BASE_PA      = 56'h00_0000_8000_0000;
+    localparam logic [63:0] DRAM_DEFAULT_SIZE = 64'h0000_0000_1000_0000; // 256 MiB local sim default
+    localparam logic [63:0] DRAM_FPGA_SIZE    = 64'h0000_0000_8000_0000; // 2 GiB AWS F2 FPGA target
+    localparam logic [55:0] DRAM_LIMIT_PA     = 56'h00_0000_8FFF_FFFF;
 
-    function automatic logic is_dram_pa(input logic [55:0] pa);
-        return (pa[55:32] == 24'h0) && (pa[31:0] >= 32'h8000_0000) && (pa[31:0] <= 32'h8FFF_FFFF);
+    function automatic logic is_dram_pa(
+        input logic [55:0] pa,
+        input logic [63:0] dram_size = DRAM_DEFAULT_SIZE
+    );
+        return ({8'd0, pa} >= {8'd0, DRAM_BASE_PA}) &&
+               ({8'd0, pa} < ({8'd0, DRAM_BASE_PA} + dram_size));
     endfunction
 
     // S4-M3 Zicbom valid PMA regions (DRAM + valid MMIO/DTB apertures matching Sail config)
-    function automatic logic is_cbo_mgmt_valid_pa(input logic [55:0] pa);
-        return is_dram_pa(pa) ||
+    function automatic logic is_cbo_mgmt_valid_pa(
+        input logic [55:0] pa,
+        input logic [63:0] dram_size = DRAM_DEFAULT_SIZE
+    );
+        return is_dram_pa(pa, dram_size) ||
                ((pa[55:32] == 24'h0) && (pa[31:0] >= 32'h0200_0000) && (pa[31:0] < 32'h1200_0000)) ||
                ((pa[55:32] == 24'h0) && (pa[31:0] >= 32'h0000_1000) && (pa[31:0] < 32'h0000_2000));
     endfunction

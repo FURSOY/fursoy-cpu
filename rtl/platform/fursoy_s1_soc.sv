@@ -680,7 +680,8 @@ module fursoy_s1_soc
         .ROB_NUM          (ROB_DEPTH),
         .CHKPT_NUM        (NUM_CHECKPOINTS),
         .SMP_COHERENCE_EN (1'b0),
-        .RVV_EN           (RVV_EN)
+        .RVV_EN           (RVV_EN),
+        .DRAM_SIZE        (DRAM_SIZE)
     ) u_core (
         .clk_i            (clk_i),
         .rst_i            (rst_i),

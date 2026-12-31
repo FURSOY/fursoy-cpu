@@ -42,7 +42,8 @@ module fursoy_s1_core
     parameter int unsigned ROB_NUM          = ROB_DEPTH,       // 48
     parameter int unsigned CHKPT_NUM        = NUM_CHECKPOINTS, // 8
     parameter bit          SMP_COHERENCE_EN = 1'b0,
-    parameter bit          RVV_EN           = 1'b0
+    parameter bit          RVV_EN           = 1'b0,
+    parameter logic [63:0] DRAM_SIZE        = DRAM_DEFAULT_SIZE
 ) (
     input  logic                   clk_i,
     input  logic                   rst_i,
@@ -1197,7 +1198,8 @@ module fursoy_s1_core
     // =========================================================================
     fursoy_s1_backend #(
         .SMP_COHERENCE_EN        (SMP_COHERENCE_EN),
-        .RVV_EN                  (RVV_EN)
+        .RVV_EN                  (RVV_EN),
+        .DRAM_SIZE               (DRAM_SIZE)
     ) u_backend (
         .clk_i                   (clk_i),
         .rst_i                   (rst_i),
@@ -3335,7 +3337,8 @@ module fursoy_s1_core
     fursoy_s1_frontend #(
         .RESET_PC                (64'h0000_0000_8000_0000),
         .SMP_COHERENCE_EN        (SMP_COHERENCE_EN),
-        .RVV_EN                  (RVV_EN)
+        .RVV_EN                  (RVV_EN),
+        .DRAM_SIZE               (DRAM_SIZE)
     ) u_frontend (
         .clk_i                   (clk_i),
         .rst_i                   (rst_i),

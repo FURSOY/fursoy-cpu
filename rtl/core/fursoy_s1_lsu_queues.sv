@@ -39,7 +39,8 @@ module fursoy_s1_lsu_queues
 #(
     /* verilator lint_off UNUSEDPARAM */
     parameter bit SMP_COHERENCE_EN = 1'b0,
-    parameter bit RVV_EN           = 1'b0
+    parameter bit RVV_EN           = 1'b0,
+    parameter logic [63:0] DRAM_SIZE = DRAM_DEFAULT_SIZE
     /* verilator lint_on UNUSEDPARAM */
 ) (
     input  logic              clk_i,
@@ -1121,12 +1122,12 @@ module fursoy_s1_lsu_queues
     // Shared PMA checks (computed once, fed into u_sq_ctrl & gen_lq_ctrl)
     wire [55:0] trt_sq_full_pa          = {trt_delivery_pa_i[55:12], sq_trt_va_low};
     wire [55:0] trt_lq_full_pa          = {trt_delivery_pa_i[55:12], lq_trt_va_low};
-    wire        agu0_is_dram            = is_dram_pa(dtlb_pa_i);
-    wire        agu1_is_dram            = is_dram_pa(dtlb1_pa_i);
-    wire        trt_lq_is_dram          = is_dram_pa(trt_lq_full_pa);
-    wire        trt_sq_is_dram          = is_dram_pa(trt_sq_full_pa);
-    wire        agu0_is_cbo_valid_pa    = is_cbo_mgmt_valid_pa(dtlb_pa_i);
-    wire        trt_sq_is_cbo_valid_pa  = is_cbo_mgmt_valid_pa(trt_sq_full_pa);
+    wire        agu0_is_dram            = is_dram_pa(dtlb_pa_i, DRAM_SIZE);
+    wire        agu1_is_dram            = is_dram_pa(dtlb1_pa_i, DRAM_SIZE);
+    wire        trt_lq_is_dram          = is_dram_pa(trt_lq_full_pa, DRAM_SIZE);
+    wire        trt_sq_is_dram          = is_dram_pa(trt_sq_full_pa, DRAM_SIZE);
+    wire        agu0_is_cbo_valid_pa    = is_cbo_mgmt_valid_pa(dtlb_pa_i, DRAM_SIZE);
+    wire        trt_sq_is_cbo_valid_pa  = is_cbo_mgmt_valid_pa(trt_sq_full_pa, DRAM_SIZE);
 
     // =========================================================================
     // 4b. Slice-3B S3B-M2a Shared 4-Bank Pre-Decoded Data PMP Checker (I5)
@@ -3412,7 +3413,7 @@ module fursoy_s1_lsu_queues
                         cbo_rob_idx_q   <= sq_hd_rob_idx;
                         cbo_rob_epoch_q <= sq_hd_rob_epoch;
                         cbo_subop_q     <= sq_hd_sub_op;
-                        cbo_state_q     <= !is_dram_pa(sq_hd_pa) ? CBO_MMIO_NOOP : CBO_LAUNCH;
+                        cbo_state_q     <= !is_dram_pa(sq_hd_pa, DRAM_SIZE) ? CBO_MMIO_NOOP : CBO_LAUNCH;
                     end else if (nc_ld_cand) begin
                         cbo_kind_q      <= CBO_KIND_NC_LD;
                         cbo_op_q        <= 2'd2;

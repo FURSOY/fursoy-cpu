@@ -1,0 +1,453 @@
+{
+  "schema_version": "s4-m4-closeout-v1",
+  "milestone": "S4-M4",
+  "title": "Slice-4 M4 Parameterized 2 GiB FPGA DRAM Expansion (Option A, Frozen Spec \u00a73.5) Single-SHA Closeout",
+  "status": "COMPLETE_LOCAL_VERIFIED",
+  "generated_utc": "2026-12-31T07:20:44Z",
+  "governing_spec": "docs/architecture/slice4-v1.md (v1.0-FROZEN \u00a73.5 \u2014 Option A)",
+  "anchor_git_head": "66871ae",
+  "single_sha_verified": true,
+  "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+  "core_rtl_manifest_sha256": "3f5c36c2ef9c7d9078b840a7c4660d15fdb61e79741e9e348c09834c22663903",
+  "soc_rtl_manifest_sha256": "86d107e7afdce21aa68ee7fbf8a95e3b35304b8e42d7b80ac76d4e9d6e953068",
+  "fpga_rtl_sha256": "b58dc4cdc5c59a7059a8b29022e435a02be3c7a097933e9a3034a39f36344562",
+  "cloud_spend_usd": 0.0,
+  "git_push_or_tag_performed": false,
+  "github_mutations_performed": false,
+  "issue27_dual_config_lockstep_matrix": {
+    "local_sim_default_256mib": {
+      "aperture": "0x8000_0000 .. 0x8FFF_FFFF (256 MiB, 64'h0000_0000_1000_0000)",
+      "is_dram_pa": "rtl/core/fursoy_s1_pkg.sv:291-309 (DRAM_DEFAULT_SIZE = 64'h1000_0000)",
+      "fursoy_s1_core_tree": "rtl/core/{fursoy_s1_core,fursoy_s1_frontend,fursoy_s1_ptw,fursoy_s1_backend,fursoy_s1_lsu,fursoy_s1_l1d,fursoy_s1_lsu_queues}.sv (default DRAM_SIZE = DRAM_DEFAULT_SIZE)",
+      "fursoy_s1_soc": "rtl/platform/fursoy_s1_soc.sv:50,684 (DRAM_SIZE = 64'h1000_0000 -> u_core)",
+      "fursoy_s2_soc": "rtl/platform/fursoy_s2_soc.sv:32,399,540,801 (DRAM_SIZE = 64'h1000_0000 -> u_virtio_blk, u_coherence_mgr, u_core)",
+      "sail_config_untouched": "tools/sail/fursoy_s4_sail_config.json (256 MiB, 0 diff)",
+      "dtb_default": "tools/gen_s3b_dts.py (--dram-size default 0x1000_0000)"
+    },
+    "fpga_locked_2gib": {
+      "aperture": "0x8000_0000 .. 0xFFFF_FFFF (2 GiB, 64'h0000_0000_8000_0000 -> sh_ddr 0x0 .. 0x7FFF_FFFF)",
+      "cl_fursoy": "fpga/aws_f2/design/cl_fursoy.sv:271 (.DRAM_SIZE(64'h0000_0000_8000_0000))",
+      "fursoy_fpga_soc_shell": "fpga/rtl/fursoy_fpga_soc_shell.sv:25,253,339 (DRAM_SIZE = 64'h8000_0000 -> u_soc.DRAM_SIZE & u_dram_bridge.CPU_DRAM_SIZE)",
+      "fursoy_fpga_dram_axi_bridge": "fpga/rtl/fursoy_fpga_dram_axi_bridge.sv:22,90-108 (CPU_DRAM_SIZE = 64'h8000_0000, LINE_IDX_W = $clog2(CPU_DRAM_SIZE)-6 = 25b)",
+      "fursoy_f2_regs_and_ctl": "software/fpga/host/fursoy_f2_regs.h:110 (FURSOY_BAR4_DRAM_SIZE = 0x080000000ULL; FURSOY_BAR4_BLK_BASE = 0x100000000ULL untouched) & fursoy_f2_ctl zero-dram (2,147,483,648 B ECC scrub)",
+      "fpga_dtb": "tools/gen_s3b_dts.py --dram-size 0x80000000 --s4-isa (memory@80000000 reg = <0x0 0x80000000 0x0 0x80000000>)",
+      "issue27_software_reachability": "0% (strict lockstep across is_dram_pa, s2_soc, dram_axi_bridge, fursoy_f2_ctl zero-dram, and Linux DTB)"
+    }
+  },
+  "s4_m4_2gib_verification_suite": {
+    "runner": "tools/run_s4_m4_dram_2g.py",
+    "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+    "test_a_bridge_2g": {
+      "status": "PASS",
+      "summary": "[S4_M4_BRIDGE_2G_PASS] directed=7 rand=64 oob_rd=3 oob_wr=3 err_cnt=6 axi_aw=71 axi_ar=71 dram_idle=1",
+      "elapsed_seconds": 0.07
+    },
+    "test_b_smp_2g": {
+      "status": "PASS",
+      "num_harts": 2,
+      "cycles": 35761,
+      "oracle_ok": true,
+      "high_dram_txns_ge_0x9000_0000": 310,
+      "top_line_txns_0xffff_ffc0": 3,
+      "oob_dram_bus_leaks": 0,
+      "blk_rd_beats": 16,
+      "blk_wr_beats": 16,
+      "swmr_violations": 0,
+      "metadata_violations": 0,
+      "inclusion_violations": 0,
+      "data_coherence_violations": 0,
+      "elapsed_seconds": 20.83
+    },
+    "test_c_f2_ctl_2g_scrub": {
+      "status": "PASS",
+      "zero_dram_output": "BAR4_ZERO_OK offset=0x0 size=2147483648 verify=0 elapsed_ms=1428",
+      "scrubbed_bytes": 2147483648,
+      "dirty_offsets_verified_zero": [
+        "0x0",
+        "0xfffffc0",
+        "0x10000000",
+        "0x40000000",
+        "0x7fffffc0"
+      ],
+      "m2_4gib_canary_intact": true,
+      "top_4k_load_dump_roundtrip_ok": true,
+      "negative_oob_guards_passed": 4,
+      "elapsed_seconds": 1.89
+    },
+    "test_d_dtb_2g": {
+      "n1_2g": {
+        "dtb_bytes": 2242,
+        "dtb_sha256": "2b9414181fba723cbed1c053126fb315f56c6a63d546b4b28a756873ef2f35d6",
+        "memory_reg_2gib_verified": true,
+        "s4_isa_verified": true
+      },
+      "n2_2g": {
+        "dtb_bytes": 2870,
+        "dtb_sha256": "049c26abc3c95c52e9da7369cceb6fb9ef6978d554618549af11159aecf0be64",
+        "memory_reg_2gib_verified": true,
+        "s4_isa_verified": true
+      },
+      "default_256m_compat_ok": true,
+      "status": "PASS",
+      "elapsed_seconds": 0.1
+    },
+    "status": "PASS"
+  },
+  "opensta_45_of_45_and_2gib_spotcheck": {
+    "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+    "sv2v_untouched_invariance": {
+      "anchor_commit": "66871ae",
+      "checked_count": 31,
+      "all_byte_identical": true
+    },
+    "all_45_blocks_met_500mhz": true,
+    "all_5_dram_2g_blocks_met_500mhz": true,
+    "total_warning_1216": 0,
+    "total_warning_441": 0,
+    "unexpected_blackboxes_total": 0,
+    "rollup_45_blocks": {
+      "blocks_meeting_500mhz": 45,
+      "active_rvv0_38_leaf_logic_kge": 2901.88,
+      "frontend_glue_logic_kge": 98.55,
+      "active_rvv0_incl_frontend_glue_logic_kge": 3000.43
+    },
+    "fresh_256m_default_blocks": {
+      "fursoy_s1_ptw": {
+        "wns_ns": 0.996,
+        "est_fmax_mhz": 996.0,
+        "logic_kge": 3.53,
+        "dff_count": 328,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_lsu_queues": {
+        "wns_ns": 0.158,
+        "est_fmax_mhz": 542.9,
+        "logic_kge": 231.5,
+        "dff_count": 10351,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_l1d": {
+        "wns_ns": 0.037,
+        "est_fmax_mhz": 509.4,
+        "logic_kge": 235.41,
+        "dff_count": 11469,
+        "sram_macros": 10,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_frontend": {
+        "wns_ns": 0.305,
+        "est_fmax_mhz": 590.0,
+        "logic_kge": 98.55,
+        "dff_count": 7560,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s3_virtio_blk": {
+        "wns_ns": 0.033,
+        "est_fmax_mhz": 508.4,
+        "logic_kge": 49.55,
+        "dff_count": 1950,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      }
+    },
+    "fresh_2g_fpga_spotcheck_blocks": {
+      "fursoy_s1_ptw": {
+        "wns_ns": 0.889,
+        "est_fmax_mhz": 900.1,
+        "logic_kge": 3.52,
+        "dff_count": 328,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_lsu_queues": {
+        "wns_ns": 0.185,
+        "est_fmax_mhz": 551.0,
+        "logic_kge": 231.76,
+        "dff_count": 10351,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s1_l1d": {
+        "wns_ns": 0.026,
+        "est_fmax_mhz": 506.6,
+        "logic_kge": 235.54,
+        "dff_count": 11469,
+        "sram_macros": 10,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s3_virtio_blk": {
+        "wns_ns": 0.218,
+        "est_fmax_mhz": 561.2,
+        "logic_kge": 50.42,
+        "dff_count": 1950,
+        "sram_macros": 0,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      },
+      "fursoy_s2_coherence_mgr": {
+        "wns_ns": 0.108,
+        "est_fmax_mhz": 528.5,
+        "logic_kge": 774.64,
+        "dff_count": 20117,
+        "sram_macros": 19,
+        "warning_1216": 0,
+        "warning_441": 0,
+        "unexpected_blackboxes": 0,
+        "timing_met_500mhz": true
+      }
+    }
+  },
+  "lut_proxy_projection": {
+    "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+    "live_core_modules_in_rvv_en0_2g_yosys_ls": 54,
+    "rvv_modules_in_rvv_en0_2g_core_hierarchy": 0,
+    "vmem_state_q_wires_in_rvv_en0_core": 0,
+    "prev_66871ae_projected_u_core_post_synth": 290358,
+    "prev_66871ae_projected_u_core_post_route": 286456,
+    "modified_tracked_deltas": {
+      "fursoy_s1_l1d": {
+        "prev_yosys_lut6": 45140,
+        "new_yosys_lut6": 45113,
+        "delta_yosys_lut6": -27,
+        "cal_ratio": 0.9082
+      },
+      "fursoy_s1_lsu_queues": {
+        "prev_yosys_lut6": 56268,
+        "new_yosys_lut6": 56216,
+        "delta_yosys_lut6": -52,
+        "cal_ratio": 0.9082
+      },
+      "fursoy_s1_frontend": {
+        "prev_yosys_lut6": 35623,
+        "new_yosys_lut6": 35623,
+        "delta_yosys_lut6": 0,
+        "cal_ratio": 0.7604
+      }
+    },
+    "total_cal_post_synth_delta": -71.7,
+    "projected_u_core_post_synth": 290286,
+    "projected_u_core_post_route": 286385,
+    "projected_u_core_post_route_incl_untracked_est": 286730,
+    "target_post_route": 290000,
+    "hard_cap_post_route": 295000,
+    "headroom_below_target": 3615,
+    "headroom_below_hard_cap": 8615,
+    "bias_adjusted_vu47p_range": [
+      273585,
+      280085
+    ]
+  },
+  "coremark_s1_ab_uncontended": {
+    "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+    "non_rvc_o3": {
+      "cm_mhz": 5.0644,
+      "cycles": 1974562,
+      "ipc": 1.5306,
+      "wall_seconds": 415.941,
+      "cpi_conservation_errors": 0,
+      "wall_ratio_vs_s4_m0_678s": 0.6135,
+      "pass": true
+    },
+    "rvc_o3": {
+      "cm_mhz": 5.1149,
+      "cycles": 1955079,
+      "ipc": 1.5459,
+      "wall_seconds": 408.267,
+      "cpi_conservation_errors": 0,
+      "rvc_vs_non_rvc_pct": 101.0,
+      "pass": true
+    },
+    "rvc_o2": {
+      "cm_mhz": 5.0932,
+      "cycles": 1963392,
+      "ipc": 1.6227,
+      "wall_seconds": 416.222,
+      "cpi_conservation_errors": 0
+    }
+  },
+  "single_sha_regression_matrix_256m_default": {
+    "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+    "run_s1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "cl_fursoy_n1_n2_2g_fpga_synth_lint": {
+      "status": "PASS",
+      "configs": [
+        "N=1 -DSYNTHESIS -DFPGA_SYNTH (2 GiB)",
+        "N=2 -DSYNTHESIS -DFPGA_SYNTH (2 GiB)"
+      ],
+      "warnings": 0,
+      "errors": 0
+    },
+    "fursoy_s1_soc_rvv_en1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "fursoy_fpga_dram_axi_bridge_lint": {
+      "status": "PASS",
+      "configs": [
+        "2 GiB",
+        "256 MiB"
+      ],
+      "warnings": 0,
+      "errors": 0
+    },
+    "fursoy_f2_ctl_gcc_werror": {
+      "status": "PASS",
+      "flags": "-O2 -Wall -Wextra -Werror"
+    },
+    "run_s1_sail_cosim": {
+      "status": "PASS",
+      "suites_passed": 9,
+      "suites_total": 9,
+      "mismatches": 0
+    },
+    "run_s4_m3_isa_cosim": {
+      "status": "PASS",
+      "suites_passed": 5,
+      "suites_total": 5,
+      "mismatches": 0
+    },
+    "riscof_official_376": {
+      "status": "PASS",
+      "passed": 376,
+      "total": 376,
+      "failed": 0
+    },
+    "s3b_m1_sail_fuzz_20seed": {
+      "status": "PASS",
+      "seeds": 20,
+      "retired_insts": 247465,
+      "mismatches": 0
+    },
+    "s4_fma_diff_1_05m": {
+      "status": "PASS",
+      "vectors_checked": 1050000,
+      "mismatches": 0
+    },
+    "s35_e4_repros": {
+      "status": "PASS",
+      "passed": 12,
+      "total": 12,
+      "fuzz_50k_mismatches": 0
+    },
+    "s35_deadlock_repros": {
+      "status": "PASS",
+      "passed": 4,
+      "total": 4,
+      "trt_drops": 0,
+      "amo_evicts": 0
+    },
+    "run_s3b_m3b_uart": {
+      "status": "PASS",
+      "uart_rx_unit_tb": "[PASS] fursoy_s0_uart RX FIFO unit TB: all 8 suites PASS (0 mismatches, cycles=357)"
+    },
+    "run_s3b_m3a_dma_test": {
+      "status": "PASS",
+      "n2_cycles": 106889,
+      "n4_cycles": 104315,
+      "swmr_violations": 0
+    },
+    "s4_m3_issue26_l1i_unmapped": {
+      "status": "PASS",
+      "latencies": "L=1..8 all PASS"
+    },
+    "s4_m3_pf_cbo_race": {
+      "status": "PASS",
+      "smp1": "[S2_RESULT] pass=1 cycles=16545 oracle_ok=1 seen_pass=1 seen_fail=0 got_finish=0 swmr_viol=0",
+      "smp0": "[S1_RESULT] pass=1 cycles=14385 oracle_ok=1 seen_pass=1 seen_fail=0 got_finish=0"
+    },
+    "s4_m3_issues_29_30_31": {
+      "status": "PASS",
+      "issue30_l2_11": true,
+      "issue31_l2_11": true
+    },
+    "s4_m3_issues_32_34": {
+      "status": "PASS",
+      "test9": "[PASS] Test 9 (SMP=1, Issue #32): MSHR 2 store miss granted cleanly (grants_before_mshr2=2 <= 3)"
+    },
+    "s4_issues_directed_4suites": {
+      "issue12_mmio_fp": {
+        "status": "PASS",
+        "cycles": 2576,
+        "swmr_violations": 0
+      },
+      "issue10_hpm_ser": {
+        "status": "PASS",
+        "cycles": 806,
+        "swmr_violations": 0
+      },
+      "issue24_fence_sv39": {
+        "status": "PASS",
+        "cycles": 30783,
+        "swmr_violations": 0
+      },
+      "issue9_14_smp": {
+        "status": "PASS",
+        "cycles": 89966,
+        "swmr_violations": 0
+      }
+    },
+    "s4_m2_store_starve_6phase": {
+      "status": "pass",
+      "cycles": 33554,
+      "swmr_violations": 0
+    },
+    "guard_c_zicbom_smp_n2_n4": {
+      "status": "PASS",
+      "n2_cycles": 41990,
+      "n4_cycles": 41830,
+      "swmr_violations": 0
+    },
+    "rvwmo_litmus_n2_10k": {
+      "status": "PASS",
+      "patterns": "8/8 x 10,000",
+      "forbidden": 0,
+      "cycles": 34167645,
+      "aggregate_ipc": 1.6041,
+      "swmr_violations": 0,
+      "swmr_pct": 100.0
+    },
+    "rvwmo_litmus_n4_1k_smoke": {
+      "status": "PASS",
+      "patterns": "8/8 x 1,000",
+      "forbidden": 0,
+      "cycles": 3957361,
+      "aggregate_ipc": 1.7796,
+      "swmr_violations": 0,
+      "swmr_pct": 100.0
+    }
+  }
+}

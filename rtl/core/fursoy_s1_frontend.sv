@@ -32,7 +32,8 @@ module fursoy_s1_frontend
 #(
     parameter logic [63:0] RESET_PC = 64'h0000_0000_8000_0000,
     parameter bit SMP_COHERENCE_EN = 1'b0,
-    parameter bit RVV_EN           = 1'b0
+    parameter bit RVV_EN           = 1'b0,
+    parameter logic [63:0] DRAM_SIZE = DRAM_DEFAULT_SIZE
 ) (
     input  logic              clk_i,
     input  logic              rst_i,
@@ -525,7 +526,9 @@ module fursoy_s1_frontend
     logic        ptw_pmp_rsp_allow;
 
     // Shared PTW Instance
-    fursoy_s1_ptw u_ptw (
+    fursoy_s1_ptw #(
+        .DRAM_SIZE                (DRAM_SIZE)
+    ) u_ptw (
         .clk_i                    (clk_i),
         .rst_i                    (rst_i || !frontend_en_i),
         .priv_mode_i              (priv_mode_i),
