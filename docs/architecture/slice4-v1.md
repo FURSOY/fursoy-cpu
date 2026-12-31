@@ -163,3 +163,15 @@ Populated from [`results/s4-m0-closeout.json`](../../results/s4-m0-closeout.json
 - **`Zicclsm` Decision (`>= 0.2%` Linux misaligned-trap cycles): `DEFER TO SLICE-5`** — `0` misaligned load traps + `0` misaligned store traps (`0` handler cycles = **`0.0000%`**) across the `4.5M`-cycle OpenSBI `v1.5.1` + early Linux `6.6.50` RV64GC kernel boot window (`1,102,267`-cycle S-mode window, `U=0`; not Alpine userspace — subject to optional re-evaluation on `S4-M5` userspace HPM data for Slice-5) and `0` across all CoreMark/Embench-19 runs.
 - **`32 KiB` L1I Decision (`> 10%` Linux CPI lost to L1I misses): `DEFER TO SLICE-5`** — OpenSBI + early Linux `6.6.50` kernel boot S-mode window (`1,102,267` cyc, `U=0`; not Alpine userspace — subject to optional re-evaluation on `S4-M5` userspace HPM data for Slice-5) shows only **`0.75%`** L1I IMSHR-active cycles (`1.60%` `C_fe_starve`, `0.24%` L1I miss rate); the dominant frontend bottleneck is RVC `rvc_f3_hold` (`15.6%` Linux S-mode, `22.5%` Embench-19, `15.4%` CoreMark).
 - **Calibrated `S4-M2` Targets:** Primary **`RVC >= 99.0%`** of non-RVC (CoreMark & Embench-19 geomean); CoreMark non-RVC floor **`>= 4.95 CM/MHz`** (stretch **`>= 5.10 CM/MHz`**); Embench-19 non-RVC geomean floor **`>= 1.60`** (stretch **`>= 1.64`**).
+
+---
+
+## 6. Closeout Status Addendum
+
+- **Completion (`$0.00` Local-Only):** Milestones **`S4-M0` through `S4-M4`** plus all external audit correctness fixes (`#9–#14, #24, #26, #28–#37`, and Priv 1.13 PMP WARL-0) are complete and verified on a single final RTL SHA **`464ca0b2dffbb56fef76130a9f5ebbb33da1ff8610eb3782d54e733f09f121bc`** ([`results/s4-m4-issues-35-37-closeout.json`](../../results/s4-m4-issues-35-37-closeout.json)): official RISCOF `376/376`, Sail `0.16` differential co-simulation (`0` mismatches), `45/45` (`256 MiB`) + `5/5` (`2 GiB`) `>= 500 MHz` Nangate45 OpenSTA, calibrated VU47P `u_core = 286,500` LUTs (`<= 290k` target / `<= 295k` hard cap, `0` RVV cells), CoreMark S1 `5.0644` non-RVC / `5.1149` RVC (`101.00%`), Embench-19 `1.6017` non-RVC / `1.6047` RVC (`100.19%`), `N=2 10k` & `N=4 1k` RVWMO SMP litmus (`0` forbidden, `100%` SWMR), and `2 GiB` FPGA DRAM/bridge/ECC-scrub simulation PASS.
+- **`S4-M5` Deferral (Cloud Budget Discipline):** `S4-M5` (AWS EC2 F2 cloud Vivado synthesis, AFI rebuild, and `f2.6xlarge` soak) is intentionally deferred for cloud budget discipline. The public AWS F2 silicon AFI (`agfi-080dbac8d7494f4a5`) remains pinned to git tag **`v3.5-fpga` (`414f3bb`)** until a future FPGA release.
+- **Slice-5 Deferred Backlog:**
+  - Full `RVV 1.0` compliance (`#15–#18`, currently cleanly gated behind `RVV_EN = 0`),
+  - `Zicclsm` hardware misaligned load/store and `32 KiB` L1I/L1D (deferred per `S4-M0` empirical gates),
+  - `SRV-001` ECC / `SRV-002` RAS (`#27`, preserving the `S4-M4` lockstep invariant across `is_dram_pa`, `CPU_DRAM_SIZE`, and `fursoy_f2_ctl zero-dram`),
+  - `Bonus B` (`mseccfg` CSR and Sail config `"Zkr"` cleanup).

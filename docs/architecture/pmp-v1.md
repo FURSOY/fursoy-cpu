@@ -78,6 +78,8 @@ Each entry `i ∈ 0 ... 15` has an individual 64-bit CSR `pmpaddr[i]`:
 - `pmpaddr0`..`pmpaddr15` (CSRs `0x3b0`..`0x3bf`): RW from M-mode.
 - `pmpaddr16`..`pmpaddr63` (CSRs `0x3c0`..`0x3ef`): Unimplemented, raise illegal-instruction exception.
 
+> **Privileged 1.13 Errata Note (`Slice-4`, `a8b6542`):** As of Slice-4 (`a8b6542`), unimplemented RV64 PMP CSRs (`pmpcfg4,6,8,10,12,14` even and `pmpaddr16..63`) are decoded as **WARL read-only-zero** in M-mode per Privileged ISA 1.12/1.13 §3.7.1; odd `pmpcfg1,3..15` and all S/U-mode accesses remain `mcause = 2`.
+
 ### 2.2 Configuration byte layout (`pmpicfg`)
 
 Each 8-bit `pmpicfg` layout:
