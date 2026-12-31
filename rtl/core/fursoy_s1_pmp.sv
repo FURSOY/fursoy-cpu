@@ -108,11 +108,13 @@ module fursoy_s1_pmp
     // -------------------------------------------------------------------------
     // Combinational CSR Read Decode (constant-indexed 16:1 mux)
     // -------------------------------------------------------------------------
-    wire rd_is_cfg0 = (csr_raddr_i == 12'h3a0);
-    wire rd_is_cfg2 = (csr_raddr_i == 12'h3a2);
-    wire rd_is_addr = (csr_raddr_i[11:4] == 8'h3b);
+    wire rd_is_cfg0        = (csr_raddr_i == 12'h3a0);
+    wire rd_is_cfg2        = (csr_raddr_i == 12'h3a2);
+    wire rd_is_addr        = (csr_raddr_i[11:4] == 8'h3b);
+    wire rd_is_cfg_hi_even = (csr_raddr_i[11:4] == 8'h3a) && !csr_raddr_i[0] && (csr_raddr_i[3:1] >= 3'd2);
+    wire rd_is_addr_hi     = (csr_raddr_i[11:4] == 8'h3c) || (csr_raddr_i[11:4] == 8'h3d) || (csr_raddr_i[11:4] == 8'h3e);
 
-    assign csr_hit_o = rd_is_cfg0 || rd_is_cfg2 || rd_is_addr;
+    assign csr_hit_o = rd_is_cfg0 || rd_is_cfg2 || rd_is_addr || rd_is_cfg_hi_even || rd_is_addr_hi;
 
     logic [53:0] rd_addr_val;
     always_comb begin

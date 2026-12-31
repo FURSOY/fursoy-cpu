@@ -616,7 +616,7 @@ module fursoy_s1_lsu_queues
     fpreg_t              lq_prd_fp_q         [LQ_DEPTH];
     logic [LQ_DEPTH-1:0] lq_fwd_blocked_q;     // S3A-M1b: stalled cand steps aside until SQ wakes
     logic [LQ_DEPTH-1:0] lq_lr_head_ready_q;   // Registered LR-at-ROB-head predicate (keeps rob_head_i off SLF cone)
-    logic [LQ_DEPTH-1:0] lq_has_older_fence_q; // Monotonic 1->0 registered older fence/AMO barrier per LQ slot
+    logic [LQ_DEPTH-1:0] lq_has_older_fence_q; // Registered older fence/AMO/NC-store(for LR) barrier per LQ slot
     logic [LQ_DEPTH-1:0] lq_has_unres_pa_q;    // Monotonic 1->0 registered older unresolved-PA barrier per LQ slot
     logic [LQ_DEPTH-1:0] lq_base_ready_n_vec;  // Pre-SLF base readiness fed into u_slf_cam.lq_pre_ready_q
 
@@ -1281,8 +1281,10 @@ module fursoy_s1_lsu_queues
                           sq_hd_head_match && l1d_quiescent_i;
     wire amo_l1d_override = amo_cand_ready || (amo_state_q != AMO_IDLE) || (cbo_state_q != CBO_IDLE);
 
-    // Suppress new load issue on the single cycle flush_valid_i or recover_valid_i asserts
-    wire load_issue_en = !amo_l1d_override && !flush_valid_i && !recover_valid_i;
+    // Suppress new load issue on the single cycle flush_valid_i or recover_valid_i asserts,
+    // or while a committed NC/IO store at SQ head is waiting for L1D quiescence to drain (#36).
+    wire nc_st_flush_wait = sq_hd_valid && sq_hd_committed && sq_hd_is_nc && sq_hd_drained;
+    wire load_issue_en = !amo_l1d_override && !nc_st_flush_wait && !flush_valid_i && !recover_valid_i;
 
     logic [LQ_DEPTH-1:0] cand0_oh, cand1_oh;
     lq_idx_t             cand_slot0, cand_slot1;
@@ -1890,7 +1892,7 @@ module fursoy_s1_lsu_queues
             p2_comp_data      = cbo_comp_is_store ? 64'd0 : cbo_formatted_rdata;
             p2_comp_is_fp     = cbo_comp_is_store ? 1'b0  : cbo_is_fp_q;
             p2_comp_prd_fp    = cbo_comp_is_store ? '0    : cbo_prd_fp_q;
-            p2_comp_is_lr     = cbo_comp_is_load && ((cbo_subop_q == MEM_LR_W) || (cbo_subop_q == MEM_LR_D));
+            p2_comp_is_lr     = 1'b0;
             p2_comp_pa        = cbo_pa_q;
             p2_comp_size      = cbo_size_q;
             p2_clear_lq       = cbo_comp_is_load;
@@ -2757,13 +2759,14 @@ module fursoy_s1_lsu_queues
                               (lq_trt_oh[l]  ? !trt_lq_is_dram :
                                (l_agu1_hit   ? !agu1_is_dram :
                                 (l_agu0_hit  ? !agu0_is_dram : lq_is_mmio_q[l])));
-            wire l_nc_n     = lq_alloc_any_oh[l] ? 1'b0 :
+            wire l_nc_n     = (lq_alloc_any_oh[l] || lq_is_lr_q[l]) ? 1'b0 :
                               (lq_trt_oh[l]  ? (trt_lq_is_dram && (trt_delivery_pbmt_i != 2'b00)) :
                                (l_agu1_hit   ? (agu1_is_dram   && (dtlb1_pbmt_i        != 2'b00)) :
                                 (l_agu0_hit  ? (agu0_is_dram   && (dtlb_pbmt_i         != 2'b00)) : lq_is_nc_q[l])));
             wire l_rob_head_eq = (lq_rob_idx_q[l] == rob_head_i);
             wire l_lr_hd_n     = !lq_alloc_any_oh[l] && lq_surviving_valid_mask[l] && lq_is_lr_q[l] && l_rob_head_eq;
-            wire l_fnc_n       = lq_alloc_any_oh[l] || (|(lq_sq_older_mask_q[l] & sq_blocks_spec_q));
+            wire l_fnc_n       = lq_alloc_any_oh[l] ||
+                                 (|(lq_sq_older_mask_q[l] & (sq_blocks_spec_q | (sq_is_nc_q & {SQ_DEPTH{lq_is_lr_q[l]}}))));
             wire l_unr_n       = lq_alloc_any_oh[l] || (|(lq_sq_older_mask_q[l] & sq_unres_pa_q));
             wire l_can_spec_n  = !l_mm_n && !l_nc_n && !lq_is_lr_q[l] && !lq_replay_safe_q[l] && !l_pf_n && !l_ac_n && !l_af_n;
             // Pre-SLF base readiness (zero SLF dependency -> feeds u_slf_cam.lq_pre_ready_q!)
@@ -3472,6 +3475,10 @@ module fursoy_s1_lsu_queues
                 logic ref_can_spec, ref_elig;
                 if (lq_valid_q[i] && !lq_has_older_fence_q[i] && (|(lq_sq_older_mask_q[i] & sq_blocks_spec_q))) begin
                     $fatal(1, "[LSU QUEUES ASSERTION FAILED] lq_has_older_fence_q[%0d]=0 while older fence/AMO active!", i);
+                end
+                if (lq_valid_q[i] && lq_is_lr_q[i] && !lq_has_older_fence_q[i] && !lq_has_unres_pa_q[i] &&
+                    (|(lq_sq_older_mask_q[i] & sq_is_nc_q))) begin
+                    $fatal(1, "[LSU QUEUES ASSERTION FAILED] LR slot %0d unblocked while older NC/IO store active!", i);
                 end
                 if (lq_valid_q[i] && !lq_has_unres_pa_q[i] && (|(lq_sq_older_mask_q[i] & sq_unres_pa_q))) begin
                     $fatal(1, "[LSU QUEUES ASSERTION FAILED] lq_has_unres_pa_q[%0d]=0 while older store PA unresolved!", i);

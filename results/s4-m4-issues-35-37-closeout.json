@@ -1,0 +1,433 @@
+{
+  "schema_version": "s4-m4-issues-35-37-closeout-v1",
+  "milestone": "S4-M4-PATCH-35-37",
+  "title": "Pre-Main-Merge Micro-Patch: GitHub Issues #35, #36, #37 + Bonus A (Priv 1.13 PMP WARL-0) Single-SHA Closeout",
+  "status": "COMPLETE_LOCAL_VERIFIED",
+  "generated_utc": "2026-12-31T17:38:20Z",
+  "anchor_git_head": "ad1a3fc",
+  "anchor_rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+  "single_sha_verified": true,
+  "rtl_sha256": "464ca0b2dffbb56fef76130a9f5ebbb33da1ff8610eb3782d54e733f09f121bc",
+  "core_rtl_manifest_sha256": "33973a56f0094deec503d035074bf4bef2f47fb6c5035781b25641452724d950",
+  "soc_rtl_manifest_sha256": "cc14106aad4e06500c9d43a5bbabc541de4f30c0e2adb5b454721b90e4f5f6e5",
+  "cloud_spend_usd": 0.0,
+  "git_push_or_tag_performed": false,
+  "github_mutations_performed": false,
+  "modified_rtl_files_strict_3_file_scope": [
+    "rtl/core/fursoy_s1_lsu_queues.sv",
+    "rtl/core/fursoy_s1_csr.sv",
+    "rtl/core/fursoy_s1_pmp.sv"
+  ],
+  "excluded_out_of_scope_verified_zero_diff": [
+    "rtl/core/fursoy_s1_l1d.sv",
+    "rtl/core/fursoy_s1_bpu.sv",
+    "rtl/core/fursoy_s1_int_iq.sv",
+    "rtl/platform/fursoy_s2_coherence_mgr.sv",
+    "rtl/core/fursoy_s0_* (legacy archive; #37 fursoy_s0_csr.sv hunk rejected)",
+    "tools/sail/fursoy_s4_sail_config.json (Bonus B deferred)",
+    "README.md",
+    ".gitignore",
+    "docs/architecture/slice4-v1.md",
+    "all frozen prior results/*.json"
+  ],
+  "issues_resolved": {
+    "issue_35_lr_svpbmt_coherence": {
+      "rtl_file": "rtl/core/fursoy_s1_lsu_queues.sv",
+      "fix_summary": "Force LR to coherent L1D path (l_nc_n = 0 when lq_is_lr_q), block LR behind older sq_is_nc_q via l_fnc_n, simplify dead p2_comp_is_lr = 1'b0, preserve L3473 monotonic assertion, add LR-vs-older-NC/IO-store $fatal invariant.",
+      "before_fix_red": {
+        "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+        "status": "FAIL",
+        "cycles": 34845,
+        "fail_lines": [
+          "[UART] [FAIL] I35B_COUNTER_LOST_UPDATES a=0x0000000000000000 b=0x00000000000001fa",
+          "[UART] [LITMUS_FAIL]"
+        ]
+      },
+      "after_fix_green": {
+        "name": "issue35_lrsc_nc",
+        "status": "PASS",
+        "cycles": 122048,
+        "max_cycles": 350000,
+        "tags_ok": true,
+        "sb_ok": true,
+        "swmr_violations": 0,
+        "fatal_hit": false,
+        "elapsed_seconds": 90.6,
+        "fail_lines": []
+      }
+    },
+    "issue_36_nc_store_drain_starvation": {
+      "rtl_file": "rtl/core/fursoy_s1_lsu_queues.sv",
+      "fix_summary": "Define nc_st_flush_wait = sq_hd_valid && sq_hd_committed && sq_hd_is_nc && sq_hd_drained and gate load_issue_en with !nc_st_flush_wait so committed NC/IO stores at SQ head reach L1D quiescence cleanly under continuous load polling.",
+      "before_fix_red": {
+        "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+        "status": "FAIL",
+        "cycles": 50000,
+        "max_cycles": 50000,
+        "detail": "Hung to max_cycles=50000 with zero [ISSUE36_SCAN_NC_PASS]"
+      },
+      "after_fix_green": {
+        "name": "issue36_scan_nc",
+        "status": "PASS",
+        "cycles": 26239,
+        "max_cycles": 50000,
+        "tags_ok": true,
+        "sb_ok": true,
+        "swmr_violations": 0,
+        "fatal_hit": false,
+        "elapsed_seconds": 13.05,
+        "fail_lines": []
+      }
+    },
+    "issue_37_mconfigptr_0xf15": {
+      "rtl_file": "rtl/core/fursoy_s1_csr.sv",
+      "fix_summary": "Add 12'hf15 (mconfigptr) to M-mode RO-0 identification arm (old_csr_val = 64'd0; csr_read_only = 1'b1). Rejected legacy fursoy_s0_csr.sv hunk.",
+      "before_fix_red": {
+        "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+        "status": "FAIL",
+        "mismatch": "m3_01_zbs_zicond_hint: step 99 (csrrs x18, mconfigptr, x0) at 0x8000018c: Sail retired but Fursoy trapped cause=2!"
+      },
+      "after_fix_green": {
+        "rtl_sha256": "464ca0b2dffbb56fef76130a9f5ebbb33da1ff8610eb3782d54e733f09f121bc",
+        "status": "PASS",
+        "m3_01_zbs_zicond_hint": {
+          "name": "m3_01_zbs_zicond_hint",
+          "matched": true,
+          "sail_steps": 190,
+          "fursoy_events": 191,
+          "gprs_checked": 138,
+          "fprs_checked": 0,
+          "vrfs_checked": 0,
+          "traps_checked": 5,
+          "mismatches": []
+        },
+        "all_5_of_5_s4_m3_workloads_matched": true
+      }
+    },
+    "bonus_a_priv113_pmp_warl0": {
+      "rtl_file": "rtl/core/fursoy_s1_pmp.sv",
+      "fix_summary": "Match unimplemented even pmpcfg4..14 (0x3a4..0x3ae) and pmpaddr16..63 (0x3c0..0x3ef) in csr_hit_o as M-mode WARL-0 (returning 0 on read, no-op on write, S/U and odd pmpcfg1..15 continue trapping mcause=2).",
+      "before_fix_red": {
+        "rtl_sha256": "055d229de83dc5d020c2c8ce93e348afeabbff28ac4a85c6ff843ca7ee42d881",
+        "status": "FAIL",
+        "mismatch": "step 14 (csrrw x0, pmpcfg4, x7                     _start+56) at 0x80000038: Sail retired but Fursoy trapped cause=2!"
+      },
+      "after_fix_green": {
+        "rtl_sha256": "464ca0b2dffbb56fef76130a9f5ebbb33da1ff8610eb3782d54e733f09f121bc",
+        "status": "PASS",
+        "sail_steps": 312,
+        "gprs_checked": 169,
+        "traps_checked": 17,
+        "mismatches": 0
+      }
+    }
+  },
+  "lints": {
+    "run_s1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "cl_fursoy_n1_n2_2g_fpga_synth_lint": {
+      "status": "PASS",
+      "configs": [
+        "N=1 -DSYNTHESIS -DFPGA_SYNTH",
+        "N=2 -DSYNTHESIS -DFPGA_SYNTH"
+      ],
+      "warnings": 0,
+      "errors": 0
+    },
+    "fursoy_s1_soc_rvv_en1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "lint_off_pragmas_added": 0
+  },
+  "opensta_45_of_45_and_2gib_spotcheck": {
+    "rtl_sha256": "464ca0b2dffbb56fef76130a9f5ebbb33da1ff8610eb3782d54e733f09f121bc",
+    "sv2v_untouched_invariance": {
+      "anchor_commit": "ad1a3fc",
+      "modified_rtl_files": [
+        "rtl/core/fursoy_s1_csr.sv",
+        "rtl/core/fursoy_s1_lsu_queues.sv",
+        "rtl/core/fursoy_s1_pmp.sv"
+      ],
+      "checked_count": 34,
+      "fursoy_s1_l1d_byte_identical": true,
+      "all_byte_identical": true
+    },
+    "all_45_blocks_met_500mhz": true,
+    "all_5_dram_2g_blocks_met_500mhz": true,
+    "total_warning_1216": 0,
+    "total_warning_441": 0,
+    "unexpected_blackboxes_total": 0,
+    "rollup_45_blocks": {
+      "blocks_meeting_500mhz": 45,
+      "active_rvv0_38_leaf_logic_kge": 2903.45,
+      "frontend_glue_logic_kge": 98.55,
+      "active_rvv0_incl_frontend_glue_logic_kge": 3002.0
+    },
+    "fresh_256m_default": {
+      "fursoy_s1_lsu_queues": {
+        "logic_kge": 233.1,
+        "dff_count": 10351,
+        "wns_ns": 0.098,
+        "est_fmax_mhz": 525.8,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes": 0,
+        "input_shas": {
+          "fursoy_s1_lsu_queues.sv": "3c220a35614a470ccb8767fec0b6678a9ad39b363311f5fcff5e644d764f80c8",
+          "fursoy_s1_pkg.sv": "87210f9b10eb361a07c3660fd6cbe5d3e72273875095e8c5b0313218523b294b",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2_flat",
+          "chparam": "chparam -set SMP_COHERENCE_EN 1 fursoy_s1_lsu_queues;",
+          "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c",
+          "fursoy_s1_lq_payload.sv": "eec789c8daa1a4ac570d4e27eeebdb4d42694f64855a785c50b513e325b35a1f",
+          "fursoy_s1_sq_payload.sv": "f67582fec366a5cac5741f4e246586e838087fd6023383ae354f523ddce1a272",
+          "fursoy_s1_sq_ctrl.sv": "6b1225d1af2d77c9703f241b028cf9336c314d09de60b76b9a5bb741ca09d6a5",
+          "fursoy_s1_lsu_disambig.sv": "f121c3eec930278b4a82eea1213798be3786f0985b5e86328f00107d4ee69353",
+          "fursoy_s1_slf_lane.sv": "e7a1101f22f8fe13521956868b7869c230e4aa6dd0a0ab4026961ebb2c1e01fd",
+          "fursoy_s1_slf_cam.sv": "f20174d2927e42f394c1574fd1fa320877a446c8871b2ef09b7591555b37d337",
+          "fursoy_s1_pmp_check.sv": "14e445182a0f6874b6d66a7842c406211a6e001611d642d6b9ce4db7ead64227"
+        }
+      },
+      "fursoy_s1_csr": {
+        "logic_kge": 40.65,
+        "dff_count": 2807,
+        "wns_ns": 0.073,
+        "est_fmax_mhz": 518.9,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes": 0,
+        "input_shas": {
+          "fursoy_s1_csr.sv": "531f1cdd6885a8b7a552e0a496154645db9f9bf63d02f283422908ba5dc81b5c",
+          "fursoy_s1_pkg.sv": "87210f9b10eb361a07c3660fd6cbe5d3e72273875095e8c5b0313218523b294b",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2_flat",
+          "chparam": "",
+          "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c",
+          "fursoy_s1_pmp.sv": "e971d85cf117ef46ea769f23d11a0e9a629000fa3acfe38a7bd54ecf9e07fbf9"
+        }
+      }
+    },
+    "fresh_2g_fpga_spotcheck": {
+      "fursoy_s1_lsu_queues": {
+        "logic_kge": 231.21,
+        "dff_count": 10351,
+        "wns_ns": 0.063,
+        "est_fmax_mhz": 516.3,
+        "timing_met_500mhz": true,
+        "warning_1216_count": 0,
+        "warning_441_count": 0,
+        "unexpected_blackboxes": 0,
+        "input_shas": {
+          "fursoy_s1_lsu_queues.sv": "3c220a35614a470ccb8767fec0b6678a9ad39b363311f5fcff5e644d764f80c8",
+          "fursoy_s1_pkg.sv": "87210f9b10eb361a07c3660fd6cbe5d3e72273875095e8c5b0313218523b294b",
+          "abc_mode": "abc_d1000",
+          "synth_flow": "canonical_v2_flat",
+          "chparam": "chparam -set SMP_COHERENCE_EN 1 fursoy_s1_lsu_queues; chparam -set DRAM_SIZE 64'h0000000080000000 fursoy_s1_lsu_queues;",
+          "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c",
+          "fursoy_s1_lq_payload.sv": "eec789c8daa1a4ac570d4e27eeebdb4d42694f64855a785c50b513e325b35a1f",
+          "fursoy_s1_sq_payload.sv": "f67582fec366a5cac5741f4e246586e838087fd6023383ae354f523ddce1a272",
+          "fursoy_s1_sq_ctrl.sv": "6b1225d1af2d77c9703f241b028cf9336c314d09de60b76b9a5bb741ca09d6a5",
+          "fursoy_s1_lsu_disambig.sv": "f121c3eec930278b4a82eea1213798be3786f0985b5e86328f00107d4ee69353",
+          "fursoy_s1_slf_lane.sv": "e7a1101f22f8fe13521956868b7869c230e4aa6dd0a0ab4026961ebb2c1e01fd",
+          "fursoy_s1_slf_cam.sv": "f20174d2927e42f394c1574fd1fa320877a446c8871b2ef09b7591555b37d337",
+          "fursoy_s1_pmp_check.sv": "14e445182a0f6874b6d66a7842c406211a6e001611d642d6b9ce4db7ead64227"
+        }
+      }
+    },
+    "dram_2g_5_block_rollup": {
+      "fursoy_s1_ptw": {
+        "wns_ns": 0.889,
+        "est_fmax_mhz": 900.1,
+        "logic_kge": 3.52,
+        "timing_met_500mhz": true,
+        "provenance": "sv2v_byte_identical_to_ad1a3fc"
+      },
+      "fursoy_s1_lsu_queues": {
+        "wns_ns": 0.063,
+        "est_fmax_mhz": 516.3,
+        "logic_kge": 231.21,
+        "timing_met_500mhz": true,
+        "provenance": "fresh_s4_m4_issues_35_37_sha"
+      },
+      "fursoy_s1_l1d": {
+        "wns_ns": 0.026,
+        "est_fmax_mhz": 506.6,
+        "logic_kge": 235.54,
+        "timing_met_500mhz": true,
+        "provenance": "sv2v_byte_identical_to_ad1a3fc"
+      },
+      "fursoy_s3_virtio_blk": {
+        "wns_ns": 0.218,
+        "est_fmax_mhz": 561.2,
+        "logic_kge": 50.42,
+        "timing_met_500mhz": true,
+        "provenance": "sv2v_byte_identical_to_ad1a3fc"
+      },
+      "fursoy_s2_coherence_mgr": {
+        "wns_ns": 0.108,
+        "est_fmax_mhz": 528.5,
+        "logic_kge": 774.64,
+        "timing_met_500mhz": true,
+        "provenance": "sv2v_byte_identical_to_ad1a3fc"
+      }
+    }
+  },
+  "lut_proxy_and_guard_b": {
+    "rtl_sha256": "464ca0b2dffbb56fef76130a9f5ebbb33da1ff8610eb3782d54e733f09f121bc",
+    "live_core_modules_in_rvv_en0_2g_yosys_ls": 54,
+    "rvv_modules_in_rvv_en0_2g_core_hierarchy": 0,
+    "guard_b_pass": true,
+    "prev_ad1a3fc_projected_u_core_post_synth": 290286,
+    "prev_ad1a3fc_projected_u_core_post_route": 286385,
+    "modified_tracked_deltas": {
+      "fursoy_s1_lsu_queues": {
+        "prev_yosys_lut6": 56216,
+        "new_yosys_lut6": 56343,
+        "delta_yosys_lut6": 127,
+        "cal_ratio": 0.9082
+      },
+      "fursoy_s1_csr": {
+        "prev_yosys_lut6": 11421,
+        "new_yosys_lut6": 11425,
+        "delta_yosys_lut6": 4,
+        "cal_ratio": 0.3953
+      }
+    },
+    "total_cal_post_synth_delta": 116.9,
+    "projected_u_core_post_synth": 290403,
+    "projected_u_core_post_route": 286500,
+    "projected_u_core_post_route_incl_untracked_est": 286845,
+    "target_post_route": 290000,
+    "hard_cap_post_route": 295000,
+    "headroom_below_target": 3500,
+    "headroom_below_hard_cap": 8500
+  },
+  "coremark_s1_ab_uncontended": {
+    "rtl_sha256": "464ca0b2dffbb56fef76130a9f5ebbb33da1ff8610eb3782d54e733f09f121bc",
+    "non_rvc_o3_cm_per_mhz": 5.0644,
+    "non_rvc_o3_ipc": 1.5306,
+    "non_rvc_o3_cycles": 1974562,
+    "non_rvc_o3_wall_s": 393.761,
+    "non_rvc_o3_wall_vs_678s": 0.5808,
+    "rvc_o3_cm_per_mhz": 5.1149,
+    "rvc_o3_pct_of_non_rvc": 101.0,
+    "rvc_o3_cycles": 1955079,
+    "rvc_o3_wall_s": 394.024,
+    "rvc_o2_cm_per_mhz": 5.0932,
+    "cpi_conservation_errors": 0,
+    "floor_non_rvc_4_95_pass": true,
+    "rvc_99_pct_pass": true,
+    "wall_1_05x_pass": true
+  },
+  "single_sha_regression_matrix": {
+    "official_riscof_376": {
+      "status": "PASS",
+      "passed": 376,
+      "total": 376,
+      "failed": 0,
+      "pmp_passed": "65/65",
+      "privilege_passed": "21/21"
+    },
+    "s3b_m2a_pmp_unit_tb": {
+      "status": "PASS",
+      "total_checks": 619481,
+      "directed_checks": 106749,
+      "mismatches": 0
+    },
+    "s3b_m2a_pmp_sail_cosim": {
+      "status": "PASS",
+      "suites_passed": "3/3",
+      "total_steps": 1352,
+      "total_traps": 42
+    },
+    "s1_sail_cosim_9_of_9": {
+      "status": "PASS",
+      "suites_passed": "9/9",
+      "mismatches": 0
+    },
+    "s4_m3_isa_cosim_5_of_5": {
+      "status": "PASS",
+      "suites_passed": "5/5",
+      "mismatches": 0
+    },
+    "s4_m4_dram_2g_tests_a_to_d": {
+      "status": "PASS",
+      "test_a_bridge": "PASS",
+      "test_b_smp_2g_cycles": 35761,
+      "test_b_swmr_violations": 0,
+      "test_c_f2_ctl_scrub": "PASS",
+      "test_d_dtb_2g": "PASS"
+    },
+    "s4_m3_zicbom_smp_n2_n4": {
+      "status": "PASS",
+      "n2_cycles": 41990,
+      "n4_cycles": 41869,
+      "swmr_violations": 0
+    },
+    "s4_m3_pf_cbo_race": {
+      "status": "PASS",
+      "smp1_pass": true,
+      "smp0_pass": true
+    },
+    "s4_issues_directed_4_of_4": {
+      "status": "PASS",
+      "suites_passed": "4/4"
+    },
+    "s4_m3_issues_29_30_31": {
+      "status": "PASS",
+      "suites_passed": "4/4"
+    },
+    "s4_m3_issues_32_34": {
+      "status": "PASS",
+      "suites_passed": "4/4"
+    },
+    "s4_m2_store_starve_6phase": {
+      "status": "pass",
+      "cycles": 33554,
+      "sb_ok": true
+    },
+    "s35_e4_repros": {
+      "status": "PASS",
+      "passed": 12,
+      "total": 12
+    },
+    "s35_deadlock_repros": {
+      "status": "PASS",
+      "passed": 4,
+      "total": 4
+    },
+    "rvwmo_smp_litmus_n2_10k": {
+      "status": "PASS",
+      "num_harts": 2,
+      "iters_per_test": 10000,
+      "total_cycles": 34167645,
+      "all_tests_present": true,
+      "zero_forbidden": true,
+      "sb_ok": true,
+      "swmr_violations": 0,
+      "metadata_violations": 0,
+      "inclusion_violations": 0,
+      "data_coherence_violations": 0
+    },
+    "rvwmo_smp_litmus_n4_1k": {
+      "status": "PASS",
+      "num_harts": 4,
+      "iters_per_test": 1000,
+      "total_cycles": 3957361,
+      "all_tests_present": true,
+      "zero_forbidden": true,
+      "sb_ok": true,
+      "swmr_violations": 0,
+      "metadata_violations": 0,
+      "inclusion_violations": 0,
+      "data_coherence_violations": 0
+    }
+  }
+}

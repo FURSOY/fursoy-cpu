@@ -493,7 +493,7 @@ module fursoy_s1_csr
             12'h344: old_csr_val = mip_val;
 
             // Machine Identification
-            12'hf11, 12'hf12, 12'hf13: begin
+            12'hf11, 12'hf12, 12'hf13, 12'hf15: begin
                 old_csr_val   = 64'd0;
                 csr_read_only = 1'b1;
             end

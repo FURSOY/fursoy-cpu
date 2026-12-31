@@ -132,7 +132,14 @@ _start:
     prefetch.r 0(t1)
     prefetch.w 0(t1)
 
-    # 5. Drop to S-mode with PMP denying scratch_denied; verify pause + prefetch.* do NOT trap!
+    # 4b. Issue #37 (mconfigptr 0xF15): M-mode read==0, M-mode write traps mcause=2
+    li   s10, 0               # expected mcause=2 trap counter
+    li   t2, 0x5A5A5A5A
+    csrr s2, 0xf15            # mconfigptr M-mode read -> 0 (no trap)
+    csrw 0xf15, t2            # mconfigptr M-mode write -> mcause=2 (trap #1)
+
+    # 5. Drop to S-mode with PMP denying scratch_denied; verify pause + prefetch.* do NOT trap,
+    #    and mconfigptr DO trap mcause=2 in S-mode & U-mode!
     la   t0, scratch_denied
     srli t0, t0, 2
     ori  t0, t0, 7            # NAPOT 64B region
@@ -158,15 +165,40 @@ _smode_entry:
     prefetch.w 0(t0)          # PMP-denied: MUST NOT trap!
     bseti s8, s8, 5
     czero.nez s9, s8, zero
-    ecall                     # return to M-mode via trap handler
+    # S-mode read of M-only mconfigptr MUST trap mcause=2 (trap #2)
+    csrr t3, 0xf15
+    ecall                     # S-mode ecall (cause=9) -> transition to U-mode
+
+_umode_entry:
+    # U-mode read of M-only mconfigptr MUST trap mcause=2 (trap #3)
+    csrr t3, 0xf15
+    ecall                     # U-mode ecall (cause=8) -> finish
 
 _trap_handler:
     csrr t0, mcause
-    li   t1, 9                # Supervisor ecall
-    bne  t0, t1, _unexpected_trap
+    li   t1, 2                # Expected illegal instruction trap
+    beq  t0, t1, _handle_illegal
+    li   t1, 9                # Supervisor ecall -> drop to U-mode
+    beq  t0, t1, _to_umode
+    li   t1, 8                # User ecall -> finish in M-mode
+    beq  t0, t1, _to_done
+    j    _unexpected_trap
+
+_handle_illegal:
+    addi s10, s10, 1
     csrr t0, mepc
     addi t0, t0, 4
     csrw mepc, t0
+    mret
+
+_to_umode:
+    li   t0, (3 << 11)        # clear MPP -> 00 (U-mode)
+    csrc mstatus, t0
+    la   t0, _umode_entry
+    csrw mepc, t0
+    mret
+
+_to_done:
     li   t0, (3 << 11)        # return to M-mode
     csrs mstatus, t0
     la   t0, _done_ok
@@ -178,6 +210,9 @@ _unexpected_trap:
     HTIF_EXIT 1
 
 _done_ok:
+    bnez s2, _unexpected_trap
+    li   t0, 3
+    bne  s10, t0, _unexpected_trap
     bnez s11, _unexpected_trap
     HTIF_EXIT 0
 
