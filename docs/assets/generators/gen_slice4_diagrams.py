@@ -93,6 +93,8 @@ THEMES = {
         "soc_bg": "#eef8f2",
         "soc_stroke": "#7cc6a2",
         "soc_head": "#0f6a44",
+        "ret_bg": "#f1f5f9",
+        "ret_head": "#334155",
         "warn_bg": "#f3f5f7",
         "warn_stroke": "#b9c7d0",
         "warn_text": "#455a64",
@@ -137,6 +139,8 @@ THEMES = {
         "soc_bg": "#0e221b",
         "soc_stroke": "#226148",
         "soc_head": "#6ee7b7",
+        "ret_bg": "#182230",
+        "ret_head": "#cbd5e1",
         "warn_bg": "#18222e",
         "warn_stroke": "#33475b",
         "warn_text": "#a9becc",
@@ -208,7 +212,7 @@ def box(x: float, y: float, w: float, h: float, title: str, lines: list[str], t:
 
 def build_microarch_svg(theme_name: str, m: dict) -> str:
     t = THEMES[theme_name]
-    W, H = 1440, 870
+    W, H = 1440, 880
     s = svg_header(
         W, H,
         "Fursoy Slice-4 Microarchitecture — fursoy_s1_core and Coherent fursoy_s2_soc Block Diagram",
@@ -220,7 +224,7 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
     s.append(
         text(
             28, 59,
-            "RV64GC + Scalar RVA22/23 (Zba/Zbb/Zbs/Zicond/Zcb/Zihintpause/Sstc/Zicboz/Zicbom/Zicbop/Svpbmt/Svinval) · 2-Wide OoO · 33 Core + 19 L2 Sync SRAMs · 45/45 >= 500 MHz STA",
+            "RV64GC + Scalar RVA22/23 (+8 Ext: Zbs/Zicond/Zcb/Zicbom/Svpbmt/Svinval) · 2-Wide OoO · 33 Core + 19 L2 Sync SRAMs · >= 500 MHz STA",
             11.5, t["subtitle"], "600", mono=True,
         )
     )
@@ -276,15 +280,15 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
     s.append(f'  <line x1="806" y1="172" x2="825" y2="172" stroke="{t["arrow"]}" stroke-width="2" marker-end="url(#arr-teal)"/>')
 
     # ===== ZONE 2: OUT-OF-ORDER EXECUTION ENGINE =====
-    s.append(f'  <rect x="24" y="270" width="1028" height="316" rx="14" fill="{t["ooo_bg"]}" stroke="{t["ooo_stroke"]}" stroke-width="1.4"/>')
+    s.append(f'  <rect x="24" y="270" width="1028" height="326" rx="14" fill="{t["ooo_bg"]}" stroke="{t["ooo_stroke"]}" stroke-width="1.4"/>')
     s.append(text(40, 288, "OUT-OF-ORDER ENGINE (RN / DS / IS / RF / EX / WB) · 5 SCALAR ISSUE PORTS", 10.8, t["ooo_head"], "700", mono=True))
     # RVV_EN=0 gate badge
     s.append(f'  <rect x="706" y="276" width="330" height="19" rx="9.5" fill="{t["warn_bg"]}" stroke="{t["warn_stroke"]}" stroke-width="1"/>')
     s.append(text(871, 288.8, "RVV_EN=0 (Slice-5 Gate · misa.V=0 · 0 RVV cells)", 9.4, t["warn_text"], "700", "middle", mono=True))
 
-    # Top row of OoO
+    # Top row of OoO (shifted down +10px to y=314 for clean Decode->Rename routing clearance)
     s += box(
-        40, 304, 298, 114, "2-Wide Rename & 16 Checkpoints",
+        40, 314, 298, 114, "2-Wide Rename & 16 Checkpoints",
         [
             "Int SRAT/ARAT (73.63 kGE · 599.5 MHz)",
             "FP FRAT + 32 FL (64.89 kGE · 581.7 MHz)",
@@ -294,7 +298,7 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
         t, t["ooo_head"],
     )
     s += box(
-        358, 304, 330, 114, "128-Entry ROB (2W Alloc / 2W Retire)",
+        358, 314, 330, 114, "128-Entry ROB (2W Alloc / 2W Retire)",
         [
             "2-bank cold-payload offload (PC/inst LUTRAM)",
             "rob_dist-ordered oldest-exception tracker",
@@ -304,7 +308,7 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
         t, t["ooo_head"],
     )
     s += box(
-        708, 304, 328, 114, "Unified Physical Register Files",
+        708, 314, 328, 114, "Unified Physical Register Files",
         [
             "INT PRF: 160 × 64b (FPGA: LVT + 4-bank LUTRAM)",
             "FP PRF: 64 × 64b NaN-boxed (942.5 MHz)",
@@ -314,48 +318,48 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
         t, t["ooo_head"],
     )
 
-    # Down arrow from Decode to Rename (routed cleanly through empty gap at x=648 between header and RVV badge)
-    s.append(f'  <path d="M932,242 L932,262 L648,262 L648,298 L189,298 L189,301" fill="none" stroke="{t["arrow"]}" stroke-width="2" marker-end="url(#arr-teal)"/>')
-    s.append(f'  <line x1="338" y1="360" x2="355" y2="360" stroke="{t["arrow_alt"]}" stroke-width="2" marker-end="url(#arr-blue)"/>')
-    s.append(f'  <line x1="688" y1="360" x2="705" y2="360" stroke="{t["arrow_alt"]}" stroke-width="2" marker-end="url(#arr-blue)"/>')
+    # Down arrow from Decode to Rename with clean clearance below zone header (y=288) and above cards (y=314)
+    s.append(f'  <path d="M932,242 L932,262 L648,262 L648,301 L189,301 L189,311" fill="none" stroke="{t["arrow"]}" stroke-width="2" marker-end="url(#arr-teal)"/>')
+    s.append(f'  <line x1="338" y1="370" x2="355" y2="370" stroke="{t["arrow_alt"]}" stroke-width="2" marker-end="url(#arr-blue)"/>')
+    s.append(f'  <line x1="688" y1="370" x2="705" y2="370" stroke="{t["arrow_alt"]}" stroke-width="2" marker-end="url(#arr-blue)"/>')
 
     # Distributed Issue Queues strip
     iqs = [
-        (40, 434, 344, f'INT_IQ (40-ent) · {m["intiq_kge"]:.1f} kGE · {m["intiq_fmax"]:.1f} MHz', "P0/P1 symmetric · 1c ALU & 3c M1 load wakeup"),
-        (402, 434, 328, f'MEM_IQ (32-ent) · {m["memiq_kge"]:.1f} kGE · {m["memiq_fmax"]:.1f} MHz', "Dual-AGU issue · 2c M1 load→AGU wakeup"),
-        (748, 434, 288, "FP_IQ (16-ent) · 33.9 kGE · 820.3 MHz", "Age-matrix scalar FP scheduler → Port 4"),
+        (40, 444, 344, f'INT_IQ (40-ent) · {m["intiq_kge"]:.1f} kGE · {m["intiq_fmax"]:.1f} MHz', "P0/P1 symmetric · 1c ALU & 3c M1 load wakeup"),
+        (402, 444, 328, f'MEM_IQ (32-ent) · {m["memiq_kge"]:.1f} kGE · {m["memiq_fmax"]:.1f} MHz', "Dual-AGU issue · 2c M1 load→AGU wakeup"),
+        (748, 444, 288, "FP_IQ (16-ent) · 33.9 kGE · 820.3 MHz", "Age-matrix scalar FP scheduler → Port 4"),
     ]
     for ix, iy, iw, ititle, isub in iqs:
         s.append(f'  <rect x="{ix}" y="{iy}" width="{iw}" height="44" rx="8" fill="{t["card_bg"]}" stroke="{t["ooo_stroke"]}" stroke-width="1.3"/>')
         s.append(text(ix + 12, iy + 18, ititle, 11.2, t["ooo_head"], "700", mono=True))
         s.append(text(ix + 12, iy + 34, isub, 10.6, t["muted"], "500"))
-        s.append(f'  <line x1="{ix + iw/2}" y1="418" x2="{ix + iw/2}" y2="432" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
+        s.append(f'  <line x1="{ix + iw/2}" y1="428" x2="{ix + iw/2}" y2="442" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
 
     # 5 Scalar Execution Ports
     ports = [
-        (40, 494, 212, "P0 · ALU0 / BRU0 / CSR", ["Zba / Zbb / Zbs / Zicond", "16-PMP · Sstc · mconfigptr", f'I2F · CSR {m["csr_fmax"]:.1f} MHz']),
-        (264, 494, 224, "P1 · ALU1 / BRU1 / MUL / DIV", ["Zba / Zbb / Zbs / Zicond", "3-stg Booth MUL (689 MHz)", "CLZ Radix-4 DIV (513 MHz)"]),
-        (500, 494, 136, "P2 · AGU0", ["64b KS / CARRY8", "Parallel Data PMP", "1,960.8 MHz"]),
-        (648, 494, 136, "P3 · AGU1", ["64b KS / CARRY8", "Parallel Data PMP", "2 Loads / Cycle"]),
-        (796, 494, 240, "P4 · Scalar FP Pipe", ["LZA FMA (516.8 MHz · 1.05M)", "Radix-4 FDIV / FSQRT (658 MHz)", "Retimed FCONV (570.5 MHz)"]),
+        (40, 504, 212, "P0 · ALU0 / BRU0 / CSR", ["Zba / Zbb / Zbs / Zicond", "16-PMP · Sstc · mconfigptr", f'I2F · CSR {m["csr_fmax"]:.1f} MHz']),
+        (264, 504, 224, "P1 · ALU1 / BRU1 / MUL / DIV", ["Zba / Zbb / Zbs / Zicond", "3-stg Booth MUL (689 MHz)", "CLZ Radix-4 DIV (513 MHz)"]),
+        (500, 504, 136, "P2 · AGU0", ["64b KS / CARRY8", "Parallel Data PMP", "1,960.8 MHz"]),
+        (648, 504, 136, "P3 · AGU1", ["64b KS / CARRY8", "Parallel Data PMP", "2 Loads / Cycle"]),
+        (796, 504, 240, "P4 · Scalar FP Pipe", ["LZA FMA (516.8 MHz · 1.05M)", "Radix-4 FDIV / FSQRT (658 MHz)", "Retimed FCONV (570.5 MHz)"]),
     ]
     for px, py, pw, ptitle, plines in ports:
         s += box(px, py, pw, 80, ptitle, plines, t, t["ooo_head"], rx=8)
 
     # IQ to Port arrows
-    s.append(f'  <line x1="146" y1="478" x2="146" y2="491" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
-    s.append(f'  <line x1="350" y1="478" x2="350" y2="491" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
-    s.append(f'  <line x1="566" y1="478" x2="566" y2="491" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
-    s.append(f'  <line x1="712" y1="478" x2="712" y2="491" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
-    s.append(f'  <line x1="916" y1="478" x2="916" y2="491" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
+    s.append(f'  <line x1="146" y1="488" x2="146" y2="501" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
+    s.append(f'  <line x1="350" y1="488" x2="350" y2="501" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
+    s.append(f'  <line x1="566" y1="488" x2="566" y2="501" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
+    s.append(f'  <line x1="712" y1="488" x2="712" y2="501" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
+    s.append(f'  <line x1="916" y1="488" x2="916" y2="501" stroke="{t["arrow_alt"]}" stroke-width="1.6" marker-end="url(#arr-blue)"/>')
 
     # ===== ZONE 3: LSU, MMU & L1D =====
-    s.append(f'  <rect x="24" y="602" width="1028" height="196" rx="14" fill="{t["lsu_bg"]}" stroke="{t["lsu_stroke"]}" stroke-width="1.4"/>')
-    s.append(text(40, 623, "LSU, SV39 MMU & 16 KiB L1D (MEM) · 10 SYNC SRAMS", 10.8, t["lsu_head"], "700", mono=True))
-    s.append(text(1036, 623, "DUAL-AGU PARALLEL 16-PMP", 10.2, t["lsu_head"], "700", "end", mono=True))
+    s.append(f'  <rect x="24" y="612" width="1028" height="196" rx="14" fill="{t["lsu_bg"]}" stroke="{t["lsu_stroke"]}" stroke-width="1.4"/>')
+    s.append(text(40, 633, "LSU, SV39 MMU & 16 KiB L1D (MEM) · 10 SYNC SRAMS", 10.8, t["lsu_head"], "700", mono=True))
+    s.append(text(1036, 633, "DUAL-AGU PARALLEL 16-PMP", 10.2, t["lsu_head"], "700", "end", mono=True))
 
     s += box(
-        40, 634, 310, 150, "Split LSU Queues & TRT",
+        40, 644, 310, 150, "Split LSU Queues & TRT",
         [
             "16-ent Load Queue + 16-ent Store Queue",
             "32-ent TRT (675.2 MHz) · SLF CAM",
@@ -366,7 +370,7 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
         t, t["lsu_head"], f'{m["lsuq_kge_256"]:.2f} kGE · {m["lsuq_fmax_256"]:.1f} MHz',
     )
     s += box(
-        370, 634, 314, 150, "Dual-Port Sv39 MMU & 16-PMP",
+        370, 644, 314, 150, "Dual-Port Sv39 MMU & 16-PMP",
         [
             "Dual-Port 64-ent DTLB (653.2 MHz)",
             "8-ent 2 MiB / 1 GiB Superpage CAM",
@@ -377,9 +381,9 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
         t, t["lsu_head"], "DTLB 101.28 kGE · PTW 3.53 kGE",
     )
     s += box(
-        704, 634, 332, 150, "16 KiB 4-Way VIPT L1D Cache",
+        704, 644, 332, 150, "16 KiB 4-Way VIPT L1D Cache",
         [
-            "10 Sync SRAMs (Tag + 4-way Data, M1→M2)",
+            "10 Sync SRAMs (2× Tag + 8× Data banks)",
             "4 MSHRs (round-robin arbiter) · 2 WBBs",
             "16-ent PMP-gated stride prefetcher",
             "AMO way-lock · M2 bypass retire · Zicboz",
@@ -389,13 +393,13 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
     )
 
     # AGU0/AGU1 down into LSU/MMU + internal LSU links
-    s.append(f'  <line x1="568" y1="574" x2="568" y2="631" stroke="{t["arrow_amber"]}" stroke-width="2" marker-end="url(#arr-amber)"/>')
-    s.append(f'  <line x1="716" y1="574" x2="716" y2="631" stroke="{t["arrow_amber"]}" stroke-width="2" marker-end="url(#arr-amber)"/>')
-    s.append(f'  <line x1="350" y1="706" x2="367" y2="706" stroke="{t["arrow_amber"]}" stroke-width="2" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>')
-    s.append(f'  <line x1="684" y1="706" x2="701" y2="706" stroke="{t["arrow_amber"]}" stroke-width="2" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>')
+    s.append(f'  <line x1="568" y1="584" x2="568" y2="641" stroke="{t["arrow_amber"]}" stroke-width="2" marker-end="url(#arr-amber)"/>')
+    s.append(f'  <line x1="716" y1="584" x2="716" y2="641" stroke="{t["arrow_amber"]}" stroke-width="2" marker-end="url(#arr-amber)"/>')
+    s.append(f'  <line x1="350" y1="716" x2="367" y2="716" stroke="{t["arrow_amber"]}" stroke-width="2" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>')
+    s.append(f'  <line x1="684" y1="716" x2="701" y2="716" stroke="{t["arrow_amber"]}" stroke-width="2" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>')
 
     # ===== ZONE 4: COHERENT L2 & PLATFORM SPINE =====
-    s.append(f'  <rect x="1084" y="76" width="332" height="722" rx="14" fill="{t["soc_bg"]}" stroke="{t["soc_stroke"]}" stroke-width="1.4"/>')
+    s.append(f'  <rect x="1084" y="76" width="332" height="732" rx="14" fill="{t["soc_bg"]}" stroke="{t["soc_stroke"]}" stroke-width="1.4"/>')
     s.append(text(1100, 97, "COHERENT L2 & SOC (fursoy_s2_soc)", 11, t["soc_head"], "700", mono=True))
     s.append(text(1100, 114, "1→4 Harts · 4-VC MESI (VC0_RD/WR, VC1, VC2)", 10, t["muted"], "600", mono=True))
 
@@ -412,7 +416,7 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
         t, t["soc_head"], f'2 GiB: {m["cmgr_kge_2g"]:.2f} kGE · {m["cmgr_fmax_2g"]:.1f} MHz',
     )
     s += box(
-        1100, 336, 300, 134, "Coherent VirtIO-blk MMIO v2",
+        1100, 338, 300, 134, "Coherent VirtIO-blk MMIO v2",
         [
             "0x1000_1000 · PLIC IRQ 2",
             "64B-beat DMA · partial-line RMW",
@@ -422,7 +426,7 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
         t, t["soc_head"], f'{m["vblk_kge_256"]:.2f} kGE · {m["vblk_fmax_256"]:.1f} / {m["vblk_fmax_2g"]:.1f} MHz 2G',
     )
     s += box(
-        1100, 494, 300, 128, "512-Bit DRAM Port (Lockstep)",
+        1100, 498, 300, 128, "512-Bit DRAM Port (Lockstep)",
         [
             "Local Sim Default: 256 MiB",
             "0x8000_0000 .. 0x8FFF_FFFF",
@@ -432,7 +436,7 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
         t, t["soc_head"], "is_dram_pa + AXI Bridge + ECC Scrub",
     )
     s += box(
-        1100, 646, 300, 138, "4-Slave MMIO Xbar & Platform I/O",
+        1100, 652, 300, 140, "4-Slave MMIO Xbar & Platform I/O",
         [
             "CLINT (0x0200_0000 · 608.6 MHz)",
             "PLIC (0x0C00_0000 · 31 IRQs · 674 MHz)",
@@ -444,18 +448,18 @@ def build_microarch_svg(theme_name: str, m: dict) -> str:
 
     # Core <-> Coherent L2 Spine Interconnects
     s.append(f'  <path d="M1052,172 L1097,172" fill="none" stroke="{t["arrow"]}" stroke-width="2.2" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>')
-    s.append(f'  <path d="M1036,706 L1068,706 L1068,240 L1097,240" fill="none" stroke="{t["arrow"]}" stroke-width="2.2" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>')
-    s.append(f'  <path d="M1052,744 L1097,744" fill="none" stroke="{t["arrow_amber"]}" stroke-width="1.8" marker-end="url(#arr-amber)"/>')
+    s.append(f'  <path d="M1036,716 L1068,716 L1068,240 L1097,240" fill="none" stroke="{t["arrow"]}" stroke-width="2.2" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>')
+    s.append(f'  <path d="M1052,754 L1097,754" fill="none" stroke="{t["arrow_amber"]}" stroke-width="1.8" marker-end="url(#arr-amber)"/>')
     # Vertical spine links
-    s.append(f'  <line x1="1250" y1="312" x2="1250" y2="333" stroke="{t["arrow"]}" stroke-width="2" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>')
-    s.append(f'  <line x1="1250" y1="470" x2="1250" y2="491" stroke="{t["arrow"]}" stroke-width="2" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>')
-    s.append(f'  <line x1="1250" y1="622" x2="1250" y2="643" stroke="{t["arrow"]}" stroke-width="1.8" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>')
+    s.append(f'  <line x1="1250" y1="312" x2="1250" y2="335" stroke="{t["arrow"]}" stroke-width="2" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>')
+    s.append(f'  <line x1="1250" y1="472" x2="1250" y2="495" stroke="{t["arrow"]}" stroke-width="2" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>')
+    s.append(f'  <line x1="1250" y1="626" x2="1250" y2="649" stroke="{t["arrow"]}" stroke-width="1.8" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>')
 
     # Footer Provenance Bar
-    s.append(f'  <rect x="24" y="814" width="1392" height="36" rx="8" fill="{t["footer_bg"]}" stroke="{t["border"]}" stroke-width="1"/>')
+    s.append(f'  <rect x="24" y="824" width="1392" height="36" rx="8" fill="{t["footer_bg"]}" stroke="{t["border"]}" stroke-width="1"/>')
     s.append(
         text(
-            720, 836,
+            720, 846,
             f'Provenance: fursoy-cpu main @ 12bb81f (rtl_sha256: {m["rtl_sha_short"]}...) · Active RVV_EN=0 Core: {m["core_active_kge"]:,.2f} kGE ({m["core_incl_fg_kge"]:,.2f} kGE incl. FE glue) · Calibrated VU47P u_core: {m["u_core_luts_s4"]:,} LUTs',
             10.8, t["muted"], "600", "middle", mono=True,
         )
@@ -507,7 +511,7 @@ def build_pipeline_evolution_svg(theme_name: str, m: dict) -> str:
         ("IS", "OoO Issue", "5 Scalar Ports", t["ooo_head"], t["ooo_bg"]),
         ("RF", "RegRead", "PRF160 / FP64", t["ooo_head"], t["ooo_bg"]),
         ("EX", "Execute", "ALU/BRU/MUL", t["ooo_head"], t["ooo_bg"]),
-        ("WB/CMT", "2W Retire", "In-Order ROB", t["soc_head"], t["soc_bg"]),
+        ("WB/CMT", "2W Retire", "In-Order ROB", t["ret_head"], t["ret_bg"]),
     ]
 
     sx0 = 40

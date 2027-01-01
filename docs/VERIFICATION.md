@@ -63,7 +63,7 @@ Bare-metal RTL benchmarks ran unmodified upstream C sources compiled with `riscv
 
 | Benchmark Suite | Artifact | Configuration | Verified Result | IPC | Notes |
 | :--- | :--- | :--- | :--- | ---: | :--- |
-| **EEMBC CoreMark (`Slice-4` S1 A/B)** | [`results/s4-m4-issues-35-37-closeout.json`](../results/s4-m4-issues-35-37-closeout.json) | `10` iters (`-O3 -funroll-loops` & `-O2`, all 5 CRCs exact, uncontended) | **`5.0644 CM/MHz`** (`non-RVC -O3`)<br>**`5.1149 CM/MHz`** (`RVC -O3`, **`101.00%`**)<br>**`5.0932 CM/MHz`** (`RVC -O2`) | `1.5306`<br>`1.5459`<br>`1.6227` | `+8.96%` non-RVC & `+15.37%` RVC over `v3.5-fpga` (`4.6495` / `4.4336`); `0.5808x` paired sim wall time vs `S4-M0` (`393.8 s` vs `678.0 s`) |
+| **EEMBC CoreMark (`Slice-4` S1 A/B)** | [`results/s4-m4-issues-35-37-closeout.json`](../results/s4-m4-issues-35-37-closeout.json) | `10` iters (`-O3 -funroll-loops` & `-O2`, all 5 CRCs exact, uncontended) | **`5.0644 CM/MHz`** (`non-RVC -O3`)<br>**`5.1149 CM/MHz`** (`RVC -O3`, **`101.00%`**)<br>**`5.0932 CM/MHz`** (`RVC -O2`) | `1.5306`<br>`1.5459`<br>`1.6227` | `+8.92%` non-RVC & `+15.37%` RVC over `v3.5-fpga` (`4.6495` / `4.4336`); `0.5808x` paired sim wall time vs `S4-M0` (`393.8 s` vs `678.0 s`) |
 | **Embench-IoT v2.0 (`19/19`, `Slice-4`)** | [`results/s4-m2-closeout.json`](../results/s4-m2-closeout.json) | `19/19` PASS (`0` exclusions), non-RVC vs RVC (`S4-M2`) | Geomean **`1.6017`** (`non-RVC`) / **`1.6047`** (`RVC`, **`100.19%`**) | `1.6017` / `1.6047` | Eliminated `-8.69%` RVC Embench penalty (`1.3925 → 1.6047`, `+15.24%` RVC uplift) |
 | **EEMBC CoreMark (`64B`-Aligned SMP)** | [`results/s4-m0-closeout.json`](../results/s4-m0-closeout.json) | Matched `.text` + `64B`-aligned `malloc()`, `N=1 → 4` (`S4-M0` `414f3bb` baseline) | `N=1: 4.7189` → `N=4: 18.8701 CM/MHz` (**`3.9988×`**) | — | Fixed `16B` malloc false-sharing & `-DMULTITHREAD=1` odd-slot alignment artifact (`4.0595× → 3.9988×`) |
 | **EEMBC CoreMark (Native On-FPGA Alpine)** | [`results/s35-m5-closeout.json`](../results/s35-m5-closeout.json) | `1,100` iters, native on-FPGA `gcc 14.2.0 -O2` (`v3.5-fpga` VU47P @ `25 MHz`) | **`68.8964 it/s`** (**`2.7559 CM/MHz`**) | — | Real Linux OS + `musl` PIE + real AWS F2 ECC DDR4 latency |
@@ -148,7 +148,7 @@ All untouched leaves are `sv2v`-proven byte-identical across subsequent commits;
 | `fursoy_s1_vec_div` | Core · Pruned (`RVV_EN=0`) | 0 | 0.00 | +0.887 ns† | 898.5 MHz† | Guard B pruned (`RVV_EN=1` ref) |
 | **`fursoy_s1_frontend`** *(parent glue)* | Core · Frontend Glue | 0 | **98.55** | **+0.305 ns** | **590.0 MHz** | `s4-m4` (not counted inside 38-leaf sum) |
 
-*\* `fursoy_s2_l2`'s 19 SRAMs are the same 19 macros instantiated inside `fursoy_s2_coherence_mgr` (total active SoC macros = `33` core + `19` L2 = `52` SRAMs).*  
+*\* `fursoy_s2_l2`'s 19 SRAMs are the same 19 macros instantiated inside `fursoy_s2_coherence_mgr` (total active SoC macros = `33` core + `19` L2 = `52` SRAMs).*
 *† `RVV_EN=1` prototype timing reference; synthesized to `0` cells / `0` SRAMs in default Slice-4 (`RVV_EN=0`).*
 
 ---

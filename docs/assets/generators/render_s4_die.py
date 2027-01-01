@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Deterministic OpenROAD DEF -> high-resolution dark-substrate physical layout
-renderer for Fursoy Slice-4 (fursoy_s2_coherence_mgr, 2 GiB S4-M4, 12bb81f,
-19 Sync SRAMs: 16x 512x256 L2 Data + 2x 512x164 Tag + 1x 512x80 Directory).
+renderer for Fursoy Slice-4 full core (fursoy_s1_core, RVV_EN=0, 12bb81f,
+33 Sync SRAMs: 13 BPU + 10 L1I + 10 L1D, 2,903.45 kGE active core).
 
 Reads the real OpenROAD-placed DEF and generated SRAM LEF produced by the local
-sv2v -> Yosys (500 MHz STA netlist) -> OpenROAD 2.0 Nangate 45nm floorplan,
-macro placement, global/detailed placement & CTS flow and writes:
+bottom-up Nangate 45nm netlist assembly -> OpenROAD 2.0 floorplan, 33-SRAM
+perimeter macro placement, global/detailed placement & CTS flow and writes:
   - docs/assets/fursoy_s4_die.png (2400x2400, crisp PNG)
   - Optional WebP + PNG copy when --hub-assets <dir> is provided.
 """
@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-DEFAULT_DEF = Path.home() / ".cache/fursoy_pnr_s4/fursoy_s4_cmgr.def"
+DEFAULT_DEF = Path.home() / ".cache/fursoy_pnr_s4/core_stitch/fursoy_s4_core.def"
 DEFAULT_LEF = Path.home() / ".cache/fursoy_pnr_s4/pdk/fursoy_sram.lef"
 REPO = Path(__file__).resolve().parents[3]
 DEFAULT_OUT = REPO / "docs/assets/fursoy_s4_die.png"
@@ -232,9 +232,9 @@ def render_die(def_path: Path, lef_path: Path, out_png: Path, hub_assets: Path |
             return
 
         if cur_has_sram or span >= 200:
-            if not cur_has_sram and h > 3400:
+            if not cur_has_sram and h > 2200:
                 return
-            if cur_has_sram and h > 26000:
+            if cur_has_sram and h > 12000:
                 return
             off = ((net_count % 7) - 3) * 3
             buf = m56_s if (cur_has_sram or (net_count % 4 != 0)) else m56_c
@@ -336,13 +336,13 @@ def render_die(def_path: Path, lef_path: Path, out_png: Path, hub_assets: Path |
     blend_layer(canvas, m34_i, 0x4F46E5, 0.72, 0.85)
     blend_layer(canvas, m34_v, 0x8B5CF6, 0.72, 0.85)
     blend_layer(canvas, m34_m, 0xC026D3, 0.65, 0.78)
-    blend_layer(canvas, m56_s, 0x22D3EE, 0.34, 0.76)
+    blend_layer(canvas, m56_s, 0x22D3EE, 0.22, 0.52)
     blend_layer(canvas, m56_c, 0xEA580C, 0.62, 0.92)
     blend_layer(canvas, m56_g, 0xFDE047, 0.66, 0.96)
 
     canvas = np.power(np.clip(canvas, 0.0, 1.0), 1.10)
 
-    # 7. Seal ring, bond pads, 33 crisp SRAM macros, and subtle honest technical legend
+    # 7. Seal ring, bond pads, 33 grouped Slice-4 SRAM macros (13 BPU, 10 L1I, 10 L1D), and honest technical legend
     overlay = Image.new("RGBA", (SZ, SZ), (0, 0, 0, 0))
     sd = ImageDraw.Draw(overlay)
 
@@ -376,24 +376,26 @@ def render_die(def_path: Path, lef_path: Path, out_png: Path, hub_assets: Path |
         for py in range(ry0 + 4, ry1 - 3, 6):
             sd.line([(rx0 - 2, py), (rx0 + 2, py)], fill=(251, 191, 36, 215), width=1)
             sd.line([(rx1 - 2, py), (rx1 + 2, py)], fill=(251, 191, 36, 215), width=1)
-        # Subtle group accent tint on border (512x256 L2 Data cyan, 512x164 Tag sky-indigo, 512x80 Dir amber-teal)
+        # Subtle subsystem border tint: BPU indigo-sky, L1I teal, L1D cyan
         border_col = (125, 211, 252, 255)
-        if "512x164" in ctype:
+        if "u_bpu" in iname:
             border_col = (165, 180, 252, 255)
-        elif "512x80" in ctype:
+        elif "u_l1i" in iname:
             border_col = (94, 234, 212, 255)
+        elif "u_l1d" in iname:
+            border_col = (125, 211, 252, 255)
         sd.rectangle([rx0, ry0, rx1, ry1], outline=border_col, width=2)
 
     # Subtle honest technical provenance legend at the bottom margin
     font_main = load_font(22)
-    font_sub = load_font(18)
+    font_sub = load_font(17)
     leg_y = dy1 + r_outer + 26
     legend_l = (
-        f"FURSOY SLICE-4 · fursoy_s2_coherence_mgr (256 KiB L2 + MESI Dir · 2 GiB · "
+        f"FURSOY SLICE-4 · fursoy_s1_core (RVV_EN=0 · "
         f"{len(sram_insts)} Sync SRAMs · {len(cell_x):,} Placed Cells)"
     )
     legend_r = (
-        "OpenROAD 2.0 Placement & CTS (Nangate 45nm, 774.64 kGE / 528.5 MHz STA netlist) "
+        "OpenROAD 2.0 Placement & CTS (Nangate 45nm, 2,903.45 kGE active core) "
         "— Pre-Route Physical Visualization, Not Taped-Out ASIC GDSII"
     )
     sd.text((dx0 - r_outer, leg_y), legend_l, fill=(148, 226, 232, 235), font=font_main)

@@ -7,43 +7,25 @@
 [![45nm OpenSTA >=500 MHz](https://img.shields.io/badge/Nangate45%20STA-45%2F45%20%E2%89%A5500%20MHz-1d4ed8.svg)](docs/VERIFICATION.md#5-pre-layout-500-mhz-nangate-45nm-opensta-45--45-256-mib--5--5-2-gib-pass)
 [![AWS EC2 F2 Live Silicon](https://img.shields.io/badge/AWS%20EC2%20F2-v3.5--fpga%20Live%20AFI-0b5d63.svg)](https://github.com/FURSOY/fursoy-cpu/releases/tag/v3.5-fpga)
 
-**[Interactive Architecture & Telemetry — fursoy.com/cpu](https://fursoy.com/cpu)** &nbsp;·&nbsp; **[Full Verification & Audit Report — docs/VERIFICATION.md](docs/VERIFICATION.md)** &nbsp;·&nbsp; **[AWS F2 Releases](https://github.com/FURSOY/fursoy-cpu/releases/tag/v3.5-fpga)**
+**[Interactive Architecture & Telemetry — fursoy.com](https://fursoy.com/)** &nbsp;·&nbsp; **[Full Verification & Audit Report — docs/VERIFICATION.md](docs/VERIFICATION.md)** &nbsp;·&nbsp; **[AWS F2 Releases](https://github.com/FURSOY/fursoy-cpu/releases/tag/v3.5-fpga)**
 
 ---
 
 ### At a Glance (`Slice-4` RTL + `v3.5-fpga` Real Silicon)
 
-| CoreMark RVC (`-O3`) | Official RISCOF | Pre-Layout 45nm STA | Projected VU47P `u_core` | Live AWS F2 Soak (`v3.5-fpga`) |
+| CoreMark RVC (`-O3`) | Official RISCOF | Pre-Layout 45nm STA | Projected FPGA Core Size | Live AWS F2 Silicon |
 | :---: | :---: | :---: | :---: | :---: |
-| **`5.11 CM/MHz`**<br><sub>`101.0%` RVC parity (`+15.4%`)</sub> | **`376 / 376`**<br><sub>`100%` PASS · `0` fail</sub> | **`>= 500 MHz`**<br><sub>`45/45` (`256M`) + `5/5` (`2G`)</sub> | **`-35.2%` LUTs**<br><sub>`286.5k` vs `442.1k` LUTs</sub> | **`52.6B` Cycles**<br><sub>`35 min` Alpine soak · `0` errors</sub> |
+| **`5.11 CM/MHz`**<br><sub>`101.0%` RVC parity (`+15.4%`)</sub> | **`376 / 376`**<br><sub>`100%` PASS · `0` failures</sub> | **`>= 500 MHz`**<br><sub>All 45 blocks pass (`256M` & `2G`)</sub> | **`-35.2%` LUTs**<br><sub>`286.5k` vs `442.1k` VU47P LUTs</sub> | **`52.6B` Cycles**<br><sub>`35 min` Alpine soak · `0` errors</sub> |
 
 ---
 
-## Visual Architecture & Silicon Showcase
-
-### Core & Coherent SoC Microarchitecture (`Slice-4`)
+## Core & Coherent SoC Microarchitecture (`Slice-4`)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fursoy_s4_microarch-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/fursoy_s4_microarch-light.svg">
   <img alt="Fursoy Slice-4 Microarchitecture Block Diagram — fursoy_s1_core and coherent fursoy_s2_soc" src="docs/assets/fursoy_s4_microarch-light.svg" width="100%">
 </picture>
-
-### 12-Stage Pipeline & `v3.5-fpga` → `Slice-4` Architectural Leap
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fursoy_s4_pipeline_evolution-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/fursoy_s4_pipeline_evolution-light.svg">
-  <img alt="Fursoy Slice-4 12-Stage Pipeline and v3.5-fpga to Slice-4 Architectural Evolution" src="docs/assets/fursoy_s4_pipeline_evolution-light.svg" width="100%">
-</picture>
-
-### Slice-4 Physical Layout Visualization (`fursoy_s2_coherence_mgr` · 256 KiB L2 + MESI Directory, Nangate 45nm)
-
-<p align="center">
-  <img alt="Fursoy Slice-4 fursoy_s2_coherence_mgr Nangate 45nm OpenROAD placement, CTS, and 19-SRAM macro layout visualization" src="docs/assets/fursoy_s4_die.png" width="76%">
-</p>
-
-> *Real `sv2v` → `Yosys 0.33` (`abc -D 1000` `500 MHz` STA netlist, `774.64 kGE`, `528.5 MHz`) → `OpenROAD 2.0` floorplan, `19`-SRAM macro placement, `382,130`-cell global/detailed placement & H-tree CTS (`20,136` sinks, `2,363` clock buffers, `0%` HPWL legalization delta) on Nangate 45nm for Slice-4 `2 GiB` `fursoy_s2_coherence_mgr` (`12bb81f`, `rtl_sha256: 464ca0b2dffb...`; netlist interconnect rendered deterministically from the OpenROAD DEF) — pre-route physical layout visualization of a major representative Slice-4 block, not taped-out ASIC GDSII.*
 
 ---
 
@@ -53,6 +35,26 @@
 - **Unmodified Upstream Linux & Alpine on Real FPGA Silicon:** Runs unmodified OpenSBI `v1.5.1`, mainline Linux `6.6.50`, and Alpine Linux `3.21` (`ext4` over coherent `VirtIO-blk` DMA) on a public AWS EC2 F2 AMD VU47P image (`v3.5-fpga`), compiling CoreMark natively on-FPGA with `gcc 14.2.0` and completing a `35 min` / `52.61B`-cycle / `194M`-atomic soak with `0` errors.
 - **Scalar RVA22/23 & Directory-Coherent Multicore SoC (`1→4` Harts, `2 GiB` FPGA DRAM):** Implements `RV64GC` plus `Zba`/`Zbb`/`Zbs`/`Zicond`/`Zcb`/`Zihintpause`/`Sstc`/`Zicboz`/`Zicbom`/`Zicbop`/`Svpbmt`/`Svinval`, `mconfigptr`, Sv39 virtual memory, `16`-entry hardware PMP (with Priv 1.13 WARL-0), a `256 KiB` 8-way inclusive MESI L2, and lockstep `2 GiB` FPGA DRAM (`256 MiB` local sim default).
 - **Reproducible Open-Source Verification (`$0.00` Local Slice-4 Closure):** Every single metric, benchmark, compliance check (`376/376` RISCOF, `1.05M`-vector FMA diff TB, `10k`-iter RVWMO SMP litmus), and `45/45` `>= 500 MHz` OpenSTA result is bound to a single canonical RTL SHA (`464ca0b2dffb...`) in machine-readable [`results/*.json`](results/) artifacts — see the complete audit tables in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+
+---
+
+## Pipeline, Evolution & Physical Layout
+
+### 12-Stage Pipeline & `v3.5-fpga` → `Slice-4` Architectural Leap
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fursoy_s4_pipeline_evolution-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/fursoy_s4_pipeline_evolution-light.svg">
+  <img alt="Fursoy Slice-4 12-Stage Pipeline and v3.5-fpga to Slice-4 Architectural Evolution" src="docs/assets/fursoy_s4_pipeline_evolution-light.svg" width="100%">
+</picture>
+
+### Slice-4 Full-Core Physical Layout Visualization (`fursoy_s1_core` · `RVV_EN=0` · 33 Sync SRAMs, Nangate 45nm)
+
+<p align="center">
+  <img alt="Fursoy Slice-4 fursoy_s1_core Nangate 45nm OpenROAD placement, 14-level H-tree CTS, and 33-SRAM macro layout visualization" src="docs/assets/fursoy_s4_die.png" width="76%">
+</p>
+
+> *Real bottom-up Nangate 45nm Slice-4 `fursoy_s1_core` (`RVV_EN=0`, `2,903.45 kGE` active core, `0` RVV modules) assembly → `OpenROAD 2.0` floorplan (`2,433.9 × 2,624.1 µm` die, `63.75%` placement utilization), `33`-SRAM perimeter macro placement (`13` BPU top, `10` L1I left, `10` L1D right; `0` overlaps/overhangs), `1,752,418`-cell global/detailed placement & `14`-level H-tree CTS (`192,873` sinks, `17,657` clock buffers, `0%` post-CTS legalization HPWL delta) at `12bb81f` (`rtl_sha256: 464ca0b2dffb...`; interconnect rendered deterministically from the OpenROAD DEF) — pre-route physical layout visualization, not taped-out ASIC GDSII.*
 
 ---
 
