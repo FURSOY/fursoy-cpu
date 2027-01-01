@@ -1,0 +1,330 @@
+{
+  "schema_version": "s4-issue38-closeout-v1",
+  "milestone": "S4-HOTFIX-ISSUE-38",
+  "title": "GitHub Issue #38 Hotfix: Enforce PMA RsrvNone Access Faults on Non-DRAM LR/SC (Single-SHA Closeout)",
+  "status": "COMPLETE_LOCAL_VERIFIED",
+  "generated_utc": "2027-01-01T11:30:22Z",
+  "anchor_git_head": "02b89a4",
+  "anchor_rtl_sha256": "464ca0b2dffbb56fef76130a9f5ebbb33da1ff8610eb3782d54e733f09f121bc",
+  "single_sha_verified": true,
+  "rtl_sha256": "6f5bf03b7fbbde38fab43ee77a2be472958fc8e81bd516b5c96dcb0d28cd7a0d",
+  "core_rtl_manifest_sha256": "eb6283225439aab098cd88c69a2d603f49cf25e9cfb0ae82df8549e5f1bd5e3c",
+  "soc_rtl_manifest_sha256": "3c39973929e479abf83075b7289722ed518621e0574ad7a6e5b68422b4899c5a",
+  "cloud_spend_usd": 0.0,
+  "git_push_or_tag_performed": false,
+  "github_mutations_performed": false,
+  "modified_rtl_files_strict_2_file_scope": [
+    "rtl/core/fursoy_s1_sq_ctrl.sv",
+    "rtl/core/fursoy_s1_lsu_queues.sv"
+  ],
+  "excluded_out_of_scope_verified_zero_diff": [
+    "rtl/core/fursoy_s1_l1d.sv",
+    "rtl/core/fursoy_s1_bpu.sv",
+    "rtl/core/fursoy_s1_int_iq.sv",
+    "rtl/platform/fursoy_s2_coherence_mgr.sv",
+    "rtl/core/fursoy_s1_csr.sv",
+    "rtl/core/fursoy_s1_pmp.sv",
+    "rtl/core/fursoy_s0_*",
+    "docs/architecture/rv64a-v1.md",
+    "tools/sail/fursoy_s4_sail_config.json",
+    "README.md",
+    "docs/VERIFICATION.md",
+    ".gitignore",
+    "STATE.md",
+    "all frozen prior results/*.json"
+  ],
+  "issue_38_fix_summary": {
+    "fursoy_s1_sq_ctrl_sv": "Suppressed agu_store_resolve_o and trt_store_resolve_o for non-DRAM SC; included sq_is_sc_q[s] in s_agu_dtlb_ex and s_trt_ex so non-DRAM SC raises mcause=7 (priority 6 > 15 > 7).",
+    "fursoy_s1_lsu_queues_sv": "Gated mmio_store_done_uncommitted and mmio_st_cand with !sq_hd_is_sc; skipped PMP for non-DRAM SC/LR on agu0/agu1/trt; added 0-level local lq_is_lr_q[l] && !*_is_dram access fault directly into gen_lq_ctrl[l].l_ac_n (priority 4 > 13 > 5); added non-synthesis $fatal invariants forbidding non-DRAM LR/SC MMIO issue.",
+    "sta_implementation_used": "primary (all 3 load-PMP skip gates retained; 2G WNS = +0.119 ns >> +0.030 ns fallback threshold)"
+  },
+  "before_fix_red_vs_after_fix_green": {
+    "runner": "tools/run_s4_issue38_lrsc_pma.py",
+    "before_fix_red_02b89a4": {
+      "rtl_sha256": "464ca0b2dffbb56fef76130a9f5ebbb33da1ff8610eb3782d54e733f09f121bc",
+      "overall_status": "FAIL",
+      "part_a_sail_016_aligned": {
+        "status": "FAIL",
+        "sail_steps": 1057,
+        "gprs_checked": 0,
+        "traps_checked": 0,
+        "mismatches_count": 1,
+        "first_mismatch": "[issue38_lrsc_pma_sail] Fursoy retired 45 events < Sail 1057 steps!",
+        "mmio_txns": 2,
+        "expected_legit_mmio_txns": 3,
+        "final_mtimecmp": "0x87654321",
+        "tb_returncode": 0,
+        "elapsed_seconds": 1.94
+      },
+      "part_b1_smp_misalign_and_mmio": {
+        "status": "FAIL",
+        "cycles": 1923,
+        "sb_ok": true,
+        "swmr_violations": 0,
+        "tags_ok": false,
+        "fail_lines": [
+          "[UART] [FAIL] SCD_TRAP a=0x0000000600000000 b=0x0000000002004008",
+          "[UART] [LITMUS_FAIL]"
+        ],
+        "elapsed_seconds": 4.31
+      },
+      "part_b2_2gib_dram_vs_oob": {
+        "status": "PASS",
+        "cycles": 2259,
+        "high_txns": 2,
+        "oob_leaks": 0,
+        "swmr_violations": 0,
+        "fail_lines": [],
+        "elapsed_seconds": 3.78
+      }
+    },
+    "after_fix_green_final_sha": {
+      "rtl_sha256": "6f5bf03b7fbbde38fab43ee77a2be472958fc8e81bd516b5c96dcb0d28cd7a0d",
+      "overall_status": "PASS",
+      "part_a_sail_016_aligned": {
+        "status": "PASS",
+        "sail_steps": 1057,
+        "gprs_checked": 678,
+        "traps_checked": 43,
+        "mismatches_count": 0,
+        "first_mismatch": null,
+        "mmio_txns": 3,
+        "expected_legit_mmio_txns": 3,
+        "final_mtimecmp": "0x1122334455667788",
+        "tb_returncode": 0,
+        "elapsed_seconds": 3.39
+      },
+      "part_b1_smp_misalign_and_mmio": {
+        "status": "PASS",
+        "cycles": 43437,
+        "sb_ok": true,
+        "swmr_violations": 0,
+        "tags_ok": true,
+        "fail_lines": [],
+        "elapsed_seconds": 26.87
+      },
+      "part_b2_2gib_dram_vs_oob": {
+        "status": "PASS",
+        "cycles": 2254,
+        "high_txns": 2,
+        "oob_leaks": 0,
+        "swmr_violations": 0,
+        "fail_lines": [],
+        "elapsed_seconds": 3.81
+      }
+    }
+  },
+  "lints": {
+    "run_s1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "cl_fursoy_n1_n2_2g_fpga_synth_lint": {
+      "status": "PASS",
+      "configs": [
+        "N=1 -DSYNTHESIS -DFPGA_SYNTH",
+        "N=2 -DSYNTHESIS -DFPGA_SYNTH"
+      ],
+      "warnings": 0,
+      "errors": 0
+    },
+    "fursoy_s1_soc_rvv_en1_lint": {
+      "status": "PASS",
+      "warnings": 0,
+      "errors": 0
+    },
+    "lint_off_pragmas_added": 0
+  },
+  "opensta_45_of_45_and_2gib_spotcheck": {
+    "rtl_sha256": "6f5bf03b7fbbde38fab43ee77a2be472958fc8e81bd516b5c96dcb0d28cd7a0d",
+    "sv2v_untouched_invariance": {
+      "anchor_commit": "02b89a4",
+      "modified_rtl_files": [
+        "rtl/core/fursoy_s1_lsu_queues.sv",
+        "rtl/core/fursoy_s1_sq_ctrl.sv"
+      ],
+      "active_blocks_sv2v_checked": 40,
+      "pruned_rvv_en0_leaves": 5,
+      "total_other_standalone_blocks_invariant": 45,
+      "fursoy_s1_l1d_byte_identical": true,
+      "fursoy_s1_csr_byte_identical": true,
+      "fursoy_s2_coherence_mgr_byte_identical": true,
+      "all_byte_identical": true
+    },
+    "all_45_blocks_met_500mhz": true,
+    "all_5_dram_2g_blocks_met_500mhz": true,
+    "total_warning_1216": 0,
+    "total_warning_441": 0,
+    "unexpected_blackboxes_total": 0,
+    "rollup_45_blocks": {
+      "blocks_meeting_500mhz": 45,
+      "active_rvv0_38_leaf_logic_kge": 2902.2,
+      "frontend_glue_logic_kge": 98.55,
+      "active_rvv0_incl_frontend_glue_logic_kge": 3000.75
+    },
+    "fresh_256m_fursoy_s1_lsu_queues": {
+      "logic_kge": 231.85,
+      "dff_count": 10351,
+      "wns_ns": 0.056,
+      "est_fmax_mhz": 514.4,
+      "timing_met_500mhz": true,
+      "warning_1216_count": 0,
+      "warning_441_count": 0,
+      "unexpected_blackboxes": 0,
+      "input_shas": {
+        "fursoy_s1_lsu_queues.sv": "0832c37f724705706f24676c2a79612bf3558db7bdb39f112a3e47636b43c2c8",
+        "fursoy_s1_pkg.sv": "87210f9b10eb361a07c3660fd6cbe5d3e72273875095e8c5b0313218523b294b",
+        "abc_mode": "abc_d1000",
+        "synth_flow": "canonical_v2_flat",
+        "chparam": "chparam -set SMP_COHERENCE_EN 1 fursoy_s1_lsu_queues;",
+        "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c",
+        "fursoy_s1_lq_payload.sv": "eec789c8daa1a4ac570d4e27eeebdb4d42694f64855a785c50b513e325b35a1f",
+        "fursoy_s1_sq_payload.sv": "f67582fec366a5cac5741f4e246586e838087fd6023383ae354f523ddce1a272",
+        "fursoy_s1_sq_ctrl.sv": "afe129844d3589dfbaa2c09e50e9a29f7a0839ebbd104eb1dd15c263fa752621",
+        "fursoy_s1_lsu_disambig.sv": "f121c3eec930278b4a82eea1213798be3786f0985b5e86328f00107d4ee69353",
+        "fursoy_s1_slf_lane.sv": "e7a1101f22f8fe13521956868b7869c230e4aa6dd0a0ab4026961ebb2c1e01fd",
+        "fursoy_s1_slf_cam.sv": "f20174d2927e42f394c1574fd1fa320877a446c8871b2ef09b7591555b37d337",
+        "fursoy_s1_pmp_check.sv": "14e445182a0f6874b6d66a7842c406211a6e001611d642d6b9ce4db7ead64227"
+      }
+    },
+    "fresh_2g_fursoy_s1_lsu_queues": {
+      "logic_kge": 232.91,
+      "dff_count": 10351,
+      "wns_ns": 0.119,
+      "est_fmax_mhz": 531.6,
+      "timing_met_500mhz": true,
+      "warning_1216_count": 0,
+      "warning_441_count": 0,
+      "unexpected_blackboxes": 0,
+      "input_shas": {
+        "fursoy_s1_lsu_queues.sv": "0832c37f724705706f24676c2a79612bf3558db7bdb39f112a3e47636b43c2c8",
+        "fursoy_s1_pkg.sv": "87210f9b10eb361a07c3660fd6cbe5d3e72273875095e8c5b0313218523b294b",
+        "abc_mode": "abc_d1000",
+        "synth_flow": "canonical_v2_flat",
+        "chparam": "chparam -set SMP_COHERENCE_EN 1 fursoy_s1_lsu_queues; chparam -set DRAM_SIZE 64'h0000000080000000 fursoy_s1_lsu_queues;",
+        "fursoy_s1_ks_adder.sv": "8eadad83bbb33d3bf071e08da7df37e1d4a376ef64a89294e3d48189d3e45b6c",
+        "fursoy_s1_lq_payload.sv": "eec789c8daa1a4ac570d4e27eeebdb4d42694f64855a785c50b513e325b35a1f",
+        "fursoy_s1_sq_payload.sv": "f67582fec366a5cac5741f4e246586e838087fd6023383ae354f523ddce1a272",
+        "fursoy_s1_sq_ctrl.sv": "afe129844d3589dfbaa2c09e50e9a29f7a0839ebbd104eb1dd15c263fa752621",
+        "fursoy_s1_lsu_disambig.sv": "f121c3eec930278b4a82eea1213798be3786f0985b5e86328f00107d4ee69353",
+        "fursoy_s1_slf_lane.sv": "e7a1101f22f8fe13521956868b7869c230e4aa6dd0a0ab4026961ebb2c1e01fd",
+        "fursoy_s1_slf_cam.sv": "f20174d2927e42f394c1574fd1fa320877a446c8871b2ef09b7591555b37d337",
+        "fursoy_s1_pmp_check.sv": "14e445182a0f6874b6d66a7842c406211a6e001611d642d6b9ce4db7ead64227"
+      }
+    },
+    "dram_2g_5_block_rollup": {
+      "fursoy_s1_ptw": {
+        "wns_ns": 0.889,
+        "est_fmax_mhz": 900.1,
+        "logic_kge": 3.52,
+        "timing_met_500mhz": true,
+        "provenance": "sv2v_byte_identical_to_02b89a4"
+      },
+      "fursoy_s1_lsu_queues": {
+        "wns_ns": 0.119,
+        "est_fmax_mhz": 531.6,
+        "logic_kge": 232.91,
+        "timing_met_500mhz": true,
+        "provenance": "fresh_s4_issue38_sha"
+      },
+      "fursoy_s1_l1d": {
+        "wns_ns": 0.026,
+        "est_fmax_mhz": 506.6,
+        "logic_kge": 235.54,
+        "timing_met_500mhz": true,
+        "provenance": "sv2v_byte_identical_to_02b89a4"
+      },
+      "fursoy_s3_virtio_blk": {
+        "wns_ns": 0.218,
+        "est_fmax_mhz": 561.2,
+        "logic_kge": 50.42,
+        "timing_met_500mhz": true,
+        "provenance": "sv2v_byte_identical_to_02b89a4"
+      },
+      "fursoy_s2_coherence_mgr": {
+        "wns_ns": 0.108,
+        "est_fmax_mhz": 528.5,
+        "logic_kge": 774.64,
+        "timing_met_500mhz": true,
+        "provenance": "sv2v_byte_identical_to_02b89a4"
+      }
+    }
+  },
+  "lut_proxy_and_guard_b": {
+    "rtl_sha256": "6f5bf03b7fbbde38fab43ee77a2be472958fc8e81bd516b5c96dcb0d28cd7a0d",
+    "live_core_modules_in_rvv_en0_2g_yosys_ls": 54,
+    "rvv_modules_in_rvv_en0_2g_core_hierarchy": 0,
+    "guard_b_pass": true,
+    "prev_02b89a4_projected_u_core_post_synth": 290403,
+    "prev_02b89a4_projected_u_core_post_route": 286500,
+    "fursoy_s1_lsu_queues_delta": {
+      "prev_yosys_lut6": 56343,
+      "new_yosys_lut6": 56381,
+      "delta_yosys_lut6": 38,
+      "cal_ratio": 0.9082
+    },
+    "total_cal_post_synth_delta": 34.5,
+    "projected_u_core_post_synth": 290438,
+    "projected_u_core_post_route": 286535,
+    "projected_u_core_post_route_incl_untracked_est": 286880,
+    "target_post_route": 290000,
+    "hard_cap_post_route": 295000,
+    "headroom_below_target": 3465,
+    "headroom_below_hard_cap": 8465
+  },
+  "targeted_regression_matrix": {
+    "issue38_lrsc_pma_full": {
+      "status": "PASS",
+      "part_a_sail_steps": 1057,
+      "part_a_traps": 43,
+      "part_a_mmio_txns": 3,
+      "part_b1_cycles": 43437,
+      "part_b1_swmr_violations": 0,
+      "part_b2_cycles": 2254,
+      "part_b2_oob_leaks": 0
+    },
+    "issues_35_36_svpbmt_lrsc_and_scan": {
+      "status": "PASS",
+      "issue35_cycles": 122048,
+      "issue36_cycles": 26239,
+      "swmr_violations": 0
+    },
+    "issues_29_30_31_l2_to_l11": {
+      "status": "PASS",
+      "suites_passed": "4/4"
+    },
+    "s1_sail_cosim_9_of_9": {
+      "status": "PASS",
+      "suites_passed": "9/9",
+      "mismatches": 0
+    },
+    "s4_m4_dram_2g_tests_a_to_d": {
+      "status": "PASS",
+      "test_a_bridge": "PASS",
+      "test_b_smp_2g_cycles": 35761,
+      "test_b_swmr_violations": 0,
+      "test_c_f2_ctl_scrub": "PASS",
+      "test_d_dtb_2g": "PASS"
+    },
+    "rvwmo_smp_litmus_n2_1k": {
+      "status": "PASS",
+      "num_harts": 2,
+      "iters_per_test": 1000,
+      "total_cycles": 3319229,
+      "all_tests_present": true,
+      "zero_forbidden": true,
+      "sb_ok": true,
+      "swmr_violations": 0,
+      "data_coherence_violations": 0
+    }
+  },
+  "reviewer_approved_delta_waiver": {
+    "waived_suites": [
+      "N=2 10k RVWMO SMP litmus (covered by N=2 1k RVWMO + #35/#36 + #29/#30/#31 + #38 Part B1/B2)",
+      "Official RISCOF 376/376 (inherited from 02b89a4 / a8b6542; all DRAM/cached/CSR/PMP/ALU datapaths untouched)",
+      "Uncontended CoreMark S1 A/B (inherited from 02b89a4 / a8b6542; non-DRAM LR/SC hotfix adds zero cycles to cached/DRAM paths)"
+    ],
+    "rationale": "2-file non-DRAM PMA hotfix (fursoy_s1_sq_ctrl.sv, fursoy_s1_lsu_queues.sv) with 44/44 other standalone blocks sv2v-proven byte-for-byte identical to 02b89a4 and zero modification to cached/DRAM datapaths."
+  }
+}

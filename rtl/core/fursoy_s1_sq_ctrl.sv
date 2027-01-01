@@ -620,14 +620,14 @@ module fursoy_s1_sq_ctrl
     assign agu_store_resolve_o = agu_valid_i && !agu_store_squashed && agu_is_store_i &&
                                  !sq_is_fence_q[agu_sq_idx_i] && !sq_is_cbo_mgmt_q[agu_sq_idx_i] &&
                                  !agu_align_fault_i && dtlb_hit_i && !dtlb_page_fault_i && !dtlb_access_fault_i &&
-                                 !((sq_is_amo_q[agu_sq_idx_i] || sq_is_cbo_zero_q[agu_sq_idx_i]) && !agu0_is_dram_i);
+                                 !((sq_is_amo_q[agu_sq_idx_i] || sq_is_cbo_zero_q[agu_sq_idx_i] || sq_is_sc_q[agu_sq_idx_i]) && !agu0_is_dram_i);
     assign agu_sq_rob_idx_o    = sq_rob_idx_q[agu_sq_idx_i];
     assign agu_sq_rob_epoch_o  = sq_rob_epoch_q[agu_sq_idx_i];
 
     assign trt_sq_match_o      = trt_sq_match;
     assign trt_store_resolve_o = trt_sq_match && !sq_is_fence_q[trt_delivery_q_idx_i] && !sq_is_cbo_mgmt_q[trt_delivery_q_idx_i] &&
                                  !trt_delivery_page_fault_i && !trt_delivery_access_fault_i &&
-                                 !((sq_is_amo_q[trt_delivery_q_idx_i] || sq_is_cbo_zero_q[trt_delivery_q_idx_i]) && !trt_sq_is_dram_i);
+                                 !((sq_is_amo_q[trt_delivery_q_idx_i] || sq_is_cbo_zero_q[trt_delivery_q_idx_i] || sq_is_sc_q[trt_delivery_q_idx_i]) && !trt_sq_is_dram_i);
     assign trt_sq_mask_o       = sq_mask_q[trt_delivery_q_idx_i];
     assign trt_sq_rob_idx_o    = sq_rob_idx_q[trt_delivery_q_idx_i];
     assign trt_sq_rob_epoch_o  = sq_rob_epoch_q[trt_delivery_q_idx_i];
@@ -977,11 +977,11 @@ module fursoy_s1_sq_ctrl
                                                   agu0_is_dram_i && (dtlb_pbmt_i != 2'b00)) : sq_is_nc_q[s]));
             wire s_agu_dtlb_ex = s_agu_hit && !sq_is_fence_q[s] &&
                                  (dtlb_page_fault_i || dtlb_access_fault_i ||
-                                  ((sq_is_amo_q[s] || sq_is_cbo_zero_q[s]) && !agu0_is_dram_i) ||
+                                  ((sq_is_amo_q[s] || sq_is_cbo_zero_q[s] || sq_is_sc_q[s]) && !agu0_is_dram_i) ||
                                   (sq_is_cbo_mgmt_q[s] && !agu0_is_cbo_valid_pa_i));
             wire s_trt_ex      = sq_trt_oh[s] && !sq_is_fence_q[s] &&
                                  (trt_delivery_page_fault_i || trt_delivery_access_fault_i ||
-                                  ((sq_is_amo_q[s] || sq_is_cbo_zero_q[s]) && !trt_sq_is_dram_i) ||
+                                  ((sq_is_amo_q[s] || sq_is_cbo_zero_q[s] || sq_is_sc_q[s]) && !trt_sq_is_dram_i) ||
                                   (sq_is_cbo_mgmt_q[s] && !trt_sq_is_cbo_valid_pa_i));
 
             always_ff @(posedge clk_i) begin

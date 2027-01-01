@@ -1592,7 +1592,7 @@ module fursoy_s1_lsu_queues
                                       nc_load_done_uncommitted;
 
     wire mmio_store_done_uncommitted = sq_hd_valid && !sq_hd_committed &&
-                                       sq_hd_is_mmio && !sq_hd_is_amo && !sq_hd_is_cbo_mgmt &&
+                                       sq_hd_is_mmio && !sq_hd_is_amo && !sq_hd_is_cbo_mgmt && !sq_hd_is_sc &&
                                        sq_hd_drained && (sq_hd_rob_idx == rob_head_i);
     wire mmio_load_done_uncommitted  = head0_lq_found && hd0_is_mmio &&
                                        hd0_completed && hd0_wb_done && !hd0_any_fault;
@@ -1614,7 +1614,7 @@ module fursoy_s1_lsu_queues
                         (hd0_older_mask == 16'd0) && sq_empty_o;
 
     wire mmio_st_cand = mmio_en_global && sq_hd_valid && !sq_hd_committed &&
-                        sq_hd_is_mmio && !sq_hd_is_amo && !sq_hd_is_cbo_mgmt &&
+                        sq_hd_is_mmio && !sq_hd_is_amo && !sq_hd_is_cbo_mgmt && !sq_hd_is_sc &&
                         sq_hd_pa_valid && sq_hd_pmp_done && sq_hd_data_valid &&
                         !sq_hd_completed && !sq_hd_drained && !sq_hd_exc_pend &&
                         (sq_hd_rob_idx == rob_head_i);
@@ -2577,20 +2577,22 @@ module fursoy_s1_lsu_queues
     wire agu0_need_pmp = !pmp_bypass_all && agu_valid_i && !flush_valid_i &&
                          !agu_align_fault_i && dtlb_hit_i && !dtlb_page_fault_i && !dtlb_access_fault_i &&
                          !(agu_is_store_i && sq_is_fence_q[agu_sq_idx_i]) &&
-                         !(agu_is_store_i && (sq_is_amo_q[agu_sq_idx_i] || sq_is_cbo_zero_q[agu_sq_idx_i]) && !agu0_is_dram) &&
+                         !(agu_is_store_i && (sq_is_amo_q[agu_sq_idx_i] || sq_is_cbo_zero_q[agu_sq_idx_i] || sq_is_sc_q[agu_sq_idx_i]) && !agu0_is_dram) &&
                          !(agu_is_store_i && sq_is_cbo_mgmt_q[agu_sq_idx_i] && !agu0_is_cbo_valid_pa) &&
                          !agu0_recover_squash;
-    wire agu0_ld_need  = agu0_need_pmp && !agu_is_store_i;
+    wire agu0_ld_need  = agu0_need_pmp && !agu_is_store_i && !(lq_is_lr_q[agu_lq_idx_i] && !agu0_is_dram);
     wire agu0_st_need  = agu0_need_pmp &&  agu_is_store_i;
     wire agu1_ld_need  = !pmp_bypass_all && agu1_valid_i && !flush_valid_i &&
                          !agu1_align_fault_i && dtlb1_hit_i && !dtlb1_page_fault_i && !dtlb1_access_fault_i &&
+                         !(lq_is_lr_q[agu1_lq_idx_i] && !agu1_is_dram) &&
                          !lq_recover_squash[agu1_lq_idx_i];
     wire trt_sq_need_pmp = !pmp_bypass_all && trt_sq_match && !sq_is_fence_q[trt_delivery_q_idx_i] &&
                            !trt_delivery_page_fault_i && !trt_delivery_access_fault_i &&
-                           !((sq_is_amo_q[trt_delivery_q_idx_i] || sq_is_cbo_zero_q[trt_delivery_q_idx_i]) && !trt_sq_is_dram) &&
+                           !((sq_is_amo_q[trt_delivery_q_idx_i] || sq_is_cbo_zero_q[trt_delivery_q_idx_i] || sq_is_sc_q[trt_delivery_q_idx_i]) && !trt_sq_is_dram) &&
                            !(sq_is_cbo_mgmt_q[trt_delivery_q_idx_i] && !trt_sq_is_cbo_valid_pa);
     wire trt_lq_need_pmp = !pmp_bypass_all && !trt_sq_match && trt_lq_match &&
-                           !trt_delivery_page_fault_i && !trt_delivery_access_fault_i;
+                           !trt_delivery_page_fault_i && !trt_delivery_access_fault_i &&
+                           !(lq_is_lr_q[trt_delivery_q_idx_i] && !trt_lq_is_dram);
 
     // 1-cycle fast-path direct launch (parallel with L1D M1 / SLF Stage 1 when bank_active[3:1]==0!)
     // S4-M2: AGU0 (ld or st) uses Checker 0; AGU1 (ld) uses dedicated Checker 1 with zero contention!
@@ -2750,9 +2752,9 @@ module fursoy_s1_lsu_queues
                                 (l_agu0_hit  ? dtlb_page_fault_i : lq_page_fault_q[l])));
             wire l_ac_n     = lq_alloc_any_oh[l] ? 1'b0 :
                               (lq_pmp_deny_set_oh[l] ? 1'b1 :
-                               (lq_trt_oh[l]  ? trt_delivery_access_fault_i :
-                                (l_agu1_hit   ? dtlb1_access_fault_i :
-                                 (l_agu0_hit  ? dtlb_access_fault_i : lq_access_fault_q[l]))));
+                               (lq_trt_oh[l]  ? (trt_delivery_access_fault_i || (lq_is_lr_q[l] && !trt_lq_is_dram)) :
+                                (l_agu1_hit   ? (dtlb1_access_fault_i        || (lq_is_lr_q[l] && !agu1_is_dram))   :
+                                 (l_agu0_hit  ? (dtlb_access_fault_i         || (lq_is_lr_q[l] && !agu0_is_dram))   : lq_access_fault_q[l]))));
             wire l_pmp_dn_n = !lq_alloc_any_oh[l] && (lq_pmp_done_q[l] || lq_pmp_done_set_oh[l]);
             wire l_pmp_df_n = !lq_alloc_any_oh[l] && !lq_pmp_done_set_oh[l] && (lq_pmp_defer_set_oh[l] || lq_pmp_defer_q[l]);
             wire l_mm_n     = lq_alloc_any_oh[l] ? 1'b0 :
@@ -3511,6 +3513,13 @@ module fursoy_s1_lsu_queues
             // Assertion (P0-1): Pipeline flush must never cancel an in-flight uncached MMIO bus transaction
             if (flush_valid_i && (mmio_state_q != MMIO_IDLE)) begin
                 $fatal(1, "[LSU QUEUES ASSERTION FAILED] Pipeline flush occurred while uncached MMIO in flight!");
+            end
+            // Issue #38 PMA RsrvNone belt-and-suspenders invariants: non-DRAM LR/SC must never reach MMIO bus
+            if (mmio_st_cand && sq_hd_is_sc) begin
+                $fatal(1, "[LSU QUEUES ASSERTION FAILED] Non-DRAM SC attempted MMIO store issue!");
+            end
+            if (mmio_ld_cand && lq_is_lr_q[head0_lq_idx]) begin
+                $fatal(1, "[LSU QUEUES ASSERTION FAILED] Non-DRAM LR attempted MMIO load issue!");
             end
             // Assertion 4: Loads must NEVER access memory while older store PA unresolved unless speculative
             if (l1d0_issue_fire && (lq_replay_safe_q[cand_slot0] || lq_is_mmio_q[cand_slot0] || lq_is_lr_q[cand_slot0])) begin
